@@ -1,0 +1,58 @@
+# 10 — Independent Cross-Family Review Log (Milestone 0)
+
+> **Reviewer:** `antigravity:gemini-4-neon` (`thought_level: "high"`, Google/Gemini lineage — strictly independent of Claude Tracks A–C and Codex Track D)
+> **Scope Audited:** 100% full read of [00-master-prompt.md](00-master-prompt.md), [00-research-notes.md](00-research-notes.md), [01-prd.md](01-prd.md) – [09-implementation-backlog.md](09-implementation-backlog.md), and [design-concepts-showcase.html](design-concepts-showcase.html).
+> **Date:** 2026-11-30
+> **Final Verdict:** **All 4 Blockers, 7 Majors, 6 Minors, and Optional Polish Verified & Resolved** (ready for Pre-Scaffold Gate owner decisions).
+
+---
+
+## 1. Independent Verification Highlights
+
+- **Mathematical Oracles (`07-domain-math-and-ai-eval-plan.md`):** Independently recomputed in Python across Fixtures **N1, N2, N3, T1, B1** (all 56 daily filter steps), plus **E14** and **E22**. Maximum daily deviation on B1 was `4.92e-8` (well inside `1e-6`).
+- **Accessibility Contrast (`05-design-concepts-and-ux.md` §5.3):** Independently recomputed WCAG 2.x luminance ratios from hex values; all reported ratios verified within `±0.1`.
+- **Visual Showcase (`design-concepts-showcase.html`):** Inspected via `html_preview` at `728px` (dark/light) and `390px` (dark) with zero console errors, zero horizontal overflow, and verified `contentHeight: 1093px`.
+
+---
+
+## 2. Defect Disposition Table (Confirmed & Resolved)
+
+### Blockers (`B-01` – `B-04`)
+
+| ID | Category | Finding Summary | Resolution Applied | Target Files |
+|---|---|---|---|---|
+| **B-01** | Security / Crypto | Ciphertext AAD bound `v{key_version}` while `crypto.rewrap` kept ciphertexts unchanged, breaking decryption after KEK rotation; nullable `user_id` sentinel was unspecified. | Removed `v{key_version}` from data-ciphertext AAD (`model_connections\|{id}\|{user_id ?? 'instance'}`) and moved version binding to the wrapped-DEK AAD (`dek\|{id}\|v{key_version}`). | [02-architecture-and-adrs.md](02-architecture-and-adrs.md), [03-data-model-and-erd.md](03-data-model-and-erd.md) |
+| **B-02** | Security / Agent Policy | `effectiveTier()` allowed `sameRunSelfCorrection` to unconditionally downgrade Tier-2/3 mutations (including `delete_entry` and tainted runs) back to Tier 1, bypassing prompt-injection taint and `auto_execute_tier1 = false`. | Guarded `sameRunSelfCorrection` with `!facts.runTainted && facts.autoExecuteTier1 && !facts.isDestructiveOp` and moved committed `delete_entry` to Tier 3. | [04-mcp-and-agent-contracts.md](04-mcp-and-agent-contracts.md) |
+| **B-03** | Schema / Domain Math | `cycle_position` was 1-based (`1..N`) in PostgreSQL DDL (`03`) vs 0-based (`0..N-1`) in `07` domain spec and Eval E15. | Standardized on **1-based positions (`1..N`)** across `03`, `04`, `05`, `06`, and `07` (plus Eval E15). | [07-domain-math-and-ai-eval-plan.md](07-domain-math-and-ai-eval-plan.md) |
+| **B-04** | Schema / Precision | `exercise_sets` used `numeric(7,3)` and `food_nutrients`/`food_portions` used `numeric(8,2)`/`numeric(9,3)`, truncating 12-decimal `lb -> kg` Fixture T1 / Eval E14 / E17 values and diverging from `07`'s `DECIMAL(12,4)` spec. | Widened `exercise_sets` loads (`input_load numeric(10,4)`, `canonical_load_kg` & `effective_load_kg numeric(16,12)`) and normalized `food_nutrients` / `food_portions.gram_weight` to `numeric(12,4)`. | [03-data-model-and-erd.md](03-data-model-and-erd.md), [09-implementation-backlog.md](09-implementation-backlog.md) |
+
+### Majors (`M-01` – `M-07`)
+
+| ID | Category | Finding Summary | Resolution Applied | Target Files |
+|---|---|---|---|---|
+| **M-01** | Schema / Auth | Multi-user single-use invite links (`/invite/[token]`) had no backing table in the fixed 31-table baseline. | Added **`user_invitations`** table to Migration `0001_identity.sql` and updated schema baseline count to **33 tables**. | [02-architecture-and-adrs.md](02-architecture-and-adrs.md), [03-data-model-and-erd.md](03-data-model-and-erd.md), [09-implementation-backlog.md](09-implementation-backlog.md) |
+| **M-02** | Schema / Nutrition | `fn_energy_range_chk` (`<= 902`) and `fn_mass_balance_chk` (`<= 100.5`) rejected valid FDA-rounded labels (e.g., olive oil `130 kcal / 14 g` = `928.57 kcal/100g`). | Kept strict analytical bounds for `derivation = 'analytical'` and gave label/user/calculated derivations documented rounding headroom (`<= 960 kcal`, `<= 115 g`). | [03-data-model-and-erd.md](03-data-model-and-erd.md) |
+| **M-03** | Cross-Doc Math & Schema | EWMA `τ`, Kalman `R`, Atwater badge %, `bodyweight_fraction` `f`, and day-level completeness persistence (`diary_days`) diverged across `01`, `02`, `03`, `04`, `07`. | Aligned `02` to `07` (`τ = 7d`, `R = 0.49`, `10%` Atwater threshold, coverage-weighted TDEE mean); added **`diary_days`** table to `03` (`0003_meals.sql`); aligned `meals_query.logging_completeness`; added `bodyweight_fraction` `f` (`1.0` default) to `07`. | [02-architecture-and-adrs.md](02-architecture-and-adrs.md), [03-data-model-and-erd.md](03-data-model-and-erd.md), [04-mcp-and-agent-contracts.md](04-mcp-and-agent-contracts.md), [07-domain-math-and-ai-eval-plan.md](07-domain-math-and-ai-eval-plan.md) |
+| **M-04** | Schema / Contracts | Three-state algebra (`known \| estimated \| unknown` + `estimated_totals` + coverage metadata) lacked schema fields in `03` and `04`. | Added `estimated_core_codes` and per-micro `state` to `food_nutrients` + `nutrient_snapshot_json`; extended `NutrientTotals` in `04` with `estimated_totals` and per-nutrient `coverage`. | [03-data-model-and-erd.md](03-data-model-and-erd.md), [04-mcp-and-agent-contracts.md](04-mcp-and-agent-contracts.md) |
+| **M-05** | Contracts / Constraints | `method: "recent"` violated `mei_res_chk`; `'unsupported'` tier violated `mc_tier_chk`; `workout_start` undo used `{abandon: true}` vs `{action: "abandon"}`; `body_measurement` goal lacked target fields; Tier-2 previews required `idempotency_key`; `ti_mcp_client_fk` `ON DELETE SET NULL` conflicted with `ti_mcp_channel_chk`. | Fixed all six: added `'recent'` and `'unsupported'`; fixed `workout_start` undo payload; added measurement target fields to `goals_propose_update`; made `idempotency_key` optional on Tier-2 preview calls; changed `ti_mcp_client_fk` to `ON DELETE RESTRICT` (disable-only). | [01-prd.md](01-prd.md), [03-data-model-and-erd.md](03-data-model-and-erd.md), [04-mcp-and-agent-contracts.md](04-mcp-and-agent-contracts.md) |
+| **M-06** | Security / OAuth & SSRF | Exact `redirect_uri` check broke RFC 8252 ephemeral loopback ports; DCR `logo_uri` lacked SSRF/SVG-XSS guard; `single_user` SSRF allowed cloud metadata IPs while `10s`/HTML-only egress conflicted with SSE local LLMs. | Added RFC 8252 §7.3 loopback port matching; removed third-party DCR `logo_uri` rendering; enforced raster-only MIME + `nosniff` + CC BY-SA note on OFF proxy; split `egress.ts` into Strict Public and Model-Provider profiles (cloud metadata/link-local blocked unconditionally in all modes). | [02-architecture-and-adrs.md](02-architecture-and-adrs.md), [03-data-model-and-erd.md](03-data-model-and-erd.md), [04-mcp-and-agent-contracts.md](04-mcp-and-agent-contracts.md) |
+| **M-07** | Scope / Policy | Missing MVP cardio MCP tools; repeat-meal snapshot conflict (`06` vs `09`); phase drift on TDEE / `OPP-03,06,14` / `OPP-13,16`; R3 delete mismatch; `800 kcal` safety floor ambiguity. | Added **`cardio_log`** & **`cardio_query`** (19 tools total); standardized repeat-meal on fresh snapshot at repeat time (with offline fallback + diff badge); aligned TDEE (`MVP Slice 3`), `OPP-13`/`OPP-16` (`MVP`), and batch-pot/plate-calc/tare-free (`Phase 2`); harmonized R3 deletes and hard non-bypassable floor at `energy_kcal > 800`. | [01-prd.md](01-prd.md), [03-data-model-and-erd.md](03-data-model-and-erd.md), [04-mcp-and-agent-contracts.md](04-mcp-and-agent-contracts.md), [06-interaction-flows.md](06-interaction-flows.md), [07-domain-math-and-ai-eval-plan.md](07-domain-math-and-ai-eval-plan.md), [08-opportunities-and-discovery.md](08-opportunities-and-discovery.md), [09-implementation-backlog.md](09-implementation-backlog.md) |
+
+### Minors (`m-01` – `m-06`) & Polish
+
+| ID | Summary | Resolution | Target Files |
+|---|---|---|---|
+| **m-01** | Upgraded `goals.supersedes_goal_id`, `meal_entries.repeat_of_meal_entry_id`, `meal_entry_items.recipe_id`, `agent_runs.parent_run_id`, and `mcp_tokens.consent_record_id` to composite `(col, user_id)` FKs; keyed `goals_no_overlap_excl` on `target_json->>'metric'`; added `cadence_assert_exercise_set_visible()` trigger. | Applied in DDL. | [03-data-model-and-erd.md](03-data-model-and-erd.md) |
+| **m-02** | Removed 200-char OFF product-name exemption from prompt-injection taint downgrade. | Any `is_untrusted_text = true` record now taints the run. | [02-architecture-and-adrs.md](02-architecture-and-adrs.md) |
+| **m-03** | Aligned `03` §3.2.1 (`core_total = 8`) with §3.3.1 JSON example (`core_known: 8`, `extended_missing`), and changed `total_carbs_g` -> `carbohydrate_g` in `07` N1/N2. | Applied across both docs. | [03-data-model-and-erd.md](03-data-model-and-erd.md), [07-domain-math-and-ai-eval-plan.md](07-domain-math-and-ai-eval-plan.md) |
+| **m-04** | Standardized eval script/format on `pnpm eval:ai` + `cases/*.json`, and aligned `01` `F-MCP-02` to OAuth 2.1 loopback proxy. | Applied across `01` and `09`. | [01-prd.md](01-prd.md), [09-implementation-backlog.md](09-implementation-backlog.md) |
+| **m-05** | Added dev-only `cadence_session_dev` localhost fallback, `users.status === 'active'` + password-change MCP token revocation, IPv6 `::/128` + transition blocks, `client_secret_post` AS metadata alignment, `mcp_session` 90-day clamp, and `\n`/leading-whitespace CSV escaping. | Applied across `02`, `03`, `04`. | [02-architecture-and-adrs.md](02-architecture-and-adrs.md), [03-data-model-and-erd.md](03-data-model-and-erd.md), [04-mcp-and-agent-contracts.md](04-mcp-and-agent-contracts.md) |
+| **m-06** + Polish | Clamped assist effective load `Math.max(0, BW - l)` and indexed dynamic `last time` rep hints in showcase; noted pure-Atelier training showcase vs Kinetic session mode in `05`; added `active_session.auto_close` worker job; fixed unrounded TDEE tissue math (`+344 kcal/day`); aligned `Pull` at Session 4/6 in `03`; fixed Track C attribution in `09` and shorthand mapping in `06`. | Applied across `02`, `03`, `05`, `06`, `09`, and HTML showcase. | [02-architecture-and-adrs.md](02-architecture-and-adrs.md), [03-data-model-and-erd.md](03-data-model-and-erd.md), [05-design-concepts-and-ux.md](05-design-concepts-and-ux.md), [06-interaction-flows.md](06-interaction-flows.md), [09-implementation-backlog.md](09-implementation-backlog.md), [design-concepts-showcase.html](design-concepts-showcase.html) |
+
+---
+
+## 3. Open Pre-Scaffold Items Tracked for Gate G1
+- **Public Project Name (D-01 / G10):** Clear trademark/package/domain availability for **Tidemark** / **Sinew** / **Plumb** before replacing internal codename *Cadence*.
+- **Open-Source License Sign-Off (D-02 / G2):** Confirm split **AGPL-3.0-or-later** (app) + **Apache-2.0** (SDK/contracts) vs all-Apache-2.0 prior to first public commit.
+- **Design Direction Choice (D-05 / G6):** Confirm **Atelier** + Chronicle receipt stream + Kinetic gym-floor session mode (or select pure Chronicle / Kinetic).
+- **Runtime `[U]` / `[H]` Verification at Slice Start:** Exact major version pinning (Next.js, React, Tailwind, Drizzle/drizzle-kit `NULLS NOT DISTINCT`, pg-boss, `@modelcontextprotocol/sdk`), target MCP revision (`2025-11-25` vs `2025-06-18`), and real iPhone installed-PWA testing (`AVAudioSession`, camera resume, wake-lock, background timer).
