@@ -2,6 +2,28 @@
   "name": "tidemark",
   "version": "0.1.0",
   "private": true,
+  "description": "Tidemark — Open-source, self-hostable, AI-native fitness, nutrition, and training platform with MCP OAuth 2.1 and deterministic math",
+  "license": "MIT",
+  "homepage": "https://github.com/Farzin312/tidemark#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Farzin312/tidemark.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Farzin312/tidemark/issues"
+  },
+  "keywords": [
+    "fitness",
+    "nutrition",
+    "ai-coach",
+    "mcp",
+    "oauth2",
+    "nextjs",
+    "postgresql",
+    "self-hosted",
+    "pwa",
+    "open-source"
+  ],
   "type": "module",
   "workspaces": [
     "packages/*",

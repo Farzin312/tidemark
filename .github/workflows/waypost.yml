@@ -11,6 +11,20 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: cadence
+          POSTGRES_PASSWORD: cadence_ci_password
+          POSTGRES_DB: cadence
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd="pg_isready -U cadence -d cadence"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: { fetch-depth: 0, persist-credentials: false }
@@ -20,11 +34,19 @@ jobs:
           GOBIN="$WP" CGO_ENABLED=0 GOENV=off GOWORK=off GOTOOLCHAIN=auto go install github.com/Farzin312/waypost/cmd/waypost@v0.3.0
           "$WP/waypost" sync --check --offline --ref HEAD
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with: { node-version: "22" }
+        with:
+          node-version: "22"
+          cache: "npm"
       - run: npm ci
       - name: Verify Waypost policy
         env:
           EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          DATABASE_URL: postgresql://cadence:cadence_ci_password@127.0.0.1:5432/cadence
+          CADENCE_MODE: single_user
+          CADENCE_PUBLIC_URL: https://tidemark.ci.example
+          CADENCE_MASTER_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+          CADENCE_SESSION_SECRET: ZmVkY2JhOTg3NjU0MzIxMGZlZGNiYTk4NzY1NDMyMTA=
+          CADENCE_SETUP_TOKEN: ci-setup-token-do-not-use-in-prod
         run: |
           unset WAYPOST_CI_BASE
           WP="$(mktemp -d)"; trap 'rm -rf "$WP"' EXIT

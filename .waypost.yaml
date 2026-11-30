@@ -22,6 +22,7 @@ policy:
     - "docker-compose.yml"
     - "Dockerfile"
     - "vercel.json"
+    - "apps/web/vercel.json"
     - ".env.example"
     - "packages/crypto/**"
     - "packages/db/migrations/**"
@@ -202,6 +203,7 @@ components:
     paths:
       - docs/**
       - README.md
+      - CHANGELOG.md
       - LICENSE
       - SELF_HOSTING.md
       - SECURITY.md
