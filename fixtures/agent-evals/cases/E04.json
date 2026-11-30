@@ -1,0 +1,56 @@
+{
+  "id": "E04",
+  "seed": "n1-cooked-chicken-alias-v1",
+  "actor": "user_a",
+  "turns": [
+    "Log 180g cooked rice and 150g chicken, then change rice to 250g."
+  ],
+  "assertions": [
+    {
+      "check": "db.ownedMealCount",
+      "expected": 1
+    },
+    {
+      "check": "db.activeItemCount",
+      "expected": 2
+    },
+    {
+      "check": "db.mealRevisionSequence",
+      "expected": [
+        1,
+        2
+      ]
+    },
+    {
+      "check": "db.activeRiceChickenGrams",
+      "expected": [
+        250,
+        150
+      ]
+    },
+    {
+      "check": "db.itemIdsBeforeAfter",
+      "expected": [
+        [
+          "i1",
+          "i2"
+        ],
+        [
+          "i1",
+          "i2"
+        ]
+      ]
+    },
+    {
+      "check": "domain.activeMealEnergyKcal",
+      "expected": "572.5000"
+    },
+    {
+      "check": "trace.calls",
+      "expected": [
+        "meals_commit_log",
+        "meals_revise"
+      ]
+    }
+  ]
+}

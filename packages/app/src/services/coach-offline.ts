@@ -1,0 +1,1068 @@
+/**
+ * Offline deterministic coach (no API key). One message may hold several clauses across domains
+ * ("77.8kg this morning; bench 4x8 @ 85kg; lunch 200g cooked chicken and 150g rice; 500ml water"). The text is split
+ * into clauses, each classified (meal, revision, copy, hydration, sets, workout start/finish, cardio, body metric,
+ * daily biometric, goal) and executed in order inside one user transaction, each clause isolated by a SAVEPOINT so one
+ * failure never discards the others. Every clause returns a receipt with its own undo refs. With `bulk_stage_only`
+ * nothing is written: meals are resolved into staging rows and other clauses come back as staged actions.
+ * Answers (macro gap, TDEE, next workout) only quote numbers computed from the database.
+ */
+import type { CommandResultDto, MealSlot, PrepState, ToolName, UndoRef, Warning } from '@cadence/contracts';
+import type { UserTx } from '@cadence/db';
+import type { ActorContext, ProfileInfo } from '../core';
+import { getProfileInfo, insertInvocation, newConfirmToken, todayFor, tokenHash } from '../core';
+import { AppError, toAppError } from '../errors';
+import { round } from '../util/num';
+import { addDays } from '../util/time';
+import { logCardio, type CardioInput } from './cardio';
+import type { CoachCard, CoachMode, CommandDeps, CommandInput, CommandResponse, CoachReceipt, StagedAction, StagedItem } from './command';
+import { logDailyMetric, type AppUndoRef } from './daily-log';
+import { loadMealEntries, normalizeFoodText } from './food-core';
+import { detectPrepState, stripPrepWords } from './foods';
+import { activeGoals, createGoal, type GoalCreateInput } from './goals';
+import {
+  bulkMeals,
+  createMealFromPrepared,
+  dryRun,
+  getNutritionDay,
+  inferMealSlot,
+  logHydration,
+  prepareSpecs,
+  preparedTotals,
+  remainingMacros,
+  resolveWhen,
+  reviseMeal,
+  type MealChange,
+  type MealItemSpec,
+} from './nutrition';
+import { bodySnapshot, computeTdee, loadWeighIns, logMeasurement, weightTrends, type MeasurementInput } from './progress';
+import { finishWorkout, logSets, nextPlanned, resolveExercise, startWorkout, type SetInput } from './training';
+
+export function baseResult(mode: CommandResultDto['mode'], coachMode: CoachMode, providerMode: 'byom' | 'offline'): CommandResponse {
+  return {
+    run_id: null,
+    status: 'completed',
+    message: '',
+    mode,
+    tool_calls: [],
+    pending_confirmation: null,
+    clarification: null,
+    proposals: [],
+    undo: null,
+    parsed_intent: null,
+    cost: null,
+    contains_untrusted_content: false,
+    warnings: [],
+    provider_mode: providerMode,
+    coach_mode: coachMode,
+  };
+}
+
+export function fmtKcal(v: number | null | undefined): string {
+  return v === null || v === undefined ? 'unknown kcal' : `${Math.round(v)} kcal`;
+}
+
+const n1 = (v: number) => String(round(v, 1));
+
+// ─────────────────────────────────────────── primitive parsers
+
+const NUM_WORDS: Record<string, number> = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, half: 0.5 };
+const UNIT_RE = '(g|grams?|kg|ml|l|oz|lbs?|cups?|tbsp|tsp|slices?|pieces?|scoops?|servings?|large|medium|small)';
+const SLOT_RE = '(breakfast|lunch|dinner|supper|snack|pre[- ]?workout|post[- ]?workout)';
+
+function slotOf(word: string): MealSlot | null {
+  const w = word.toLowerCase().replace(/^a /, '').replace(/\s+/g, ' ');
+  if (w === 'breakfast' || w === 'lunch' || w === 'dinner' || w === 'snack') return w;
+  if (w === 'supper') return 'dinner';
+  if (/^pre[- ]?workout$/.test(w)) return 'pre_workout';
+  if (/^post[- ]?workout$/.test(w)) return 'post_workout';
+  return null;
+}
+
+function parseNum(s: string | undefined): number | null {
+  if (s === undefined) return null;
+  const w = NUM_WORDS[s.toLowerCase()];
+  if (w !== undefined) return w;
+  const n = Number(s.replace(/,/g, ''));
+  return Number.isFinite(n) ? n : null;
+}
+
+export interface ParsedFoodPart {
+  text: string;
+  quantity: number;
+  unit: string;
+  prep: PrepState | null;
+  assumed: boolean;
+}
+
+/** "lunch 200g cooked chicken and 150g rice" / "2 eggs, toast for breakfast" → slot + parts. */
+export function parseMealDump(text: string): { slot: MealSlot | null; parts: ParsedFoodPart[] } {
+  let body = text.trim();
+  let slot: MealSlot | null = null;
+  const prefix = body.match(new RegExp(`^(?:for\\s+)?${SLOT_RE}\\b\\s*[:\\-–—]?\\s*`, 'i'));
+  if (prefix && prefix[0].length < body.length) {
+    slot = slotOf(prefix[1]!);
+    body = body.slice(prefix[0].length);
+  }
+  const suffix = body.match(/\s+(?:for|at|as)\s+(breakfast|lunch|dinner|supper|a snack|snack|pre[- ]?workout|post[- ]?workout)\s*\.?$/i);
+  if (suffix) {
+    slot = slotOf(suffix[1]!) ?? slot;
+    body = body.slice(0, suffix.index);
+  }
+  body = body.replace(/^(i\s+(?:had|ate)|had|ate|log(?:ged)?|just\s+(?:had|ate))\s+/i, '');
+  const segments = body
+    .split(/\s*(?:,|;|\n|\+|\band\b|\bwith\b)\s*/i)
+    .map((s) => s.trim().replace(/\.$/, ''))
+    .filter(Boolean);
+  const parts: ParsedFoodPart[] = [];
+  const re = new RegExp(`^(\\d+(?:\\.\\d+)?|a|an|one|two|three|four|five|six|half)?\\s*${UNIT_RE}?\\b\\.?\\s*(?:of\\s+)?(.+)$`, 'i');
+  for (const seg of segments) {
+    const compact = seg.replace(/^(\d+(?:\.\d+)?)(g|kg|ml|oz|lbs?)\b/i, '$1 $2');
+    const m = compact.match(re);
+    const qty = parseNum(m?.[1]);
+    let unit = m?.[2]?.toLowerCase() ?? null;
+    let name = (m?.[3] ?? seg).trim();
+    if (unit && ['large', 'medium', 'small'].includes(unit)) {
+      name = `${unit} ${name}`;
+      unit = 'piece';
+    }
+    if (!name) continue;
+    parts.push({ text: name, quantity: qty ?? 1, unit: unit ?? (qty !== null ? 'piece' : 'serving'), prep: detectPrepState(name), assumed: qty === null });
+  }
+  return { slot, parts };
+}
+
+export interface ParsedSetLine {
+  exercise: string;
+  sets: number;
+  reps: number;
+  loadMode: 'external' | 'bodyweight_only' | 'weighted_bodyweight' | 'assisted_bodyweight' | null;
+  load: number | null;
+  unit: 'kg' | 'lb';
+  rir: number | null;
+}
+
+/**
+ * One set-notation line: "bench 4x8 @ 85kg", "pull-ups 3x8 BW+10kg", "dips 3x10 assisted 20kg", "push-ups 3x15 bw",
+ * "squat 5 sets of 5 at 100kg rir 2".
+ */
+export function parseSetLine(line: string, defaultUnit: 'kg' | 'lb'): ParsedSetLine | null {
+  const s = line.trim().replace(/\s+/g, ' ');
+  const m = s.match(/^(.+?)\s+(\d{1,2})\s*(?:[x×]|sets? of)\s*(\d{1,3})(?:\s*reps?)?(.*)$/i);
+  if (!m) return null;
+  const exercise = m[1]!.replace(/^(?:did|log|then)\s+/i, '').trim();
+  if (!exercise || /^\d/.test(exercise)) return null;
+  const rest = m[4]!.toLowerCase();
+  const unitOf = (u: string | undefined): 'kg' | 'lb' => (u ? (u.startsWith('lb') ? 'lb' : 'kg') : defaultUnit);
+  let loadMode: ParsedSetLine['loadMode'] = null;
+  let load: number | null = null;
+  let unit: 'kg' | 'lb' = defaultUnit;
+  const weighted = rest.match(/\b(?:bw|bodyweight)\s*\+\s*(\d+(?:\.\d+)?)\s*(kg|kgs|lb|lbs)?/);
+  const assisted = rest.match(/\b(?:assisted|assist(?:ance)?)\s*(?:by\s*)?(?:@\s*)?(\d+(?:\.\d+)?)\s*(kg|kgs|lb|lbs)?/) ?? rest.match(/\b(?:bw|bodyweight)\s*-\s*(\d+(?:\.\d+)?)\s*(kg|kgs|lb|lbs)?/);
+  const external = rest.match(/(?:@|\bat\b)?\s*(\d+(?:\.\d+)?)\s*(kg|kgs|lb|lbs)\b/) ?? rest.match(/(?:@|\bat\b)\s*(\d+(?:\.\d+)?)(?!\s*rir)/);
+  if (weighted) {
+    loadMode = 'weighted_bodyweight';
+    load = Number(weighted[1]);
+    unit = unitOf(weighted[2]);
+  } else if (assisted) {
+    loadMode = 'assisted_bodyweight';
+    load = Number(assisted[1]);
+    unit = unitOf(assisted[2]);
+  } else if (/\b(?:bw|bodyweight)\b/.test(rest)) {
+    loadMode = 'bodyweight_only';
+  } else if (external) {
+    load = Number(external[1]);
+    unit = unitOf(external[2]);
+  }
+  const rir = rest.match(/\brir\s*(\d(?:\.5)?)/) ?? rest.match(/@\s*rir\s*(\d(?:\.5)?)/);
+  return { exercise, sets: Number(m[2]), reps: Number(m[3]), loadMode, load, unit, rir: rir ? Number(rir[1]) : null };
+}
+
+/** "Bench 4x8 @ 85kg, Incline DB 3x10 @ 30kg" → every comma/newline segment must be a set line. */
+export function parseWorkoutLines(text: string, defaultUnit: 'kg' | 'lb'): ParsedSetLine[] | null {
+  const segs = text.split(/\s*(?:,|;|\n|\band\b)\s*/i).filter(Boolean);
+  const out: ParsedSetLine[] = [];
+  for (const s of segs) {
+    const p = parseSetLine(s, defaultUnit);
+    if (!p) return null;
+    out.push(p);
+  }
+  return out.length ? out : null;
+}
+
+export type CardioType = CardioInput['activity_type'];
+
+export interface ParsedCardio {
+  type: CardioType;
+  distance: { value: number; unit: 'km' | 'mi' | 'm' } | null;
+  durationS: number | null;
+  avgHr: number | null;
+  maxHr: number | null;
+  zone: number | null;
+}
+
+const CARDIO_VERB =
+  /\b(ran|run|running|jog(?:ged|ging)?|walk(?:ed|ing)?|hik(?:ed|e|ing)|cycl(?:ed|ing|e)|bik(?:ed|e|ing)|rode|ride|spin(?:ning)?|peloton|indoor (?:bike|cycle|cycling)|row(?:ed|ing)?|erg|swam|swim(?:ming)?|elliptical|stair(?:master|s| climber)?)\b/;
+
+/** "ran 5km in 24:30 avg hr 156", "30m zone 2 walk", "cycled 40 min", "rowed 2000m in 8:05". */
+export function parseCardio(text: string): ParsedCardio | null {
+  const t = text.toLowerCase();
+  const verb = t.match(CARDIO_VERB);
+  if (!verb) return null;
+  const v = verb[1]!;
+  const type: CardioType = /^(ran|run|jog)/.test(v)
+    ? 'run'
+    : v.startsWith('walk')
+      ? 'walk'
+      : v.startsWith('hik')
+        ? 'hike'
+        : /^(spin|peloton|indoor)/.test(v)
+          ? 'indoor_cycle'
+          : /^(cycl|bik|rode|ride)/.test(v)
+            ? 'cycle'
+            : /^(row|erg)/.test(v)
+              ? 'row'
+              : /^(swam|swim)/.test(v)
+                ? 'swim'
+                : v.startsWith('elliptical')
+                  ? 'elliptical'
+                  : 'stair';
+  const scrubbed = t.replace(/\b(?:avg|average|max)\s*(?:hr|heart\s*rate|bpm)?\s*(?:of\s*)?\d{2,3}\b/g, ' ').replace(/\bzone\s*\d\b/g, ' ');
+  let durationS: number | null = null;
+  const hms = scrubbed.match(/\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b/);
+  if (hms) durationS = hms[3] ? Number(hms[1]) * 3600 + Number(hms[2]) * 60 + Number(hms[3]) : Number(hms[1]) * 60 + Number(hms[2]);
+  const hours = scrubbed.match(/(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hours?)\b(?:\s*(\d+)\s*(?:m|min|mins|minutes)\b)?/);
+  if (durationS === null && hours) durationS = Math.round(Number(hours[1]) * 3600 + Number(hours[2] ?? 0) * 60);
+  const mins = scrubbed.match(/(\d+(?:\.\d+)?)\s*(?:min|mins|minutes)\b/);
+  if (durationS === null && mins) durationS = Math.round(Number(mins[1]) * 60);
+  let distance: ParsedCardio['distance'] = null;
+  for (const dm of scrubbed.matchAll(/(\d+(?:\.\d+)?)\s*(km|k|kilometers?|kilometres?|mi|miles?|m|meters?|metres?)\b/g)) {
+    const value = Number(dm[1]);
+    const u = dm[2]!;
+    const unit: 'km' | 'mi' | 'm' = /^(km|k|kilo)/.test(u) ? 'km' : /^mi/.test(u) ? 'mi' : 'm';
+    // "30m zone 2 walk": a bare small "m" with no other duration reads as minutes.
+    if (unit === 'm' && u === 'm' && durationS === null && value <= 180 && type !== 'swim' && type !== 'row') {
+      durationS = Math.round(value * 60);
+      continue;
+    }
+    distance ??= { value, unit };
+  }
+  const avg = t.match(/(?:avg|average)\s*(?:hr|heart\s*rate|bpm)?\s*(?:of\s*)?(\d{2,3})/) ?? t.match(/(?<!max\s)(?:hr|heart rate)\s*(\d{2,3})/) ?? t.match(/(\d{2,3})\s*bpm/);
+  const max = t.match(/max\s*(?:hr|heart\s*rate|bpm)?\s*(?:of\s*)?(\d{2,3})/);
+  const zone = t.match(/\bzone\s*(\d)\b/);
+  if (durationS === null && distance === null) return null;
+  return { type, distance, durationS, avgHr: avg ? Number(avg[1]) : null, maxHr: max ? Number(max[1]) : null, zone: zone ? Number(zone[1]) : null };
+}
+
+export type ParsedBody =
+  | { kind: 'measurement'; input: MeasurementInput; label: string }
+  | { kind: 'daily'; metric: 'sleep_h' | 'steps'; value: number; label: string };
+
+const LIMB: Record<string, MeasurementInput['metric']> = {
+  waist: 'waist',
+  hip: 'hips',
+  hips: 'hips',
+  chest: 'chest',
+  neck: 'neck',
+  arm: 'upper_arm',
+  arms: 'upper_arm',
+  'upper arm': 'upper_arm',
+  bicep: 'upper_arm',
+  biceps: 'upper_arm',
+  forearm: 'forearm',
+  forearms: 'forearm',
+  thigh: 'thigh',
+  thighs: 'thigh',
+  calf: 'calf',
+  calves: 'calf',
+};
+
+/** Weight, circumferences, body fat, resting HR, sleep, steps. */
+export function parseBody(text: string, weightUnit: 'kg' | 'lb'): ParsedBody | null {
+  const t = text.toLowerCase().trim().replace(/\.$/, '');
+  const w =
+    t.match(/^(?:my\s+)?(?:body\s*)?(?:weight|weighed(?:\s+in)?(?:\s+at)?|weigh[- ]?in|bw|scale)\s*(?:is|was|today|this morning|:|=|at)?\s*(\d{2,3}(?:\.\d+)?)\s*(kg|kgs|lb|lbs|pounds?)?\b/) ??
+    t.match(/^(\d{2,3}(?:\.\d+)?)\s*(kg|kgs|lb|lbs)(?:\s+(?:this morning|today|morning|fasted|weigh[- ]?in|body ?weight|on the scale))*$/);
+  if (w) {
+    const unit = w[2] ? (w[2].startsWith('k') ? 'kg' : 'lb') : weightUnit;
+    const fasted = /fasted|this morning|morning/.test(t);
+    return {
+      kind: 'measurement',
+      input: { metric: 'body_weight', value: Number(w[1]), unit, side: 'none', ...(fasted ? { context: { fasted: true } } : {}) },
+      label: `weight ${w[1]} ${unit}`,
+    };
+  }
+  const limb = t.match(/^(?:my\s+)?(?:(left|right|l|r)\s+)?(waist|hips?|chest|neck|upper arm|arms?|biceps?|forearms?|thighs?|calf|calves)\s*(?:is|was|:|=|at)?\s*(\d+(?:\.\d+)?)\s*(cm|in|inch(?:es)?|")?/);
+  if (limb) {
+    const metric = LIMB[limb[2]!] ?? 'waist';
+    const unit = limb[4] && limb[4] !== 'cm' ? 'in' : 'cm';
+    const side = limb[1] ? (limb[1].startsWith('l') ? 'left' : 'right') : 'none';
+    return { kind: 'measurement', input: { metric, value: Number(limb[3]), unit, side }, label: `${metric.replace('_', ' ')} ${limb[3]} ${unit}` };
+  }
+  const bf = t.match(/^(?:my\s+)?(?:body\s*fat|bodyfat|bf)\s*(?:%|pct|percent(?:age)?)?\s*(?:is|was|:|=|at)?\s*(\d+(?:\.\d+)?)\s*(?:%|pct|percent)?/);
+  if (bf) return { kind: 'measurement', input: { metric: 'body_fat_pct', value: Number(bf[1]), unit: 'pct', side: 'none' }, label: `body fat ${bf[1]}%` };
+  const rhr = t.match(/^(?:my\s+)?(?:resting\s*(?:hr|heart\s*rate|pulse)|rhr)\s*(?:is|was|:|=|of|at)?\s*(\d{2,3})\s*(?:bpm)?/);
+  if (rhr) return { kind: 'measurement', input: { metric: 'resting_heart_rate', value: Number(rhr[1]), unit: 'bpm', side: 'none' }, label: `resting HR ${rhr[1]} bpm` };
+  const sleep =
+    t.match(/^(?:i\s+)?(?:sleep|slept)\s*(?:for|was|:|=)?\s*(\d+(?:\.\d+)?)\s*(?:h|hrs?|hours?)?(?:\s*(?:and\s*)?(\d+)\s*(?:m|min|mins|minutes))?/) ??
+    t.match(/^(\d+(?:\.\d+)?)\s*(?:h|hrs?|hours?)(?:\s*(\d+)\s*(?:m|min|mins|minutes))?\s*(?:of\s*)?sleep/);
+  if (sleep) {
+    const h = Number(sleep[1]) + Number(sleep[2] ?? 0) / 60;
+    return { kind: 'daily', metric: 'sleep_h', value: round(h, 2), label: `sleep ${n1(h)} h` };
+  }
+  const steps = t.match(/^(\d[\d,]*(?:\.\d+)?)\s*(k)?\s*steps\b/) ?? t.match(/^steps\s*(?:today|:|=|was|were)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k)?/);
+  if (steps) {
+    const v = Number(steps[1]!.replace(/,/g, '')) * (steps[2] ? 1000 : 1);
+    return { kind: 'daily', metric: 'steps', value: Math.round(v), label: `${Math.round(v)} steps` };
+  }
+  return null;
+}
+
+/** "500ml water", "750ml + electrolytes", "2 glasses of water", "water 1l". */
+export function parseHydration(text: string): { water_ml: number; electrolyte: boolean } | null {
+  const t = text.toLowerCase();
+  if (!/\b(water|electrolytes?|hydration|lmnt|h2o|sparkling)\b/.test(t)) return null;
+  const v = t.match(/(\d+(?:\.\d+)?)\s*(ml|millilit(?:er|re)s?|l|lit(?:er|re)s?|fl ?oz|oz|cups?|glass(?:es)?|bottles?)\b/) ?? t.match(/\b(a|one|two|three|four)\s+(cups?|glass(?:es)?|bottles?)\b/);
+  if (!v) return null;
+  const qty = parseNum(v[1]) ?? 1;
+  const u = v[2]!;
+  const ml = /^(ml|milli)/.test(u)
+    ? qty
+    : /^(l|lit)/.test(u)
+      ? qty * 1000
+      : /oz/.test(u)
+        ? qty * 29.5735
+        : /^cup/.test(u)
+          ? qty * 240
+          : /^glass/.test(u)
+            ? qty * 250
+            : qty * 500;
+  if (ml <= 0 || ml > 10000) return null;
+  return { water_ml: round(ml, 0), electrolyte: /electrolyte|lmnt|salt/.test(t) };
+}
+
+export interface ParsedGoal {
+  nutrition: { energy_kcal?: number; protein_g?: number; carbohydrate_g?: number; fat_g?: number; fiber_g?: number } | null;
+  targetWeight: { value: number; unit: 'kg' | 'lb' } | null;
+  sessionsPerWeek: number | null;
+}
+
+/** "set 2350 kcal and 180g protein", "target 160g protein, 250g carbs", "goal weight 75kg", "train 4x per week". */
+export function parseGoal(text: string): ParsedGoal | null {
+  const t = text.toLowerCase();
+  if (!/\b(set|target|targets|goal|goals|aim|change my|update my)\b/.test(t)) return null;
+  const num = (re: RegExp) => {
+    const m = t.match(re);
+    return m ? Number(m[1] ?? m[2]) : undefined;
+  };
+  const nutrition: NonNullable<ParsedGoal['nutrition']> = {};
+  const kcal = num(/(\d{2,5})\s*(?:kcal|calories|cals?)\b/);
+  const protein = num(/(\d{1,4})\s*g?\s*(?:of\s*)?protein\b|protein\s*(?:to|:|=|of)?\s*(\d{1,4})\s*g?\b/);
+  const carbs = num(/(\d{1,4})\s*g?\s*(?:of\s*)?carb(?:s|ohydrates?)?\b|carb(?:s|ohydrates?)?\s*(?:to|:|=|of)?\s*(\d{1,4})\s*g?\b/);
+  const fat = num(/(\d{1,4})\s*g?\s*(?:of\s*)?fats?\b|fats?\s*(?:to|:|=|of)?\s*(\d{1,4})\s*g?\b/);
+  const fiber = num(/(\d{1,3})\s*g?\s*(?:of\s*)?fib(?:er|re)\b|fib(?:er|re)\s*(?:to|:|=|of)?\s*(\d{1,3})\s*g?\b/);
+  if (kcal !== undefined) nutrition.energy_kcal = kcal;
+  if (protein !== undefined) nutrition.protein_g = protein;
+  if (carbs !== undefined) nutrition.carbohydrate_g = carbs;
+  if (fat !== undefined) nutrition.fat_g = fat;
+  if (fiber !== undefined) nutrition.fiber_g = fiber;
+  const tw = t.match(/(?:goal|target)\s*(?:body\s*)?weight\s*(?:of|to|:|=|is)?\s*(\d{2,3}(?:\.\d+)?)\s*(kg|kgs|lb|lbs)?/);
+  const freq = t.match(/(\d{1,2})\s*(?:x|times|sessions|workouts|days)\s*(?:a|per|\/)\s*week/);
+  const out: ParsedGoal = {
+    nutrition: Object.keys(nutrition).length ? nutrition : null,
+    targetWeight: tw ? { value: Number(tw[1]), unit: tw[2]?.startsWith('lb') ? 'lb' : 'kg' } : null,
+    sessionsPerWeek: freq ? Number(freq[1]) : null,
+  };
+  return out.nutrition || out.targetWeight || out.sessionsPerWeek !== null ? out : null;
+}
+
+export type WorkoutControl = { action: 'start'; next: boolean; name: string | null } | { action: 'finish' | 'abandon' };
+
+export function parseWorkoutControl(text: string): WorkoutControl | null {
+  const t = text.toLowerCase().trim().replace(/[.!]$/, '');
+  if (/^(?:abandon|cancel|discard|scrap)\b.*\b(?:workout|session|training)\b/.test(t)) return { action: 'abandon' };
+  if (
+    /^(?:finish(?:ed)?|end(?:ed)?|complete(?:d)?|done|wrap(?:ped)? up|stop)\b(?:\s+(?:with\s+)?(?:the\s+|my\s+)?(?:workout|session|training|lifting|lift|gym))?$/.test(t) ||
+    /^(?:workout|session|training)\s+(?:done|finished|complete|over)$/.test(t)
+  ) {
+    return /^(?:done|stop)$/.test(t) ? null : { action: 'finish' };
+  }
+  const s = t.match(/^(?:start|begin|starting|beginning|let'?s start)\s+(?:a\s+|an\s+|my\s+|the\s+|today'?s\s+)?(.*)$/);
+  if (!s) return null;
+  const rest = s[1]!.trim();
+  if (!/\b(workout|session|training|lift(?:ing)?|day|next|push|pull|legs?|upper|lower|full body|chest|back|arms?|shoulders?)\b/.test(rest) && rest !== '') return null;
+  const name = rest
+    .replace(/\b(?:the|my|a|an|next|planned|today'?s|workout|session|training|lifting|lift)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return { action: 'start', next: /\b(next|planned)\b/.test(rest) || name === '', name: name || null };
+}
+
+export function parseCopy(text: string): { slots: MealSlot[] | null } | null {
+  const t = text.toLowerCase();
+  if (!/^(?:copy|repeat|duplicate|same|log same|re-?log)\b/.test(t) || !/\byesterday(?:'s)?\b/.test(t)) return null;
+  const slots = [...t.matchAll(/\b(breakfast|lunch|dinner|supper|snacks?|pre[- ]?workout|post[- ]?workout)\b/g)]
+    .map((m) => slotOf(m[1]!.replace(/s$/, '')))
+    .filter((s): s is MealSlot => s !== null);
+  return { slots: slots.length ? [...new Set(slots)] : null };
+}
+
+const REVISION_RE = /^(?:actually|correction|change|make|swap|update|fix|remove|delete the|oops)\b/;
+
+// ─────────────────────────────────────────── clause splitting
+
+export type ClauseDomain = 'revision' | 'copy' | 'workout_control' | 'goal' | 'body' | 'hydration' | 'cardio' | 'sets' | 'meal';
+
+export interface Clause {
+  domain: ClauseDomain;
+  text: string;
+}
+
+function classify(piece: string, prev: ClauseDomain | null, unit: 'kg' | 'lb'): ClauseDomain {
+  const t = piece.toLowerCase().trim();
+  if (REVISION_RE.test(t)) return 'revision';
+  if (parseCopy(t)) return 'copy';
+  if (parseWorkoutControl(t)) return 'workout_control';
+  if (prev === 'goal' && /^(?:\d{1,5}\s*(?:g|kcal|cal|calories)?\s*(?:of\s*)?(?:protein|carbs?|carbohydrates?|fats?|fib(?:er|re)|kcal|cal|calories)\b|(?:protein|carbs?|fats?|fib(?:er|re))\s*\d)/.test(t)) return 'goal';
+  if (parseGoal(t)) return 'goal';
+  if (parseBody(t, unit)) return 'body';
+  if (parseHydration(t)) return 'hydration';
+  if (prev === 'hydration' && /^(?:\+\s*)?(?:with\s+)?(?:electrolytes?|lmnt|salt)\b/.test(t)) return 'hydration';
+  if (prev === 'cardio' && /\b(avg|average|max|hr|heart|bpm|zone|rpe|pace|elev)/.test(t) && !parseCardio(t)) return 'cardio';
+  if (parseCardio(t)) return 'cardio';
+  if (parseSetLine(t, unit)) return 'sets';
+  return 'meal';
+}
+
+/** Splits on `;` / newlines, then on `,` / `and` / `then` when neighbouring pieces belong to different domains. */
+export function splitClauses(text: string, unit: 'kg' | 'lb'): Clause[] {
+  const out: Clause[] = [];
+  for (const segment of text.split(/\s*(?:;|\n)+\s*/).map((s) => s.trim()).filter(Boolean)) {
+    const pieces = segment.split(/\s*,\s*|\s+(?:and|then|also|plus)\s+/i).map((s) => s.trim()).filter(Boolean);
+    const groups: Clause[] = [];
+    for (const piece of pieces) {
+      const prev = groups[groups.length - 1] ?? null;
+      const domain = classify(piece, prev?.domain ?? null, unit);
+      const mergeable = domain === 'meal' || domain === 'sets' || domain === 'goal' || domain === 'cardio' || domain === 'hydration';
+      if (prev && prev.domain === domain && mergeable) prev.text = `${prev.text}, ${piece}`;
+      else groups.push({ domain, text: piece });
+    }
+    // A meal segment is re-joined with its original separators so "lunch 200g chicken and 150g rice" stays one meal.
+    if (groups.length === 1 && groups[0]!.domain === 'meal') groups[0]!.text = segment;
+    out.push(...groups);
+  }
+  return out;
+}
+
+// ─────────────────────────────────────────── execution
+
+interface ClauseOutcome {
+  receipt: CoachReceipt;
+  card?: CoachCard;
+  pending?: CommandResponse['pending_confirmation'];
+  clarification?: CommandResponse['clarification'];
+  staged?: StagedItem[];
+  stagedAction?: StagedAction;
+  toolCall?: CommandResultDto['tool_calls'][number];
+  warnings?: Warning[];
+}
+
+function call(tool: ToolName, status: CommandResultDto['tool_calls'][number]['status'], tier: 0 | 1 | 2 | 3, summary: string, id: string | null = null): CommandResultDto['tool_calls'][number] {
+  return { tool_invocation_id: id, tool_name: tool, status, risk_tier: tier, summary, error_code: null };
+}
+
+function receipt(index: number, c: Clause, status: CoachReceipt['status'], summary: string, undo: (UndoRef | AppUndoRef)[] = [], extra: Partial<CoachReceipt> = {}): CoachReceipt {
+  return { index, domain: c.domain, clause: c.text, status, summary, undo, ...extra };
+}
+
+const QUESTION_TDEE = /\b(tdee|maintenance|burn(?:ing)? per day|expenditure)\b/;
+const QUESTION_GAP = /\b(macros?(?:\s+(?:left|remaining))?|remaining (?:macros|calories|kcal|protein|carbs|fat)|left today|what should i eat|how much (?:protein|carbs?|fat|calories|kcal)\b.*\b(?:left|remaining|to go))\b/;
+const QUESTION_NEXT = /\b(next workout|next session|what(?:'s| is) next|train(?:ing)? today|what should i (?:train|lift|do today))\b/;
+
+export async function runOffline(deps: CommandDeps, ctx: ActorContext, input: CommandInput, coachMode: CoachMode, opts: { onlyDomains?: readonly ClauseDomain[] } = {}): Promise<CommandResponse> {
+  const res = baseResult('offline_grammar', coachMode, 'offline');
+  const text = (input.clarification_choice ? `${input.text} ${input.clarification_choice}` : input.text).trim();
+  const lower = text.toLowerCase();
+  const now = deps.now();
+  const userCtx: ActorContext = { ...ctx, actor: 'user', channel: 'manual' };
+  const say = (message: string, card?: CoachCard) => {
+    res.message = message;
+    res.reply = message;
+    if (card) res.coach_cards = [...(res.coach_cards ?? []), card];
+    return res;
+  };
+
+  return deps.db.withUserTransaction(ctx.userId, async (tx) => {
+    const profile = await getProfileInfo(tx);
+    const bwUnit: 'kg' | 'lb' = profile.bodyWeightUnit === 'lb' ? 'lb' : 'kg';
+
+    // Grounded answers (no numbers in the question → not a log).
+    if (!opts.onlyDomains && !/\d/.test(lower)) {
+      if (QUESTION_TDEE.test(lower)) return say(...(await explainTdee(tx, profile, now)));
+      if (QUESTION_GAP.test(lower)) return say(...(await macroGap(tx, profile, now)));
+      if (QUESTION_NEXT.test(lower)) return say(...(await nextWorkout(tx, profile, now)));
+    }
+
+    let clauses = splitClauses(text, bwUnit);
+    if (opts.onlyDomains) clauses = clauses.filter((c) => opts.onlyDomains!.includes(c.domain));
+    if (!clauses.length) return say('Nothing to log.');
+
+    const receipts: CoachReceipt[] = [];
+    const staged: StagedItem[] = [];
+    const stagedActions: StagedAction[] = [];
+    for (const [i, clause] of clauses.entries()) {
+      await tx.query('SAVEPOINT coach_clause');
+      let out: ClauseOutcome;
+      try {
+        out = await runClause(deps, tx, userCtx, profile, now, clause, i, input.bulk_stage_only, staged.length);
+        await tx.query('RELEASE SAVEPOINT coach_clause');
+      } catch (err) {
+        await tx.query('ROLLBACK TO SAVEPOINT coach_clause');
+        const e = toAppError(err);
+        out = { receipt: receipt(i, clause, 'failed', `${clause.text}: ${e.message}`, [], { error_code: e.code }) };
+      }
+      receipts.push(out.receipt);
+      if (out.card) res.coach_cards = [...(res.coach_cards ?? []), out.card];
+      if (out.staged) staged.push(...out.staged);
+      if (out.stagedAction) stagedActions.push(out.stagedAction);
+      if (out.toolCall) res.tool_calls.push(out.toolCall);
+      if (out.warnings) res.warnings.push(...out.warnings);
+      if (out.pending && !res.pending_confirmation) res.pending_confirmation = out.pending;
+      if (out.clarification && !res.clarification) res.clarification = out.clarification;
+    }
+
+    // A lone unrecognised clause → help instead of a "food not found" question.
+    const only = receipts[0];
+    if (receipts.length === 1 && only && only.domain === 'meal' && only.status === 'needs_clarification' && only.data?.no_quantities === true && !input.bulk_stage_only) {
+      res.clarification = null;
+      res.coach_cards = [];
+      return say(HELP_TEXT, HELP_CARD);
+    }
+
+    res.receipts = receipts;
+    if (staged.length) res.staged_items = staged;
+    if (stagedActions.length) res.staged_actions = stagedActions;
+    const undos = receipts.flatMap((r) => r.undo);
+    const contractUndos = undos.filter((u): u is UndoRef => u.tool !== 'hydration_remove' && u.tool !== 'daily_metric_restore');
+    if (undos.length === 1 && contractUndos.length === 1) res.undo = contractUndos[0]!;
+    res.undo_all = undos;
+    if (res.pending_confirmation) res.status = 'awaiting_confirmation';
+    else if (res.clarification) res.status = 'awaiting_clarification';
+    else if (receipts.every((r) => r.status === 'failed')) res.status = 'failed';
+    const done = receipts.filter((r) => r.status === 'committed').map((r) => r.summary);
+    const stagedS = receipts.filter((r) => r.status === 'staged').map((r) => r.summary);
+    const failed = receipts.filter((r) => r.status === 'failed').map((r) => r.summary);
+    const parts = [
+      done.length ? `Logged ${done.join(' · ')}.` : '',
+      stagedS.length ? `Staged (not saved): ${stagedS.join(' · ')}.` : '',
+      res.pending_confirmation ? 'One change needs your confirmation.' : '',
+      res.clarification ? res.clarification.question : '',
+      failed.length ? `Couldn't log: ${failed.join(' · ')}.` : '',
+    ].filter(Boolean);
+    return say(parts.join(' ') || 'Done.');
+  });
+}
+
+const HELP_TEXT =
+  'I can log meals ("150g cooked rice, 2 eggs"), water ("500ml water"), lifts ("bench 4x8 @ 85kg"), cardio ("ran 5km in 24:30"), body metrics ("weight 77.8kg", "waist 81.5cm", "sleep 7.5h", "9200 steps"), goals ("set 2350 kcal and 180g protein"), or answer "macros left", "explain my TDEE", "next workout". Separate several with ";".';
+const HELP_CARD: CoachCard = {
+  kind: 'help',
+  title: 'Try one of these',
+  lines: [
+    '77.8kg this morning; bench 4x8 @ 85kg; lunch 200g cooked chicken and 150g rice; 500ml water',
+    'pull-ups 3x8 BW+10kg, dips 3x10 assisted 20kg',
+    'ran 5km in 24:30 avg hr 156',
+    'copy yesterday lunch',
+    'actually make the rice 180g cooked',
+  ],
+};
+
+async function runClause(
+  deps: CommandDeps,
+  tx: UserTx,
+  ctx: ActorContext,
+  profile: ProfileInfo,
+  now: Date,
+  c: Clause,
+  index: number,
+  stageOnly: boolean,
+  stagedOffset: number,
+): Promise<ClauseOutcome> {
+  const bwUnit: 'kg' | 'lb' = profile.bodyWeightUnit === 'lb' ? 'lb' : 'kg';
+  const stage = (summary: string, payload: Record<string, unknown>): ClauseOutcome => ({
+    receipt: receipt(index, c, 'staged', summary),
+    stagedAction: { index, domain: c.domain, clause: c.text, summary, payload },
+  });
+
+  switch (c.domain) {
+    case 'body': {
+      const b = parseBody(c.text, bwUnit)!;
+      if (stageOnly) return stage(b.label, b.kind === 'measurement' ? { measurement: b.input } : { metric: b.metric, value: b.value });
+      if (b.kind === 'daily') {
+        const r = await logDailyMetric(tx, ctx, now, { metric: b.metric, value: b.value });
+        return {
+          receipt: receipt(index, c, 'committed', b.label, [r.undo], { data: { date: r.day.date, [b.metric]: b.value, previous: r.previous } }),
+          card: { kind: 'weight', title: b.metric === 'sleep_h' ? 'Sleep logged' : 'Steps logged', lines: [`${b.label} on ${r.day.date}`, r.previous !== null ? `Replaced ${r.previous}` : 'First entry today'] },
+        };
+      }
+      const r = await logMeasurement(tx, ctx, now, b.input);
+      const lines = [`${b.label} on ${r.local_date}`];
+      if (r.plausibility === 'unusual_jump') lines.push('More than 2.5% from your trend: logged and flagged for review.');
+      return {
+        receipt: receipt(index, c, 'committed', b.label, [r.undo], { data: { measurement_id: r.measurement_id, plausibility: r.plausibility } }),
+        card: { kind: 'weight', title: b.input.metric === 'body_weight' ? 'Weigh-in logged' : 'Measurement logged', lines, data: { measurement_id: r.measurement_id } },
+        toolCall: call('body_metrics_log', 'committed', 1, b.label),
+      };
+    }
+    case 'hydration': {
+      const h = parseHydration(c.text);
+      if (!h) {
+        return {
+          receipt: receipt(index, c, 'needs_clarification', 'How much did you drink?'),
+          clarification: { question: 'How much did you drink?', options: ['250 ml', '500 ml', '750 ml', '1 l'], item_index: null },
+        };
+      }
+      const label = `${h.water_ml} ml ${h.electrolyte ? 'water + electrolytes' : 'water'}`;
+      if (stageOnly) return stage(label, { logged_date: todayFor(profile, now), amount_ml: h.water_ml, kind: h.electrolyte ? 'electrolyte' : 'water' });
+      const day = await logHydration(tx, ctx, now, { water_ml: h.water_ml, ...(h.electrolyte ? { note: 'electrolyte' } : {}) });
+      const entry = day.entries[day.entries.length - 1];
+      const undo: AppUndoRef[] = entry ? [{ tool: 'hydration_remove', args: { date: day.date, at: entry.at }, expires_at: new Date(now.getTime() + 24 * 3600_000).toISOString() }] : [];
+      return {
+        receipt: receipt(index, c, 'committed', label, undo, { data: { date: day.date, total_ml: day.water_ml, target_ml: day.target_ml } }),
+        card: { kind: 'meal', title: 'Hydration logged', lines: [label, `Today: ${Math.round(day.water_ml)} / ${Math.round(day.target_ml)} ml`] },
+      };
+    }
+    case 'cardio': {
+      const p = parseCardio(c.text);
+      if (!p || p.durationS === null) {
+        return {
+          receipt: receipt(index, c, 'needs_clarification', 'How long did it take?'),
+          clarification: { question: 'How long did it take? (e.g. "in 24:30" or "30 min")', options: ['20 min', '30 min', '45 min', '60 min'], item_index: null },
+        };
+      }
+      const input: CardioInput = {
+        activity_type: p.type,
+        duration_s: p.durationS,
+        distance: p.distance,
+        avg_heart_rate: p.avgHr,
+        max_heart_rate: p.maxHr !== null && (p.avgHr === null || p.maxHr >= p.avgHr) ? p.maxHr : null,
+        ...(p.zone !== null ? { notes: `zone ${p.zone}` } : {}),
+      };
+      const label = `${p.type.replace('_', ' ')}${p.distance ? ` ${p.distance.value} ${p.distance.unit}` : ''} ${Math.round(p.durationS / 60)} min`;
+      if (stageOnly) return stage(label, { cardio: input });
+      const r = await logCardio(tx, ctx, now, input);
+      const a = r.activity;
+      const pace = a.avg_pace_s_per_km ? `${Math.floor(a.avg_pace_s_per_km / 60)}:${String(Math.round(a.avg_pace_s_per_km % 60)).padStart(2, '0')} /km` : null;
+      return {
+        receipt: receipt(index, c, 'committed', `${label}${pace ? ` (${pace})` : ''}`, [r.undo], { data: { cardio_activity_id: a.id, avg_pace_s_per_km: a.avg_pace_s_per_km } }),
+        card: {
+          kind: 'cardio',
+          title: 'Cardio logged',
+          lines: [
+            pace ? `Pace ${pace}` : 'No distance: pace not computed',
+            a.avg_heart_rate ? `Avg HR ${a.avg_heart_rate} bpm` : 'No heart-rate data',
+            p.zone !== null ? `Zone ${p.zone} (as reported)` : '',
+            a.energy_kcal_estimate !== null ? `≈${Math.round(a.energy_kcal_estimate)} kcal (estimate)` : 'Energy unknown',
+          ].filter(Boolean),
+          data: { cardio_activity_id: a.id, avg_pace_s_per_km: a.avg_pace_s_per_km },
+        },
+        toolCall: call('cardio_log', 'committed', 1, label),
+      };
+    }
+    case 'sets': {
+      const lines = parseWorkoutLines(c.text, profile.loadUnit);
+      if (!lines) throw new AppError('VALIDATION_FAILED', 'Could not read the set notation (try "bench 4x8 @ 85kg")', 422);
+      const label = lines.map(setLabel).join(', ');
+      if (stageOnly) return stage(label, { sets: lines });
+      return offlineSets(tx, ctx, now, c, index, lines);
+    }
+    case 'workout_control': {
+      const w = parseWorkoutControl(c.text)!;
+      if (stageOnly) return stage(w.action === 'start' ? `start ${w.name ?? 'next workout'}` : `${w.action} workout`, { ...w });
+      if (w.action === 'start') return offlineStart(tx, ctx, profile, now, c, index, w);
+      const open = await tx.query<{ id: string; title: string | null }>(`SELECT id, title FROM workout_sessions WHERE user_id = $1 AND status = 'in_progress' ORDER BY started_at DESC LIMIT 1`, [tx.userId]);
+      const s = open.rows[0];
+      if (!s) throw new AppError('SESSION_NOT_OPEN', 'No workout in progress', 409);
+      const r = await finishWorkout(tx, ctx, now, s.id, { action: w.action });
+      const sum = r.session.summary;
+      const label = `${w.action === 'finish' ? 'finished' : 'abandoned'} ${s.title ?? 'workout'}`;
+      return {
+        receipt: receipt(index, c, 'committed', label, r.undo ? [r.undo] : [], { data: { session_id: s.id, advanced: r.advanced, next_planned: r.next_planned } }),
+        card: {
+          kind: 'workout',
+          title: w.action === 'finish' ? 'Workout finished' : 'Workout abandoned',
+          lines: [`${sum.set_count} sets · ${round(sum.volume_kg, 0)} kg volume · ${sum.pr_count} PR(s)`, r.next_planned ? `Next: ${r.next_planned.day_name}` : ''].filter(Boolean),
+        },
+        toolCall: call('workout_finish', 'committed', 1, label),
+      };
+    }
+    case 'goal': {
+      const g = parseGoal(c.text);
+      if (!g) throw new AppError('VALIDATION_FAILED', 'Could not read the goal (try "set 2350 kcal and 180g protein")', 422);
+      const inputs: GoalCreateInput[] = [];
+      if (g.nutrition) inputs.push({ kind: 'nutrition_targets', mode: 'activate', ...g.nutrition });
+      if (g.targetWeight) inputs.push({ kind: 'body_weight', mode: 'activate', target_weight_kg: g.targetWeight.unit === 'lb' ? round(g.targetWeight.value * 0.45359237, 2) : g.targetWeight.value });
+      if (g.sessionsPerWeek !== null) inputs.push({ kind: 'training_frequency', mode: 'activate', sessions_per_week: g.sessionsPerWeek });
+      const label = goalLabel(g);
+      if (stageOnly) return stage(label, { goals: inputs });
+      const notes: string[] = [];
+      const ids: string[] = [];
+      for (const gi of inputs) {
+        const r = await createGoal(tx, ctx, deps.config, now, gi);
+        ids.push(r.goal.id);
+        notes.push(...r.safety_notes);
+      }
+      return {
+        receipt: receipt(index, c, 'committed', `goal ${label}`, [], { data: { goal_ids: ids, safety_notes: notes } }),
+        card: { kind: 'macro_gap', title: 'Targets updated', lines: [label, ...notes] },
+        toolCall: call('goals_propose_update', 'committed', 3, `goal ${label}`),
+      };
+    }
+    case 'copy': {
+      const cp = parseCopy(c.text)!;
+      const today = todayFor(profile, now);
+      const input = { mode: 'copy_day' as const, from_date: addDays(today, -1), to_date: today, dry_run: stageOnly, ...(cp.slots ? { meal_slots: cp.slots } : {}) };
+      const r = await bulkMeals(tx, ctx, now, input);
+      const what = cp.slots ? `yesterday's ${cp.slots.join(' + ')}` : "yesterday's meals";
+      if (!r.entries.length) return { receipt: receipt(index, c, 'failed', `${what}: nothing logged yesterday`, [], { error_code: 'NOT_FOUND' }) };
+      const label = `${what} → today (${r.entries.length} meal${r.entries.length === 1 ? '' : 's'}, ${fmtKcal(r.totals.energy_kcal)})`;
+      if (stageOnly) return stage(label, { bulk: input });
+      return {
+        receipt: receipt(index, c, 'committed', label, r.undo, { data: { meal_entry_ids: r.entries.map((e) => e.id) } }),
+        card: { kind: 'meal', title: 'Copied meals', lines: r.entries.map((e) => `${e.meal_slot}: ${fmtKcal(e.totals.energy_kcal)}`) },
+        toolCall: call('meals_commit_log', 'committed', 1, label),
+        warnings: r.warnings,
+      };
+    }
+    case 'revision': {
+      if (stageOnly) return stage(`revision: ${c.text}`, { text: c.text });
+      const r = await offlineRevision(tx, ctx, now, c.text.toLowerCase());
+      if (!r) throw new AppError('NOT_FOUND', 'No recent meal item matches that correction', 404);
+      return {
+        receipt: receipt(index, c, r.status === 'awaiting_confirmation' ? 'needs_confirmation' : 'needs_clarification', r.message, [], {
+          ...(r.pending ? { data: { tool_invocation_id: r.pending.tool_invocation_id } } : {}),
+        }),
+        ...(r.card ? { card: r.card } : {}),
+        pending: r.pending,
+        ...(r.call ? { toolCall: r.call } : {}),
+        ...(r.status === 'awaiting_clarification' ? { clarification: { question: r.message, options: [], item_index: null } } : {}),
+      };
+    }
+    case 'meal':
+      return offlineMeal(tx, ctx, profile, now, c, index, stageOnly, stagedOffset);
+  }
+}
+
+function setLabel(l: ParsedSetLine): string {
+  const load =
+    l.loadMode === 'weighted_bodyweight'
+      ? ` BW+${l.load}${l.unit}`
+      : l.loadMode === 'assisted_bodyweight'
+        ? ` assisted ${l.load}${l.unit}`
+        : l.loadMode === 'bodyweight_only'
+          ? ' BW'
+          : l.load !== null
+            ? ` @ ${l.load}${l.unit}`
+            : '';
+  return `${l.exercise} ${l.sets}×${l.reps}${load}`;
+}
+
+function goalLabel(g: ParsedGoal): string {
+  const parts: string[] = [];
+  if (g.nutrition?.energy_kcal !== undefined) parts.push(`${g.nutrition.energy_kcal} kcal`);
+  if (g.nutrition?.protein_g !== undefined) parts.push(`${g.nutrition.protein_g} g protein`);
+  if (g.nutrition?.carbohydrate_g !== undefined) parts.push(`${g.nutrition.carbohydrate_g} g carbs`);
+  if (g.nutrition?.fat_g !== undefined) parts.push(`${g.nutrition.fat_g} g fat`);
+  if (g.nutrition?.fiber_g !== undefined) parts.push(`${g.nutrition.fiber_g} g fiber`);
+  if (g.targetWeight) parts.push(`target weight ${g.targetWeight.value} ${g.targetWeight.unit}`);
+  if (g.sessionsPerWeek !== null) parts.push(`${g.sessionsPerWeek} sessions/week`);
+  return parts.join(', ');
+}
+
+async function offlineStart(tx: UserTx, ctx: ActorContext, profile: ProfileInfo, now: Date, c: Clause, index: number, w: Extract<WorkoutControl, { action: 'start' }>): Promise<ClauseOutcome> {
+  let input: Parameters<typeof startWorkout>[3] = { title: 'Workout', overload_kg: 0 };
+  if (w.name) {
+    const day = await tx.query<{ id: string; name: string }>(
+      `SELECT d.id, d.name FROM workout_template_days d JOIN workout_templates t ON t.id = d.template_id
+        WHERE t.user_id = $1 AND t.is_active AND lower(d.name) LIKE '%' || $2 || '%' ORDER BY d.cycle_position LIMIT 1`,
+      [tx.userId, w.name.toLowerCase()],
+    );
+    const d = day.rows[0];
+    input = d ? { template_day_id: d.id, overload_kg: 0 } : { title: w.name.replace(/\b\w/g, (ch) => ch.toUpperCase()), overload_kg: 0 };
+  } else if (await nextPlanned(tx, profile, now)) {
+    input = { next_planned: true, overload_kg: 0 };
+  }
+  const r = await startWorkout(tx, ctx, now, input);
+  const label = `started ${r.session.title ?? 'workout'}`;
+  return {
+    receipt: receipt(index, c, 'committed', label, [r.undo], { data: { session_id: r.session.id } }),
+    card: { kind: 'workout', title: 'Workout started', lines: [r.session.title ?? 'Workout', `${r.session.blocks.length} planned exercise(s)`], data: { session_id: r.session.id } },
+    toolCall: call('workout_start', 'committed', 1, label),
+  };
+}
+
+async function offlineSets(tx: UserTx, ctx: ActorContext, now: Date, c: Clause, index: number, lines: ParsedSetLine[]): Promise<ClauseOutcome> {
+  const open = await tx.query<{ id: string }>(`SELECT id FROM workout_sessions WHERE user_id = $1 AND status = 'in_progress' ORDER BY started_at DESC LIMIT 1`, [tx.userId]);
+  let sessionId = open.rows[0]?.id ?? null;
+  const undo: UndoRef[] = [];
+  if (!sessionId) {
+    const s = await startWorkout(tx, ctx, now, { title: 'Quick log', overload_kg: 0 });
+    sessionId = s.session.id;
+  }
+  const specs: SetInput[] = [];
+  for (const l of lines) {
+    const ex = await resolveExercise(tx, l.exercise);
+    if (!ex) throw new AppError('AMBIGUOUS_INPUT', `Unknown exercise "${l.exercise}"`, 422, { details: { exercise: l.exercise } });
+    for (let i = 0; i < l.sets; i++) {
+      specs.push({
+        exercise_id: ex.id,
+        set_type: 'working',
+        ...(l.loadMode ? { load_mode: l.loadMode } : {}),
+        ...(l.load !== null && l.loadMode !== 'bodyweight_only' ? { load: { value: l.load, unit: l.unit } } : {}),
+        reps: l.reps,
+        ...(l.rir !== null ? { rir: l.rir } : {}),
+        completed: true,
+      });
+    }
+  }
+  const r = await logSets(tx, ctx, now, sessionId, { sets: specs });
+  undo.push(r.undo);
+  const label = lines.map(setLabel).join(', ');
+  const prLines = r.prs.map((p) => `PR ${p.exercise_name}: ${p.flags.join(', ')}${p.e1rm_kg ? ` (e1RM ${p.e1rm_kg} kg)` : ''}`);
+  return {
+    receipt: receipt(index, c, 'committed', `${r.sets.length} sets (${label})`, undo, { data: { session_id: sessionId, set_ids: r.sets.map((s) => s.set_id), pr_count: r.prs.length } }),
+    card: { kind: 'workout', title: 'Sets logged', lines: [...lines.map(setLabel), ...prLines], data: { session_id: sessionId } },
+    toolCall: call('workout_log_sets', 'committed', 1, `${r.sets.length} sets`),
+  };
+}
+
+async function offlineMeal(tx: UserTx, ctx: ActorContext, profile: ProfileInfo, now: Date, c: Clause, index: number, stageOnly: boolean, stagedOffset: number): Promise<ClauseOutcome> {
+  const dump = parseMealDump(c.text);
+  if (!dump.parts.length) throw new AppError('VALIDATION_FAILED', 'No food items found', 422);
+  const specs: MealItemSpec[] = dump.parts.map((p) => ({ text: p.text, quantity: p.quantity, unit: p.unit, ...(p.prep ? { preparation_state: p.prep } : {}) }));
+  const prepared = await prepareSpecs(tx, specs);
+  const slot = dump.slot ?? (await inferMealSlot(tx, profile, now));
+  const unresolvedByIdx = new Map(prepared.unresolved.map((u) => [u.item_index, u]));
+  let k = 0;
+  const staged: StagedItem[] = dump.parts.map((p, idx) => {
+    const u = unresolvedByIdx.get(idx);
+    if (u) {
+      return {
+        index: stagedOffset + idx,
+        clause_index: index,
+        name: p.text,
+        quantity: p.quantity,
+        unit: p.unit,
+        prep: p.prep,
+        slot,
+        resolution: u.reason,
+        food_id: null,
+        food_name: null,
+        grams: null,
+        energy_kcal: null,
+        protein_g: null,
+        candidates: u.candidates.slice(0, 5).map((x) => ({ food_id: x.food_id, name: x.name, preparation_state: x.preparation_state })),
+      };
+    }
+    const it = prepared.items[k++]!;
+    return {
+      index: stagedOffset + idx,
+      clause_index: index,
+      name: p.text,
+      quantity: p.quantity,
+      unit: p.unit,
+      prep: it.preparationState,
+      slot,
+      resolution: 'resolved',
+      food_id: it.foodId,
+      food_name: it.foodName,
+      grams: it.grams,
+      energy_kcal: it.macros.energy_kcal ?? null,
+      protein_g: it.macros.protein_g ?? null,
+      candidates: [],
+    };
+  });
+  const warnings: Warning[] = [];
+  const assumed = dump.parts.filter((p) => p.assumed).map((p) => `${p.text}: assumed 1 serving`);
+  if (assumed.length) warnings.push({ code: 'ASSUMPTION_APPLIED', message: assumed.join('; ') });
+  const totals = preparedTotals(prepared.items);
+  const lines = staged.map(stagedLine);
+  if (stageOnly) {
+    return {
+      receipt: receipt(index, c, 'staged', `${slot}: ${staged.length} item(s)`, [], { data: { totals } }),
+      staged,
+      card: { kind: 'meal', title: `${slot} (staged, not saved)`, lines, data: { totals } },
+      warnings,
+    };
+  }
+  if (prepared.unresolved.length) {
+    const first = prepared.unresolved[0]!;
+    const question = first.reason === 'ambiguous' ? `Which "${first.text}" did you mean?` : `I couldn't find "${first.text}". Pick one or search manually.`;
+    return {
+      receipt: receipt(index, c, 'needs_clarification', question, [], { data: { parsed: { meal_slot: slot, items: specs }, no_quantities: dump.parts.every((p) => p.assumed) && prepared.items.length === 0 } }),
+      staged,
+      clarification: { question, options: first.candidates.slice(0, 5).map((x) => x.name), item_index: stagedOffset + first.item_index },
+      card: { kind: 'meal', title: 'Needs a choice', lines },
+      warnings,
+    };
+  }
+  const when = await resolveWhen(tx, profile, now, { meal_slot: slot });
+  const r = await createMealFromPrepared(tx, ctx, profile, now, when, prepared.items, {});
+  const label = `${slot} ${fmtKcal(r.entry.totals.energy_kcal)} (${r.entry.items.length} item${r.entry.items.length === 1 ? '' : 's'})`;
+  return {
+    receipt: receipt(index, c, 'committed', label, [r.undo], { data: { meal_entry_id: r.entry.id, revision_number: r.revision_number, totals: r.entry.totals } }),
+    card: { kind: 'meal', title: `${slot} logged`, lines, data: { meal_entry_id: r.entry.id, revision_number: r.revision_number, totals: r.entry.totals, day_totals: r.day_totals } },
+    toolCall: call('meals_commit_log', 'committed', 1, label),
+    warnings: [...warnings, ...r.warnings],
+  };
+}
+
+function stagedLine(s: StagedItem): string {
+  if (s.resolution !== 'resolved') return `${s.quantity} ${s.unit} ${s.name}: ${s.resolution} (${s.candidates.length} candidates)`;
+  return `${s.food_name} · ${s.grams} g · ${s.energy_kcal === null ? 'kcal unknown' : `${Math.round(s.energy_kcal)} kcal`}`;
+}
+
+/** Revisions run through a confirm step (Tier 2): preview the diff now, commit on `/command/confirm`. */
+export async function offlineRevision(
+  tx: UserTx,
+  ctx: ActorContext,
+  now: Date,
+  lower: string,
+): Promise<{ status: CommandResponse['status']; pending: CommandResponse['pending_confirmation']; message: string; card?: CoachCard; call?: CommandResultDto['tool_calls'][number] } | null> {
+  const profile = await getProfileInfo(tx);
+  const today = todayFor(profile, now);
+  const entries = (await loadMealEntries(tx, { from: addDays(today, -1), to: today })).filter((e) => e.status === 'active');
+  if (!entries.length) return null;
+  entries.sort((a, b) => b.logged_at.localeCompare(a.logged_at));
+  const words = normalizeFoodText(
+    stripPrepWords(lower.replace(/^(actually|correction|change|make|swap|update|fix|remove|delete|oops)\s+/, '').replace(/\b(the|my|to|it|is|was|should be|instead|please|make|swap|change)\b/g, ' ')),
+  )
+    .split(' ')
+    .filter((w) => w.length > 2 && !/^\d/.test(w) && !['raw', 'cooked', 'dry', 'grams', 'gram'].includes(w));
+  let target: { entryId: string; revision: number; itemId: string; name: string; prep: PrepState } | null = null;
+  for (const e of entries) {
+    for (const it of e.items) {
+      const name = normalizeFoodText(it.food_name);
+      if (words.some((w) => name.includes(w))) {
+        target = { entryId: e.id, revision: e.revision_number, itemId: it.id, name: it.food_name, prep: it.preparation_state };
+        break;
+      }
+    }
+    if (target) break;
+  }
+  if (!target) return null;
+  const changes: MealChange[] = [];
+  const qty = lower.match(/(\d+(?:\.\d+)?)\s*(g|grams?|kg|oz|ml|cups?|pieces?|slices?)\b/);
+  const state = (lower.match(/\b(raw|cooked|dry)\b/)?.[1] ?? null) as PrepState | null;
+  if (/^(remove|delete the)\b/.test(lower) || /\bremove\b/.test(lower)) {
+    changes.push({ op: 'remove_item', item_id: target.itemId });
+  } else if (qty && state && state !== target.prep) {
+    // Quantity + state on one item: replace it with the state sibling at the new quantity.
+    const sib = await tx.query<{ id: string }>(
+      `SELECT f.id FROM foods f JOIN meal_entry_items i ON i.id = $2 JOIN foods cur ON cur.id = i.food_id
+        WHERE (f.user_id IS NULL OR f.user_id = $1) AND f.archived_at IS NULL AND f.preparation_state = ANY($3::text[]) AND f.id <> cur.id
+        ORDER BY similarity(f.search_text, cur.search_text) DESC LIMIT 1`,
+      [tx.userId, target.itemId, state === 'raw' ? ['raw', 'dry'] : state === 'dry' ? ['dry', 'raw'] : [state]],
+    );
+    const sibling = sib.rows[0];
+    if (!sibling) return { status: 'awaiting_clarification', pending: null, message: `No ${state} version of ${target.name} in the catalogue.` };
+    const unit = qty[2]!.replace(/^grams?$/, 'g');
+    changes.push({ op: 'remove_item', item_id: target.itemId }, { op: 'add_item', food_id: sibling.id, quantity: Number(qty[1]), unit });
+  } else if (qty) {
+    changes.push({ op: 'set_quantity', item_id: target.itemId, quantity: Number(qty[1]), unit: qty[2]!.replace(/^grams?$/, 'g') });
+  } else if (state && state !== target.prep) {
+    changes.push({ op: 'swap_state', item_id: target.itemId, preparation_state: state });
+  } else {
+    return null;
+  }
+  const payload = { meal_entry_id: target.entryId, expected_revision: target.revision, reason: lower.slice(0, 200), changes };
+  const preview = await dryRun(tx, () => reviseMeal(tx, ctx, now, target.entryId, payload));
+  const token = newConfirmToken();
+  const expires = new Date(now.getTime() + 15 * 60_000);
+  const id = await insertInvocation(tx, ctx, {
+    toolName: 'meals_revise',
+    riskTier: 2,
+    status: 'awaiting_confirmation',
+    input: payload,
+    output: { diff: preview.diff, before_totals: preview.before_totals, after_totals: preview.after_totals },
+    previewTokenHash: tokenHash(token),
+    previewExpiresAt: expires,
+  });
+  const message = `Revise ${target.name}: ${fmtKcal(preview.before_totals.energy_kcal)} → ${fmtKcal(preview.after_totals.energy_kcal)}. Confirm to save revision #${target.revision + 1}.`;
+  return {
+    status: 'awaiting_confirmation',
+    pending: {
+      tool_invocation_id: id,
+      tool_name: 'meals_revise',
+      risk_tier: 2,
+      expires_at: expires.toISOString(),
+      preview: { confirm_token: token, meal_entry_id: target.entryId, expected_revision: target.revision, diff: preview.diff, before_totals: preview.before_totals, after_totals: preview.after_totals },
+    },
+    message,
+    card: { kind: 'revision', title: 'Confirm revision', lines: preview.diff.map((d) => `${d.label ?? d.path}: ${JSON.stringify(d.before)} → ${JSON.stringify(d.after)}`), data: { confirm_token: token, tool_invocation_id: id } },
+    call: call('meals_revise', 'awaiting_confirmation', 2, message, id),
+  };
+}
+
+// ─────────────────────────────────────────── grounded answers
+
+async function macroGap(tx: UserTx, profile: ProfileInfo, now: Date): Promise<[string, CoachCard]> {
+  const today = todayFor(profile, now);
+  const day = await getNutritionDay(tx, today);
+  const rem = remainingMacros(day.totals, day.targets);
+  if (!day.targets) {
+    return ['No nutrition target is active, so there is no gap to compute. Set one in Goals.', { kind: 'macro_gap', title: 'No targets', lines: [`Eaten so far: ${fmtKcal(day.totals.energy_kcal)}`] }];
+  }
+  const lines = [
+    `Energy: ${fmtKcal(day.totals.energy_kcal)} of ${fmtKcal(day.targets.energy_kcal)} → ${rem.energy_kcal === null ? 'unknown' : `${Math.round(rem.energy_kcal)} kcal left`}`,
+    `Protein: ${day.totals.protein_g ?? '?'} / ${day.targets.protein_g ?? '?'} g → ${rem.protein_g ?? '?'} g left`,
+    `Carbs: ${day.totals.carbohydrate_g ?? '?'} / ${day.targets.carbohydrate_g ?? '?'} g → ${rem.carbohydrate_g ?? '?'} g left`,
+    `Fat: ${day.totals.fat_g ?? '?'} / ${day.targets.fat_g ?? '?'} g → ${rem.fat_g ?? '?'} g left`,
+  ];
+  if (day.totals.unknown?.length) lines.push(`Lower bound: unknown values for ${day.totals.unknown.join(', ')}.`);
+  let tip = '';
+  if (rem.protein_g !== null && rem.protein_g > 25) {
+    const r = await tx.query<{ name: string; p: string; e: string }>(
+      `SELECT f.name, fn.protein_g::text AS p, fn.energy_kcal::text AS e FROM foods f JOIN food_nutrients fn ON fn.food_id = f.id AND fn.is_current
+        WHERE f.user_id IS NULL AND fn.protein_g IS NOT NULL AND fn.energy_kcal > 0 AND f.preparation_state IN ('cooked','as_packaged','prepared')
+        ORDER BY fn.protein_g / fn.energy_kcal DESC LIMIT 3`,
+    );
+    const picks = r.rows.map((x) => `${x.name} (${round(Number(x.p), 1)} g protein / ${Math.round(Number(x.e))} kcal per 100 g)`);
+    if (picks.length) {
+      lines.push(`Protein-dense options: ${picks.join('; ')}`);
+      tip = ` Protein is the biggest gap (${rem.protein_g} g).`;
+    }
+  }
+  return [`${rem.energy_kcal === null ? 'Remaining energy unknown' : `${Math.round(rem.energy_kcal)} kcal left today`}.${tip}`, { kind: 'macro_gap', title: 'Macros left today', lines, data: { remaining: rem, totals: day.totals, targets: day.targets } }];
+}
+
+async function explainTdee(tx: UserTx, profile: ProfileInfo, now: Date): Promise<[string, CoachCard]> {
+  const weighIns = await loadWeighIns(tx);
+  const trends = weightTrends(weighIns, now, todayFor(profile, now));
+  const t = await computeTdee(tx, profile, now, trends, weighIns);
+  if (!t) return ['TDEE needs at least one weigh-in. Log "weight 78.2kg" to start.', { kind: 'tdee', title: 'TDEE unavailable', lines: [] }];
+  const lines = [...(t.math ?? [])].slice(0, 12);
+  const ci = t.ci95_low !== undefined && t.ci95_high !== undefined ? ` (95% CI ${Math.round(t.ci95_low)}–${Math.round(t.ci95_high)})` : '';
+  return [
+    `Estimated TDEE ≈ ${Math.round(t.estimate_kcal)} kcal/day${ci}, method ${t.method.replace(/_/g, ' ')} (estimate).`,
+    { kind: 'tdee', title: 'How your TDEE is estimated', lines, data: { estimate_kcal: t.estimate_kcal, method: t.method, prior_kcal: t.prior_kcal, updates_applied: t.updates_applied } },
+  ];
+}
+
+async function nextWorkout(tx: UserTx, profile: ProfileInfo, now: Date): Promise<[string, CoachCard]> {
+  const next = await nextPlanned(tx, profile, now);
+  const open = await tx.query<{ id: string; title: string | null }>(`SELECT id, title FROM workout_sessions WHERE user_id = $1 AND status = 'in_progress' LIMIT 1`, [tx.userId]);
+  if (open.rows[0]) return [`You have a session in progress${open.rows[0].title ? ` (${open.rows[0].title})` : ''}. Finish it first.`, { kind: 'next_workout', title: 'Session in progress', lines: [], data: { session_id: open.rows[0].id } }];
+  if (!next) return ['No active training template. Start an ad-hoc session or create a template.', { kind: 'next_workout', title: 'No plan', lines: [] }];
+  const goals = await activeGoals(tx, todayFor(profile, now));
+  const freq = goals.find((g) => g.kind === 'training_frequency')?.sessions_per_week ?? null;
+  const bw = await bodySnapshot(tx, now);
+  const lines = [
+    `${next.day_name}${next.focus ? ` · ${next.focus}` : ''} (cycle ${next.cycle_number}, day ${next.cycle_position}/${next.cycle_length})`,
+    next.suggested_date ? `Suggested date: ${next.suggested_date}` : 'Any day (sequence-preserving)',
+    `${next.planned_exercise_count} planned exercise(s)${next.estimated_duration_min ? `, ~${next.estimated_duration_min} min` : ''}`,
+  ];
+  if (freq !== null) lines.push(`Weekly target: ${freq} session(s)`);
+  if (bw.trendKg !== null) lines.push(`Bodyweight reference for BW exercises: ${bw.trendKg} kg (trend)`);
+  return [`Next up: ${next.day_name}.`, { kind: 'next_workout', title: 'Next workout', lines, data: { next_planned: next } }];
+}

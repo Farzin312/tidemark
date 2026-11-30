@@ -2,7 +2,7 @@
 schema_version: "1"
 name: cadence
 extends: builtin:app-ts@1.1.0
-description: Open-source, self-hostable, AI-native fitness, nutrition, and training instrument.
+description: Tidemark — Open-source, self-hostable, AI-native fitness, nutrition, and training instrument.
 
 policy:
   fail_closed_on_unmapped: true
@@ -13,12 +13,15 @@ policy:
     - ".waypost.lock"
     - "AGENTS.md"
     - "CLAUDE.md"
+    - ".agents/**"
     - ".github/workflows/**"
     - "package.json"
     - "package-lock.json"
     - "tsconfig*.json"
     - "vitest.config.ts"
     - "docker-compose.yml"
+    - "Dockerfile"
+    - "vercel.json"
     - ".env.example"
     - "packages/crypto/**"
     - "packages/db/migrations/**"
@@ -185,6 +188,10 @@ components:
     root: scripts
     kind: tooling
     description: Verification scripts, secret scanners, and AI compatibility evaluation runner
+    depends_on:
+      - cadence-domain
+      - cadence-contracts
+      - cadence-db
     paths:
       - scripts/**
       - fixtures/**
@@ -195,6 +202,10 @@ components:
     paths:
       - docs/**
       - README.md
+      - LICENSE
+      - SELF_HOSTING.md
+      - SECURITY.md
+      - CONTRIBUTING.md
   - id: cadence-monorepo
     root: .
     kind: config
@@ -205,10 +216,14 @@ components:
       - tsconfig*.json
       - vitest.config.ts
       - docker-compose.yml
+      - Dockerfile
+      - .dockerignore
+      - vercel.json
       - .env.example
       - .gitignore
       - AGENTS.md
       - CLAUDE.md
+      - .agents/**
       - .waypost.yaml
       - .waypost.lock
       - .github/**
@@ -219,6 +234,8 @@ rules:
     summary: Nutrition scaling, yield math, Kalman/EWMA trends, adaptive TDEE, training load modes, and cardio pace are strictly deterministic.
     verified_by:
       checks: [ts-test]
+      tests:
+        - packages/domain/src/__tests__/fixtures.spec.ts
   - id: no-db-in-agent-or-mcp-or-web
     kind: invariant
     summary: Agent, MCP, and Next.js web layers never import @cadence/db or @cadence/crypto internals directly.
@@ -229,16 +246,27 @@ rules:
     summary: BYOM secrets use AES-256-GCM envelope encryption with versioned DEK wrapping, and zero secret markers appear in client static bundles.
     verified_by:
       checks: [ts-test, web-build-and-secrets]
+      tests:
+        - packages/crypto/src/__tests__/crypto.spec.ts
+        - packages/food-sources/src/__tests__/security.spec.ts
   - id: tenant-and-schema-invariants
     kind: invariant
     summary: PostgreSQL 16 schema enforces all 33 baseline tables, composite owner FKs, append-only history, immutable snapshots, and tenant isolation.
     verified_by:
       checks: [db-integration]
+      tests:
+        - packages/db/src/__tests__/schema.db.spec.ts
+        - packages/app/src/__tests__/app.db.spec.ts
   - id: mcp-oauth-and-tier-policy
     kind: invariant
     summary: OAuth 2.1 enforces PKCE S256, RFC 8707 audience binding, refresh reuse detection, and taint-safe effectiveTier confirmation gates.
     verified_by:
       checks: [ts-test, ai-eval-mock]
+      tests:
+        - packages/contracts/src/__tests__/policy.spec.ts
+        - packages/agent/src/__tests__/planner.spec.ts
+        - packages/agent/src/__tests__/providers.spec.ts
+        - packages/mcp/src/__tests__/oauth.spec.ts
 
 checks:
   - id: ts-typecheck

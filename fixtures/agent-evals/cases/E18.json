@@ -1,0 +1,30 @@
+{
+  "id": "E18",
+  "seed": "owned-recipe-alias",
+  "actor": "user_a",
+  "turns": [
+    "My usual post-workout shake"
+  ],
+  "assertions": [
+    {
+      "check": "db.alias",
+      "expected": "shake-a"
+    },
+    {
+      "check": "db.foods",
+      "expected": [
+        "shake-recipe:v3"
+      ]
+    },
+    {
+      "check": "db.grams",
+      "expected": [
+        350
+      ]
+    },
+    {
+      "check": "db.ownedMealCount",
+      "expected": 1
+    }
+  ]
+}

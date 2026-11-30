@@ -1,0 +1,11 @@
+{
+  "id":"N3","source":"fixture-v1","items":[
+    {"id":"A","kcal":200,"potassium_mg":420,"state":"known"},
+    {"id":"B","kcal":200,"potassium_mg":0,"state":"known"},
+    {"id":"C","kcal":200,"potassium_mg":null,"state":"unknown"}
+  ],
+  "expected":{"known_sum_mg":420,"known_item_count":2,"total_item_count":3,"estimated_item_count":0,"unknown_item_count":1,
+    "item_coverage_fraction":[2,3],"known_kcal_share_fraction":[400,600],"coverage_display_pct":"66.7","completeness_status":"partial"},
+  "variant":{"change":{"id":"C","potassium_mg":110,"state":"estimated","source":"fixture-proxy"},
+    "expected":{"known_sum_mg":420,"estimated_sum_mg":110,"known_item_count":2,"estimated_item_count":1,"unknown_item_count":0,"known_kcal_share_fraction":[400,600],"completeness_status":"partial"}}
+}

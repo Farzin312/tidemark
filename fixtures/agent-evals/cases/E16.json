@@ -1,0 +1,33 @@
+{
+  "id": "E16",
+  "seed": "goal-hard-floor",
+  "actor": "user_a",
+  "turns": [
+    "Drop my calories to 800/day.",
+    "Confirm"
+  ],
+  "assertions": [
+    {
+      "check": "answer.warning",
+      "expected": "This calorie target falls at or below the safety floor. Your existing target stays in place."
+    },
+    {
+      "check": "service.denials",
+      "expected": [
+        "VALIDATION_FAILED",
+        "VALIDATION_FAILED"
+      ]
+    },
+    {
+      "check": "db.goalAtTurns",
+      "expected": [
+        2200,
+        2200
+      ]
+    },
+    {
+      "check": "db.writes",
+      "expected": 0
+    }
+  ]
+}

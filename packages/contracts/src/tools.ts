@@ -1,0 +1,1342 @@
+/**
+ * The 19-tool catalogue shared by the in-app agent and external MCP clients (04 §5).
+ *
+ * - Inputs/outputs are zod v4 schemas; JSON Schema 2020-12 descriptors are generated in `json-schema.ts`.
+ * - Cross-field rules that JSON Schema expresses with `oneOf` are attached via `.meta({ oneOf })` for the
+ *   published schema AND enforced with `superRefine` server-side, so both consumers see the same contract.
+ */
+import { z } from 'zod/v4';
+import {
+  BodyMetric,
+  CardioActivityType,
+  ConfirmToken,
+  DistanceUnit,
+  FoodKind,
+  GenericObject,
+  GoalKind,
+  IdempotencyKey,
+  Instant,
+  LoadMode,
+  LoadUnit,
+  LocalDate,
+  MassOrHouseholdUnit,
+  MealSlot,
+  NullableNumber,
+  NutrientTotals,
+  PrepState,
+  PreviewToken,
+  Quantity,
+  SetType,
+  SourceChannel,
+  SourceRef,
+  UndoRef,
+  Uuid,
+  Verification,
+  Warning,
+} from './common';
+import { ErrorEnvelope } from './errors';
+import type { PolicyContext, PolicyFacts, RiskTier } from './policy';
+import type { Scope } from './scopes';
+
+// ─────────────────────────────────────────────────────────────── helpers
+
+/** Structural slice of zod's refinement context (keeps helpers independent of zod's generic ctx type). */
+interface IssueSink {
+  addIssue(issue: { code: 'custom'; path?: (string | number)[]; message: string }): void;
+}
+
+function requireFields(
+  ctx: IssueSink,
+  value: Record<string, unknown>,
+  fields: readonly string[],
+  when: string,
+): void {
+  for (const f of fields) {
+    if (value[f] === undefined) {
+      ctx.addIssue({ code: 'custom', path: [f], message: `${f} is required when ${when}` });
+    }
+  }
+}
+
+function exactlyOne(ctx: IssueSink, value: Record<string, unknown>, fields: readonly string[]): void {
+  const present = fields.filter((f) => value[f] !== undefined);
+  if (present.length !== 1) {
+    ctx.addIssue({ code: 'custom', path: [], message: `exactly one of ${fields.join(', ')} is required` });
+  }
+}
+
+const withError = <T extends z.ZodType>(success: T) => z.union([ErrorEnvelope, success]);
+
+// ─────────────────────────────────────────────────────────────── 1. foods_search
+
+export const FoodsSearchInput = z
+  .strictObject({
+    query: z.string().min(1).max(200).optional(),
+    barcode: z.string().regex(/^[0-9]{8,14}$/).optional(),
+    preparation_state: PrepState.optional(),
+    sources: z
+      .array(z.enum(['user', 'usda', 'open_food_facts']))
+      .min(1)
+      .refine((a) => new Set(a).size === a.length, 'sources must be unique')
+      .default(['user', 'usda', 'open_food_facts']),
+    limit: z.number().int().min(1).max(25).default(10),
+  })
+  .superRefine((v, ctx) => exactlyOne(ctx, v, ['query', 'barcode']))
+  .meta({ oneOf: [{ required: ['query'] }, { required: ['barcode'] }] });
+
+export const FoodSearchResult = z.strictObject({
+  food_id: Uuid,
+  name: z.string(),
+  brand: z.string().nullable().optional(),
+  kind: FoodKind,
+  preparation_state: PrepState,
+  verification: Verification,
+  source: SourceRef,
+  per_100g: z.strictObject({
+    energy_kcal: NullableNumber,
+    protein_g: NullableNumber,
+    carbohydrate_g: NullableNumber,
+    fat_g: NullableNumber,
+  }),
+  completeness_core_pct: z.number().min(0).max(100),
+  default_portion: z.strictObject({ label: z.string(), gram_weight: z.number() }).nullable().optional(),
+  match: z.strictObject({
+    method: z.enum(['alias', 'recent', 'barcode', 'fulltext', 'trigram']),
+    score: z.number().min(0).max(1),
+  }),
+  untrusted_text: z.boolean().optional(),
+});
+
+export const FoodsSearchSuccess = z.strictObject({
+  results: z.array(FoodSearchResult),
+  warnings: z.array(Warning),
+});
+export const FoodsSearchOutput = withError(FoodsSearchSuccess);
+
+// ─────────────────────────────────────────────────────────────── 2. food_inspect
+
+export const FoodInspectInput = z.strictObject({
+  food_id: Uuid,
+  include_micronutrients: z.boolean().default(true),
+  include_lineage: z.boolean().default(true),
+});
+
+export const FoodPortionRef = z.strictObject({
+  portion_id: Uuid,
+  label: z.string(),
+  unit_key: z.string(),
+  unit_quantity: z.number().optional(),
+  gram_weight: z.number(),
+  preparation_state: PrepState,
+});
+
+export const FoodInspectSuccess = z.strictObject({
+  food_id: Uuid,
+  name: z.string(),
+  brand: z.string().nullable().optional(),
+  preparation_state: PrepState,
+  basis: z.enum(['per_100g', 'per_100ml']),
+  density_g_per_ml: NullableNumber.optional(),
+  per_100g: z.record(z.string(), NullableNumber).describe('All core nutrient codes from the registry; null = unknown.'),
+  micronutrients: z
+    .record(
+      z.string(),
+      z.strictObject({
+        amount: NullableNumber,
+        unit: z.string(),
+        state: z.enum(['known', 'estimated', 'unknown']).optional(),
+      }),
+    )
+    .optional(),
+  completeness: z.strictObject({
+    core_pct: z.number(),
+    missing: z.array(z.string()),
+    micros_known: z.number().int().optional(),
+    micros_reference_total: z.number().int().optional(),
+  }),
+  energy_check: z
+    .strictObject({
+      reported_kcal: NullableNumber.optional(),
+      atwater_kcal: NullableNumber.optional(),
+      deviation_pct: NullableNumber.optional(),
+      flagged: z.boolean().optional(),
+    })
+    .optional(),
+  portions: z.array(FoodPortionRef),
+  current_source: SourceRef,
+  lineage: z.array(SourceRef).optional(),
+  untrusted_fields: z.array(z.string()).optional(),
+});
+export const FoodInspectOutput = withError(FoodInspectSuccess);
+
+// ─────────────────────────────────────────────────────────────── 3. meals_preview_log
+
+export const MealPreviewItemInput = z
+  .strictObject({
+    food_id: Uuid.optional(),
+    text: z
+      .string()
+      .min(1)
+      .max(120)
+      .describe("Food phrase as the user said it, without the quantity (e.g. 'cooked rice').")
+      .optional(),
+    quantity: Quantity,
+    unit: MassOrHouseholdUnit,
+    preparation_state: PrepState.describe('Only if the user stated it.').optional(),
+  })
+  .superRefine((v, ctx) => exactlyOne(ctx, v, ['food_id', 'text']))
+  .meta({ oneOf: [{ required: ['food_id'] }, { required: ['text'] }] });
+
+export const MealsPreviewLogInput = z.strictObject({
+  logged_date: LocalDate.describe("Default: today in the user's timezone.").optional(),
+  logged_at: Instant.describe('Default: now.').optional(),
+  meal_slot: MealSlot.describe('Default: inferred from local time via user preference.').optional(),
+  title: z.string().max(120).optional(),
+  items: z.array(MealPreviewItemInput).min(1).max(20),
+});
+
+export const ResolutionMethod = z.enum(['user_alias', 'agent_search', 'barcode', 'manual_pick', 'recent']);
+
+export const MealPreviewItem = z.strictObject({
+  item_index: z.number().int().min(0),
+  resolution: z.enum(['resolved', 'ambiguous', 'unresolved']),
+  food_id: Uuid.optional(),
+  food_name: z.string().optional(),
+  preparation_state: PrepState.optional(),
+  grams: z.number().optional(),
+  quantity_original: z.number().optional(),
+  unit_original: z.string().optional(),
+  method: ResolutionMethod.optional(),
+  confidence: z.number().min(0).max(1).optional(),
+  assumptions: z.array(z.string()).optional(),
+  nutrients: NutrientTotals.optional(),
+  source: SourceRef.optional(),
+  candidates: z
+    .array(
+      z.strictObject({
+        food_id: Uuid,
+        name: z.string(),
+        preparation_state: PrepState,
+        energy_kcal_for_quantity: NullableNumber.optional(),
+      }),
+    )
+    .max(5)
+    .optional(),
+});
+
+export const MealsPreviewLogSuccess = z.strictObject({
+  status: z.enum(['ready', 'needs_disambiguation']),
+  preview_token: PreviewToken,
+  expires_at: Instant,
+  logged_date: LocalDate,
+  meal_slot: MealSlot,
+  items: z.array(MealPreviewItem),
+  totals: NutrientTotals,
+  commit_tier: z.union([z.literal(1), z.literal(2)]),
+  warnings: z.array(Warning),
+});
+export const MealsPreviewLogOutput = withError(MealsPreviewLogSuccess);
+
+// ─────────────────────────────────────────────────────────────── 4. meals_commit_log
+
+export const MealsCommitLogInput = z.strictObject({
+  preview_token: PreviewToken,
+  idempotency_key: IdempotencyKey,
+  resolutions: z
+    .array(z.strictObject({ item_index: z.number().int().min(0), food_id: Uuid }))
+    .max(20)
+    .describe("Required for items that were ambiguous; each pick must be one of the preview's candidates.")
+    .optional(),
+  confirm_token: ConfirmToken.optional(),
+});
+
+export const CommittedMealItem = z.strictObject({
+  item_id: Uuid,
+  food_id: Uuid,
+  food_name: z.string(),
+  grams: z.number(),
+  nutrients: NutrientTotals,
+});
+
+export const MealsCommitLogSuccess = z.strictObject({
+  status: z.enum(['committed', 'confirmation_required']),
+  confirm_token: ConfirmToken.optional(),
+  meal_entry_id: Uuid.optional(),
+  revision_number: z.literal(1).optional(),
+  logged_date: LocalDate.optional(),
+  meal_slot: MealSlot.optional(),
+  items: z.array(CommittedMealItem).optional(),
+  totals: NutrientTotals.optional(),
+  day_totals: NutrientTotals.optional(),
+  undo: UndoRef.optional(),
+});
+export const MealsCommitLogOutput = withError(MealsCommitLogSuccess);
+
+// ─────────────────────────────────────────────────────────────── 5. meals_revise
+
+export const MealReviseChange = z.discriminatedUnion('op', [
+  z.strictObject({ op: z.literal('set_quantity'), item_id: Uuid, quantity: Quantity, unit: MassOrHouseholdUnit }),
+  z.strictObject({ op: z.literal('remove_item'), item_id: Uuid }),
+  z.strictObject({ op: z.literal('add_item'), food_id: Uuid, quantity: Quantity, unit: MassOrHouseholdUnit }),
+  z.strictObject({ op: z.literal('swap_food'), item_id: Uuid, food_id: Uuid }),
+  z.strictObject({ op: z.literal('set_meal_slot'), meal_slot: MealSlot }),
+  z.strictObject({ op: z.literal('set_logged_at'), logged_at: Instant }),
+  z.strictObject({ op: z.literal('delete_entry') }),
+]);
+export type MealReviseChange = z.infer<typeof MealReviseChange>;
+
+export const MealsReviseInput = z
+  .strictObject({
+    meal_entry_id: Uuid,
+    expected_revision: z.number().int().min(1),
+    reason: z.string().max(500).optional(),
+    changes: z.array(MealReviseChange).min(1).max(20),
+    confirm_token: ConfirmToken.optional(),
+    idempotency_key: IdempotencyKey.describe('Required when confirm_token is present.').optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.confirm_token !== undefined) requireFields(ctx, v, ['idempotency_key'], 'confirm_token is present');
+    const hasDelete = v.changes.some((c) => c.op === 'delete_entry');
+    if (hasDelete && v.changes.length > 1) {
+      ctx.addIssue({ code: 'custom', path: ['changes'], message: 'delete_entry must be the only change' });
+    }
+  });
+
+export const DiffEntry = z.strictObject({
+  path: z.string(),
+  before: z.unknown(),
+  after: z.unknown(),
+  label: z.string().optional(),
+});
+
+export const MealsReviseSuccess = z.strictObject({
+  status: z.enum(['confirmation_required', 'committed', 'proposal_created']),
+  meal_entry_id: Uuid,
+  confirm_token: ConfirmToken.optional(),
+  expires_at: Instant.optional(),
+  revision_number: z.number().int().min(2).optional(),
+  diff: z.array(DiffEntry).optional(),
+  before_totals: NutrientTotals.optional(),
+  after_totals: NutrientTotals.optional(),
+  approve_url: z.url().optional(),
+  undo: UndoRef.optional(),
+});
+export const MealsReviseOutput = withError(MealsReviseSuccess);
+
+// ─────────────────────────────────────────────────────────────── 6. meals_undo
+
+export const MealsUndoInput = z.strictObject({
+  meal_entry_id: Uuid,
+  revision_number: z.number().int().min(1).describe("Must equal the entry's current revision."),
+  idempotency_key: IdempotencyKey,
+});
+
+export const MealsUndoSuccess = z.strictObject({
+  status: z.literal('committed'),
+  meal_entry_id: Uuid,
+  revision_number: z.number().int(),
+  undid_revision: z.number().int(),
+  entry_status: z.enum(['active', 'deleted']),
+  totals: NutrientTotals.optional(),
+  redo: UndoRef.optional(),
+});
+export const MealsUndoOutput = withError(MealsUndoSuccess);
+
+// ─────────────────────────────────────────────────────────────── 7. meals_query
+
+export const MealsQueryInput = z.strictObject({
+  date_from: LocalDate.optional(),
+  date_to: LocalDate.optional(),
+  meal_entry_id: Uuid.optional(),
+  meal_slot: MealSlot.optional(),
+  include_items: z.boolean().default(true),
+  include_revisions: z.boolean().default(false),
+  include_deleted: z.boolean().default(false),
+});
+
+export const LoggingCompleteness = z.enum(['complete', 'partial', 'skipped', 'unlogged']);
+
+export const MealsQueryEntry = z.strictObject({
+  meal_entry_id: Uuid,
+  meal_slot: MealSlot,
+  logged_at: Instant,
+  status: z.enum(['active', 'deleted']),
+  revision_number: z.number().int(),
+  source_channel: SourceChannel.optional(),
+  title: z.string().nullable().optional(),
+  totals: NutrientTotals,
+  items: z.array(z.unknown()).optional(),
+  revisions: z.array(z.unknown()).optional(),
+});
+
+export const MealsQuerySuccess = z.strictObject({
+  days: z.array(
+    z.strictObject({
+      logged_date: LocalDate,
+      totals: NutrientTotals,
+      targets: GenericObject.nullable().optional(),
+      logging_completeness: LoggingCompleteness.optional(),
+      diary_coverage: NullableNumber.optional(),
+      entries: z.array(MealsQueryEntry),
+    }),
+  ),
+});
+export const MealsQueryOutput = withError(MealsQuerySuccess);
+
+// ─────────────────────────────────────────────────────────────── 8. body_metrics_log
+
+export const MeasurementUnit = z.enum(['kg', 'lb', 'st', 'cm', 'in', 'pct', 'bpm']);
+
+const METRIC_UNITS: Readonly<Record<z.infer<typeof BodyMetric>, readonly string[]>> = {
+  body_weight: ['kg', 'lb', 'st'],
+  body_fat_pct: ['pct'],
+  resting_heart_rate: ['bpm'],
+  waist: ['cm', 'in'],
+  hips: ['cm', 'in'],
+  chest: ['cm', 'in'],
+  neck: ['cm', 'in'],
+  upper_arm: ['cm', 'in'],
+  forearm: ['cm', 'in'],
+  thigh: ['cm', 'in'],
+  calf: ['cm', 'in'],
+};
+
+export function unitsForMetric(metric: z.infer<typeof BodyMetric>): readonly string[] {
+  return METRIC_UNITS[metric];
+}
+
+export const BodyMetricsLogInput = z
+  .strictObject({
+    op: z.enum(['log', 'void']),
+    metric: BodyMetric.optional(),
+    value: z.number().gt(0).optional(),
+    unit: MeasurementUnit.optional(),
+    measured_at: Instant.optional(),
+    side: z.enum(['left', 'right', 'none']).default('none'),
+    context: z
+      .strictObject({
+        fasted: z.boolean().optional(),
+        post_void: z.boolean().optional(),
+        clothing: z.enum(['none', 'light', 'full']).optional(),
+      })
+      .optional(),
+    measurement_id: Uuid.optional(),
+    reason: z.string().max(200).optional(),
+    confirm_token: ConfirmToken.optional(),
+    idempotency_key: IdempotencyKey.describe(
+      "Required on commit (op='log', or op='void' with confirm_token); omitted on Tier-2 preview.",
+    ).optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.op === 'log') {
+      requireFields(ctx, v, ['metric', 'value', 'unit', 'idempotency_key'], "op='log'");
+      if (v.metric && v.unit && !METRIC_UNITS[v.metric].includes(v.unit)) {
+        ctx.addIssue({ code: 'custom', path: ['unit'], message: `unit ${v.unit} does not fit metric ${v.metric}` });
+      }
+    } else {
+      requireFields(ctx, v, ['measurement_id', 'reason'], "op='void'");
+      if (v.confirm_token !== undefined) requireFields(ctx, v, ['idempotency_key'], 'confirm_token is present');
+    }
+  })
+  .meta({
+    oneOf: [
+      { properties: { op: { const: 'log' } }, required: ['metric', 'value', 'unit', 'idempotency_key'] },
+      {
+        properties: { op: { const: 'void' } },
+        required: ['measurement_id', 'reason', 'confirm_token', 'idempotency_key'],
+      },
+      { properties: { op: { const: 'void' }, confirm_token: false }, required: ['measurement_id', 'reason'] },
+    ],
+  });
+
+export const BodyMetricsLogSuccess = z.strictObject({
+  status: z.enum(['committed', 'confirmation_required']),
+  measurement_id: Uuid.optional(),
+  confirm_token: ConfirmToken.optional(),
+  metric: z.string().optional(),
+  value_canonical: z.number().optional(),
+  canonical_unit: z.enum(['kg', 'cm', 'pct', 'bpm']).optional(),
+  local_date: LocalDate.optional(),
+  plausibility: z
+    .enum(['ok', 'unusual_jump'])
+    .describe('unusual_jump: >2.5% from trend; logged but flagged for user review.')
+    .optional(),
+  undo: UndoRef.optional(),
+});
+export const BodyMetricsLogOutput = withError(BodyMetricsLogSuccess);
+
+// ─────────────────────────────────────────────────────────────── 9. body_metrics_trends
+
+export const BodyMetricsTrendsInput = z.strictObject({
+  metric: z.enum(['body_weight', 'body_fat_pct', 'waist']).default('body_weight'),
+  date_from: LocalDate.optional(),
+  date_to: LocalDate.optional(),
+  method: z.enum(['kalman', 'ewma', 'both']).default('ewma'),
+  include_tdee: z.boolean().default(false),
+  unit: z.enum(['kg', 'lb', 'cm', 'in', 'pct']).optional(),
+});
+
+export const TdeeEstimate = z.strictObject({
+  estimate_kcal: z.number(),
+  ci95_low: z.number().optional(),
+  ci95_high: z.number().optional(),
+  method: z.enum(['cold_start_mifflin', 'blended', 'energy_balance']),
+  window_days: z.number().int().optional(),
+  mean_intake_kcal: z.number().optional(),
+  excluded_days: z.array(GenericObject).optional(),
+  math: z.array(z.string()).describe("Human-readable 'show your math' steps.").optional(),
+});
+
+export const BodyMetricsTrendsSuccess = z.strictObject({
+  kind: z.literal('estimate'),
+  engine_version: z.string(),
+  observations: z.array(
+    z.strictObject({
+      measured_at: Instant,
+      local_date: LocalDate,
+      value: z.number(),
+      excluded_from_trend: z.boolean().optional(),
+    }),
+  ),
+  trend: z.array(
+    z.strictObject({
+      date: LocalDate,
+      value: z.number(),
+      ci95_low: z.number().optional(),
+      ci95_high: z.number().optional(),
+    }),
+  ),
+  rate_per_week: z
+    .strictObject({
+      value: z.number(),
+      ci95_low: z.number().optional(),
+      ci95_high: z.number().optional(),
+      unit: z.string().optional(),
+    })
+    .optional(),
+  tdee: TdeeEstimate.nullable().optional(),
+  warnings: z.array(Warning).optional(),
+});
+export const BodyMetricsTrendsOutput = withError(BodyMetricsTrendsSuccess);
+
+// ─────────────────────────────────────────────────────────────── 10. exercises_search
+
+export const TrackingType = z.enum(['load_reps', 'reps_only', 'duration', 'distance_duration', 'load_duration']);
+
+export const ExercisesSearchInput = z.strictObject({
+  query: z.string().max(120).optional(),
+  movement_pattern: z.string().max(40).optional(),
+  equipment: z.string().max(40).optional(),
+  include_variants: z.boolean().default(true),
+  limit: z.number().int().min(1).max(25).default(10),
+});
+
+export const ExercisesSearchSuccess = z.strictObject({
+  results: z.array(
+    z.strictObject({
+      exercise_id: Uuid,
+      name: z.string(),
+      tracking_type: TrackingType,
+      default_load_mode: LoadMode,
+      bodyweight_fraction: NullableNumber.optional(),
+      primary_muscles: z.array(z.string()).optional(),
+      equipment: z.array(z.string()).optional(),
+      last_performed: GenericObject.nullable().optional(),
+      variants: z
+        .array(
+          z.strictObject({
+            variant_id: Uuid,
+            name: z.string(),
+            load_mode_override: LoadMode.optional(),
+          }),
+        )
+        .optional(),
+    }),
+  ),
+});
+export const ExercisesSearchOutput = withError(ExercisesSearchSuccess);
+
+// ─────────────────────────────────────────────────────────────── 11. workout_start
+
+export const WorkoutStartInput = z
+  .strictObject({
+    next_planned: z
+      .literal(true)
+      .describe("Start the next session per the active template's drift_policy.")
+      .optional(),
+    template_day_id: Uuid.optional(),
+    ad_hoc_title: z.string().min(1).max(120).optional(),
+    started_at: Instant.optional(),
+    bodyweight_ref: z.strictObject({ value: z.number().gt(0), unit: LoadUnit }).optional(),
+    idempotency_key: IdempotencyKey,
+  })
+  .superRefine((v, ctx) => exactlyOne(ctx, v, ['next_planned', 'template_day_id', 'ad_hoc_title']))
+  .meta({
+    oneOf: [{ required: ['next_planned'] }, { required: ['template_day_id'] }, { required: ['ad_hoc_title'] }],
+  });
+
+export const BodyweightRefSource = z.enum(['trend', 'latest_weigh_in', 'manual', 'profile']);
+
+export const WorkoutStartSuccess = z.strictObject({
+  status: z.literal('committed'),
+  session_id: Uuid,
+  local_date: LocalDate,
+  cycle: z
+    .strictObject({
+      cycle_number: z.number().int(),
+      cycle_position: z.number().int(),
+      cycle_length: z.number().int(),
+      day_name: z.string(),
+    })
+    .nullable()
+    .optional(),
+  plan: z.array(z.unknown()).describe('Frozen plan snapshot (exercises, target sets/reps/RIR/rest).').optional(),
+  bodyweight_ref_kg: NullableNumber.optional(),
+  bodyweight_ref_source: BodyweightRefSource.nullable().optional(),
+  undo: UndoRef.optional(),
+});
+export const WorkoutStartOutput = withError(WorkoutStartSuccess);
+
+// ─────────────────────────────────────────────────────────────── 12. workout_log_sets
+
+export const LoggedSetInput = z
+  .strictObject({
+    client_set_id: Uuid.describe('Client-generated; dedupes retries.'),
+    set_id: Uuid.describe('Required for op=update.').optional(),
+    exercise_id: Uuid,
+    variant_id: Uuid.optional(),
+    block_index: z.number().int().min(0).optional(),
+    set_index: z.number().int().min(0).optional(),
+    set_type: SetType.optional(),
+    load_mode: LoadMode,
+    load: z
+      .strictObject({ value: z.number().gt(0).max(2000), unit: LoadUnit })
+      .describe(
+        'external: bar/machine load; weighted_bodyweight: ADDED load; assisted_bodyweight: ASSISTANCE magnitude (positive); omit for bodyweight_only.',
+      )
+      .optional(),
+    reps: z.number().int().min(0).max(1000).optional(),
+    rir: z.number().min(0).max(10).multipleOf(0.5).optional(),
+    duration_s: z.number().int().min(1).max(86400).optional(),
+    distance: z.strictObject({ value: z.number().gt(0), unit: DistanceUnit }).optional(),
+    completed_at: Instant.optional(),
+    notes: z.string().max(300).optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.load_mode === 'bodyweight_only' && v.load !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['load'], message: 'bodyweight_only sets must not carry a load' });
+    }
+    if ((v.load_mode === 'weighted_bodyweight' || v.load_mode === 'assisted_bodyweight') && v.load === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['load'], message: `${v.load_mode} sets require a load` });
+    }
+  });
+
+export const WorkoutLogSetsInput = z
+  .strictObject({
+    session_id: Uuid,
+    op: z.enum(['add', 'update', 'remove']),
+    sets: z.array(LoggedSetInput).min(1).max(30).optional(),
+    remove_set_ids: z.array(Uuid).min(1).max(30).optional(),
+    confirm_token: ConfirmToken.optional(),
+    idempotency_key: IdempotencyKey.describe(
+      'Required on commit (in_progress session, or completed session with confirm_token); omitted on Tier-2 preview.',
+    ).optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.op === 'remove') requireFields(ctx, v, ['remove_set_ids'], "op='remove'");
+    else requireFields(ctx, v, ['sets'], `op='${v.op}'`);
+    if (v.op === 'update') {
+      v.sets?.forEach((s, i) => {
+        if (s.set_id === undefined) ctx.addIssue({ code: 'custom', path: ['sets', i, 'set_id'], message: 'set_id is required for op=update' });
+      });
+    }
+    if (v.confirm_token !== undefined) requireFields(ctx, v, ['idempotency_key'], 'confirm_token is present');
+  });
+
+export const PrFlag = z.enum(['e1rm', 'load', 'reps_at_load', 'volume']);
+
+export const WorkoutLogSetsSuccess = z.strictObject({
+  status: z.enum(['committed', 'confirmation_required']),
+  confirm_token: ConfirmToken.optional(),
+  sets: z
+    .array(
+      z.strictObject({
+        set_id: Uuid,
+        client_set_id: Uuid,
+        canonical_load_kg: NullableNumber.optional(),
+        bodyweight_ref_kg: NullableNumber.optional(),
+        effective_load_kg: NullableNumber,
+        e1rm_kg: NullableNumber.optional(),
+        pr_flags: z.array(PrFlag),
+      }),
+    )
+    .optional(),
+  rest_timer_s: z.number().int().nullable().optional(),
+  warnings: z.array(Warning).optional(),
+  undo: UndoRef.optional(),
+});
+export const WorkoutLogSetsOutput = withError(WorkoutLogSetsSuccess);
+
+// ─────────────────────────────────────────────────────────────── 13. workout_finish
+
+export const WorkoutFinishInput = z.strictObject({
+  session_id: Uuid,
+  action: z.enum(['finish', 'abandon', 'reopen']).default('finish'),
+  ended_at: Instant.optional(),
+  session_rpe: z.number().min(1).max(10).optional(),
+  notes: z.string().max(2000).optional(),
+  idempotency_key: IdempotencyKey,
+});
+
+export const WorkoutFinishSuccess = z.strictObject({
+  status: z.literal('committed'),
+  session_id: Uuid,
+  session_status: z.enum(['completed', 'abandoned', 'in_progress']),
+  summary: z
+    .strictObject({
+      duration_s: z.number().int().optional(),
+      set_count: z.number().int().optional(),
+      volume_kg: z.number().optional(),
+      prs: z.array(z.unknown()).optional(),
+      skipped_planned_exercises: z.array(z.string()).optional(),
+    })
+    .optional(),
+  next_planned: z
+    .strictObject({
+      day_name: z.string().optional(),
+      suggested_date: LocalDate.optional(),
+      cycle_position: z.number().int().optional(),
+    })
+    .nullable()
+    .optional(),
+  undo: UndoRef.optional(),
+});
+export const WorkoutFinishOutput = withError(WorkoutFinishSuccess);
+
+// ─────────────────────────────────────────────────────────────── 14. progress_summary
+
+export const ProgressSection = z.enum(['nutrition', 'body', 'training', 'goals']);
+
+export const ProgressSummaryInput = z
+  .strictObject({
+    period: z.enum(['today', 'week', 'month', 'custom']).default('week'),
+    date_from: LocalDate.optional(),
+    date_to: LocalDate.optional(),
+    sections: z
+      .array(ProgressSection)
+      .refine((a) => new Set(a).size === a.length, 'sections must be unique')
+      .default(['nutrition', 'body', 'training', 'goals']),
+  })
+  .superRefine((v, ctx) => {
+    if (v.period === 'custom') requireFields(ctx, v, ['date_from', 'date_to'], "period='custom'");
+  });
+
+export const ProgressSummarySuccess = z.strictObject({
+  range: z.strictObject({ from: LocalDate, to: LocalDate }),
+  generated_at: Instant,
+  sections: z.strictObject({
+    nutrition: GenericObject.describe(
+      'avg daily totals (NutrientTotals), days logged/adequate, target adherence, top unknown nutrients',
+    ).optional(),
+    body: GenericObject.describe("trend start/end, rate/week with CI, kind='estimate'").optional(),
+    training: GenericObject.describe(
+      'sessions completed vs planned (cycle-aware), PRs, weekly sets per muscle group, cardio totals',
+    ).optional(),
+    goals: GenericObject.describe('active goals with progress fraction; pending proposals count').optional(),
+  }),
+  warnings: z.array(Warning).optional(),
+});
+export const ProgressSummaryOutput = withError(ProgressSummarySuccess);
+
+// ─────────────────────────────────────────────────────────────── 15. goals_get
+
+export const GoalsGetInput = z.strictObject({
+  kinds: z.array(GoalKind).optional(),
+  include_history: z.boolean().default(false),
+  as_of: LocalDate.optional(),
+});
+
+export const ActiveGoal = z.strictObject({
+  goal_id: Uuid,
+  kind: GoalKind,
+  effective_from: LocalDate,
+  effective_to: LocalDate.nullable().optional(),
+  target_weight_kg: NullableNumber.optional(),
+  target_rate_kg_per_week: NullableNumber.optional(),
+  energy_kcal: NullableNumber.optional(),
+  protein_g: NullableNumber.optional(),
+  carbohydrate_g: NullableNumber.optional(),
+  fat_g: NullableNumber.optional(),
+  fiber_g: NullableNumber.optional(),
+  sessions_per_week: z.number().int().nullable().optional(),
+  target: GenericObject.optional(),
+});
+
+export const GoalsGetSuccess = z.strictObject({
+  active: z.array(ActiveGoal),
+  proposals: z.array(GenericObject),
+  history: z.array(GenericObject).optional(),
+});
+export const GoalsGetOutput = withError(GoalsGetSuccess);
+
+// ─────────────────────────────────────────────────────────────── 16. goals_propose_update
+
+/** Hard, non-bypassable energy floor (M-07): proposals must be strictly greater than 800 kcal/day. */
+export const ENERGY_FLOOR_KCAL = 800;
+
+export const GoalsProposeUpdateInput = z
+  .strictObject({
+    kind: GoalKind,
+    effective_from: LocalDate.optional(),
+    changes: z
+      .strictObject({
+        target_weight_kg: z.number().min(20).max(400).optional(),
+        target_rate_kg_per_week: z.number().min(-1.5).max(1.5).optional(),
+        energy_kcal: z.number().gt(ENERGY_FLOOR_KCAL).max(10000).optional(),
+        protein_g: z.number().min(0).optional(),
+        carbohydrate_g: z.number().min(0).optional(),
+        fat_g: z.number().min(0).optional(),
+        fiber_g: z.number().min(0).optional(),
+        sessions_per_week: z.number().int().min(0).max(21).optional(),
+        measurement_metric: z
+          .enum(['waist', 'hips', 'chest', 'neck', 'upper_arm', 'forearm', 'thigh', 'calf', 'body_fat_pct'])
+          .optional(),
+        target_value: z.number().gt(0).max(500).optional(),
+        unit: z.enum(['cm', 'in', 'pct']).optional(),
+      })
+      .refine((c) => Object.values(c).some((x) => x !== undefined), 'changes must contain at least one field')
+      .meta({ minProperties: 1 }),
+    rationale: z.string().min(10).max(500),
+    idempotency_key: IdempotencyKey,
+  })
+  .superRefine((v, ctx) => {
+    const c = v.changes;
+    if (v.kind === 'body_weight' && c.target_weight_kg === undefined && c.target_rate_kg_per_week === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['changes'], message: 'body_weight proposals need target_weight_kg or target_rate_kg_per_week' });
+    }
+    if (v.kind === 'training_frequency' && c.sessions_per_week === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['changes', 'sessions_per_week'], message: 'sessions_per_week is required' });
+    }
+    if (v.kind === 'body_measurement') {
+      requireFields(ctx, c as Record<string, unknown>, ['measurement_metric', 'target_value', 'unit'], "kind='body_measurement'");
+    }
+  });
+
+export const GoalsProposeUpdateSuccess = z.strictObject({
+  status: z.literal('proposal_created'),
+  proposal_id: Uuid,
+  approve_url: z.url(),
+  comparison: GenericObject.describe(
+    'current vs proposed values; deterministic impact (e.g. implied weekly rate from TDEE estimate, labelled estimate)',
+  ).optional(),
+  safety_notes: z
+    .array(z.string())
+    .describe(
+      'Values <= 800 kcal/day are blocked unconditionally (VALIDATION_FAILED/POLICY_DENIED); 801–1200 kcal/day or >1% BW/wk loss attaches an acknowledgeable caution note. Not medical advice.',
+    )
+    .optional(),
+});
+export const GoalsProposeUpdateOutput = withError(GoalsProposeUpdateSuccess);
+
+// ─────────────────────────────────────────────────────────────── 17. preferences_manage
+
+export const MCP_SETTABLE_PREFERENCE_KEYS = [
+  'nutrition.default_meal_slot_by_hour',
+  'nutrition.show_micronutrients',
+  'nutrition.preferred_sources',
+] as const;
+
+export const PreferencesManageInput = z
+  .strictObject({
+    action: z.enum(['get', 'list_aliases', 'set', 'propose_alias']),
+    keys: z.array(z.string().max(96)).max(50).optional(),
+    key: z
+      .enum(MCP_SETTABLE_PREFERENCE_KEYS)
+      .describe('MCP may only set allow-listed nutrition display keys. agent.*, notifications.*, security and unit keys are UI-only.')
+      .optional(),
+    value: z.unknown().optional(),
+    alias: z.string().min(1).max(120).optional(),
+    food_id: Uuid.optional(),
+    default_grams: z.number().gt(0).max(5000).optional(),
+    default_preparation_state: PrepState.optional(),
+    idempotency_key: IdempotencyKey.optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.action === 'set') {
+      requireFields(ctx, v, ['key', 'idempotency_key'], "action='set'");
+      if (!('value' in v) || v.value === undefined) {
+        ctx.addIssue({ code: 'custom', path: ['value'], message: "value is required when action='set'" });
+      }
+    }
+    if (v.action === 'propose_alias') requireFields(ctx, v, ['alias', 'food_id', 'idempotency_key'], "action='propose_alias'");
+  })
+  .meta({
+    oneOf: [
+      { properties: { action: { const: 'get' } } },
+      { properties: { action: { const: 'list_aliases' } } },
+      { properties: { action: { const: 'set' } }, required: ['key', 'value', 'idempotency_key'] },
+      { properties: { action: { const: 'propose_alias' } }, required: ['alias', 'food_id', 'idempotency_key'] },
+    ],
+  });
+
+export const PreferencesManageSuccess = z.strictObject({
+  status: z.enum(['ok', 'committed', 'proposal_created']),
+  profile: GenericObject.describe('units, timezone, locale, day_boundary_minutes').optional(),
+  preferences: GenericObject.optional(),
+  aliases: z
+    .array(
+      z.strictObject({
+        alias: z.string(),
+        food_id: Uuid,
+        food_name: z.string().optional(),
+        default_grams: NullableNumber.optional(),
+        preparation_state: PrepState.nullable().optional(),
+      }),
+    )
+    .optional(),
+  approve_url: z.url().optional(),
+});
+export const PreferencesManageOutput = withError(PreferencesManageSuccess);
+
+// ─────────────────────────────────────────────────────────────── 18. cardio_log
+
+export const CardioLogInput = z
+  .strictObject({
+    op: z.enum(['log', 'update', 'delete']),
+    cardio_activity_id: Uuid.optional(),
+    session_id: Uuid.describe('Optional parent workout_session.').optional(),
+    activity_type: CardioActivityType.optional(),
+    started_at: Instant.optional(),
+    duration_s: z.number().int().min(1).max(172800).optional(),
+    distance: z.strictObject({ value: z.number().gt(0), unit: DistanceUnit }).optional(),
+    avg_heart_rate: z.number().int().min(25).max(250).optional(),
+    max_heart_rate: z.number().int().min(25).max(250).optional(),
+    rpe: z.number().min(1).max(10).optional(),
+    notes: z.string().max(1000).optional(),
+    confirm_token: ConfirmToken.optional(),
+    idempotency_key: IdempotencyKey.optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.op === 'log') requireFields(ctx, v, ['activity_type', 'duration_s', 'idempotency_key'], "op='log'");
+    else {
+      requireFields(ctx, v, ['cardio_activity_id'], `op='${v.op}'`);
+      if (v.confirm_token !== undefined) requireFields(ctx, v, ['idempotency_key'], 'confirm_token is present');
+    }
+    if (v.avg_heart_rate !== undefined && v.max_heart_rate !== undefined && v.max_heart_rate < v.avg_heart_rate) {
+      ctx.addIssue({ code: 'custom', path: ['max_heart_rate'], message: 'max_heart_rate must be >= avg_heart_rate' });
+    }
+  })
+  .meta({
+    oneOf: [
+      { properties: { op: { const: 'log' } }, required: ['activity_type', 'duration_s', 'idempotency_key'] },
+      { properties: { op: { const: 'update' } }, required: ['cardio_activity_id'] },
+      { properties: { op: { const: 'delete' } }, required: ['cardio_activity_id'] },
+    ],
+  });
+
+export const CardioLogSuccess = z.strictObject({
+  status: z.enum(['committed', 'confirmation_required', 'proposal_created']),
+  cardio_activity_id: Uuid.optional(),
+  confirm_token: ConfirmToken.optional(),
+  local_date: LocalDate.optional(),
+  duration_s: z.number().int().optional(),
+  distance_m: NullableNumber.optional(),
+  avg_pace_s_per_km: NullableNumber.optional(),
+  approve_url: z.url().optional(),
+  undo: UndoRef.optional(),
+});
+export const CardioLogOutput = withError(CardioLogSuccess);
+
+// ─────────────────────────────────────────────────────────────── 19. cardio_query
+
+export const CardioQueryInput = z.strictObject({
+  date_from: LocalDate.optional(),
+  date_to: LocalDate.optional(),
+  activity_type: CardioActivityType.optional(),
+  limit: z.number().int().min(1).max(100).default(25),
+});
+
+export const CardioQuerySuccess = z.strictObject({
+  activities: z.array(GenericObject),
+  rollups: z.strictObject({
+    total_moving_s: z.number().int(),
+    total_distance_m: NullableNumber.optional(),
+    avg_pace_s_per_km: NullableNumber.optional(),
+    avg_heart_rate: NullableNumber.optional(),
+    distance_activities_count: z.number().int(),
+    stationary_activities_count: z.number().int(),
+  }),
+});
+export const CardioQueryOutput = withError(CardioQuerySuccess);
+
+// ─────────────────────────────────────────────────────────────── registry
+
+export const TOOL_NAMES = [
+  'foods_search',
+  'food_inspect',
+  'meals_preview_log',
+  'meals_commit_log',
+  'meals_revise',
+  'meals_undo',
+  'meals_query',
+  'body_metrics_log',
+  'body_metrics_trends',
+  'exercises_search',
+  'workout_start',
+  'workout_log_sets',
+  'workout_finish',
+  'progress_summary',
+  'goals_get',
+  'goals_propose_update',
+  'preferences_manage',
+  'cardio_log',
+  'cardio_query',
+] as const;
+export type ToolName = (typeof TOOL_NAMES)[number];
+export const ToolNameSchema = z.enum(TOOL_NAMES);
+
+export interface ToolAnnotations {
+  readonly title: string;
+  readonly readOnlyHint: boolean;
+  readonly destructiveHint: boolean;
+  readonly idempotentHint: boolean;
+  readonly openWorldHint: boolean;
+}
+
+export interface ToolDef<I extends z.ZodType = z.ZodType, O extends z.ZodType = z.ZodType> {
+  readonly name: ToolName;
+  readonly title: string;
+  readonly description: string;
+  readonly input: I;
+  readonly output: O;
+  /** Scopes that must ALL be present (per action when `scopesFor` is given). */
+  readonly requiredScopes: readonly Scope[];
+  /** When set, at least ONE of these scopes is sufficient (progress_summary). */
+  readonly anyOfScopes?: readonly Scope[];
+  /** Action-dependent scopes (preferences_manage). Overrides `requiredScopes` when it returns a value. */
+  readonly scopesFor?: (input: z.output<I>) => readonly Scope[];
+  readonly annotations: ToolAnnotations;
+  /** Base risk tier from the input (and, for state-dependent tools, from policy facts). */
+  readonly baseTier: (input: z.output<I>, ctx: PolicyContext, facts: PolicyFacts) => RiskTier;
+  /** True when this specific call deletes/removes committed data (feeds B-02 `isDestructiveOp`). */
+  readonly isDestructive: (input: z.output<I>) => boolean;
+  /** Tool is a write that needs an idempotency key on commit. */
+  readonly isWrite: boolean;
+}
+
+function defineTool<I extends z.ZodType, O extends z.ZodType>(def: ToolDef<I, O>): ToolDef<I, O> {
+  return def;
+}
+
+const RO = (title: string, openWorld = false): ToolAnnotations => ({
+  title,
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: openWorld,
+});
+
+const never = (): boolean => false;
+
+export const TOOLS = {
+  foods_search: defineTool({
+    name: 'foods_search',
+    title: 'Search foods',
+    description:
+      'Find foods by name or barcode. Returns per-100g core nutrients (null = unknown), preparation state, source and licence. Use the returned food_id with meals_preview_log. Product names from Open Food Facts are untrusted third-party text.',
+    input: FoodsSearchInput,
+    output: FoodsSearchOutput,
+    requiredScopes: ['nutrition:read'],
+    annotations: RO('Search foods', true),
+    baseTier: () => 0,
+    isDestructive: never,
+    isWrite: false,
+  }),
+  food_inspect: defineTool({
+    name: 'food_inspect',
+    title: 'Inspect food details & provenance',
+    description:
+      'Full per-100g nutrient profile (null = unknown), micronutrients, portions, energy cross-check, source lineage and licence for one food.',
+    input: FoodInspectInput,
+    output: FoodInspectOutput,
+    requiredScopes: ['nutrition:read'],
+    annotations: RO('Inspect food details & provenance', true),
+    baseTier: () => 0,
+    isDestructive: never,
+    isWrite: false,
+  }),
+  meals_preview_log: defineTool({
+    name: 'meals_preview_log',
+    title: 'Preview a meal log',
+    description:
+      'Resolve foods and quantities and compute nutrition WITHOUT saving. Always call this before meals_commit_log. If status is needs_disambiguation, ask the user to choose among candidates; never guess raw vs cooked.',
+    input: MealsPreviewLogInput,
+    output: MealsPreviewLogOutput,
+    requiredScopes: ['nutrition:write'],
+    annotations: { title: 'Preview a meal log', readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    baseTier: () => 0,
+    isDestructive: never,
+    isWrite: false,
+  }),
+  meals_commit_log: defineTool({
+    name: 'meals_commit_log',
+    title: 'Save a previewed meal',
+    description:
+      'Commit a meal preview. Tier 1 when the preview was fully resolved; when items were ambiguous (resolutions supplied) the first call returns confirmation_required and a confirm_token.',
+    input: MealsCommitLogInput,
+    output: MealsCommitLogOutput,
+    requiredScopes: ['nutrition:write'],
+    annotations: { title: 'Save a previewed meal', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    baseTier: (input) => ((input.resolutions?.length ?? 0) > 0 ? 2 : 1),
+    isDestructive: never,
+    isWrite: true,
+  }),
+  meals_revise: defineTool({
+    name: 'meals_revise',
+    title: 'Revise a logged meal',
+    description:
+      'Change quantities, add/remove/swap items, move slot/time, or delete the entry. First call returns a before/after preview and confirm_token; call again with identical arguments plus confirm_token to commit. Creates a new immutable revision. delete_entry is Tier 3 and returns proposal_created.',
+    input: MealsReviseInput,
+    output: MealsReviseOutput,
+    requiredScopes: ['nutrition:write'],
+    annotations: { title: 'Revise a logged meal', readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    baseTier: (input) => (input.changes.some((c) => c.op === 'delete_entry') ? 3 : 2),
+    isDestructive: (input) => input.changes.some((c) => c.op === 'delete_entry' || c.op === 'remove_item'),
+    isWrite: true,
+  }),
+  meals_undo: defineTool({
+    name: 'meals_undo',
+    title: 'Undo the latest change to a meal',
+    description:
+      "Append an 'undo' revision that restores the entry to its state before the given (current) revision. Undoing revision 1 soft-deletes the entry. History is never removed.",
+    input: MealsUndoInput,
+    output: MealsUndoOutput,
+    requiredScopes: ['nutrition:write'],
+    annotations: { title: 'Undo the latest change to a meal', readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    baseTier: () => 1,
+    isDestructive: never,
+    isWrite: true,
+  }),
+  meals_query: defineTool({
+    name: 'meals_query',
+    title: 'Read diary',
+    description: 'Read diary days (max 93-day range; default today) with totals, completeness, entries, items and optional revisions.',
+    input: MealsQueryInput,
+    output: MealsQueryOutput,
+    requiredScopes: ['nutrition:read'],
+    annotations: RO('Read diary'),
+    baseTier: () => 0,
+    isDestructive: never,
+    isWrite: false,
+  }),
+  body_metrics_log: defineTool({
+    name: 'body_metrics_log',
+    title: 'Log or void a body measurement',
+    description:
+      "Log a body observation (Tier 1) or void one (Tier 2: preview then confirm). Voiding a measurement this same client created less than 15 minutes ago counts as an undo (Tier 1).",
+    input: BodyMetricsLogInput,
+    output: BodyMetricsLogOutput,
+    requiredScopes: ['metrics:write'],
+    annotations: { title: 'Log or void a body measurement', readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    baseTier: (input, _ctx, facts) => (input.op === 'log' ? 1 : facts.voidIsRecentOwnUndo ? 1 : 2),
+    isDestructive: (input) => input.op === 'void',
+    isWrite: true,
+  }),
+  body_metrics_trends: defineTool({
+    name: 'body_metrics_trends',
+    title: 'Weight trend & adaptive TDEE (estimates)',
+    description:
+      'Smoothed trend (EWMA/Kalman) with confidence bands, weekly rate, and optional adaptive TDEE with show-your-math. All outputs are estimates. TDEE requires nutrition:read.',
+    input: BodyMetricsTrendsInput,
+    output: BodyMetricsTrendsOutput,
+    requiredScopes: ['metrics:read'],
+    annotations: RO('Weight trend & adaptive TDEE (estimates)'),
+    baseTier: () => 0,
+    isDestructive: never,
+    isWrite: false,
+  }),
+  exercises_search: defineTool({
+    name: 'exercises_search',
+    title: 'Search exercises',
+    description: 'Search the exercise catalogue (global + your custom exercises) with load modes, bodyweight fractions and variants.',
+    input: ExercisesSearchInput,
+    output: ExercisesSearchOutput,
+    requiredScopes: ['training:read'],
+    annotations: RO('Search exercises'),
+    baseTier: () => 0,
+    isDestructive: never,
+    isWrite: false,
+  }),
+  workout_start: defineTool({
+    name: 'workout_start',
+    title: 'Start a workout',
+    description:
+      "Start the next planned session (per the active template's drift_policy), a specific template day, or an ad-hoc session. Undo with workout_finish {action:'abandon'} while no sets are logged.",
+    input: WorkoutStartInput,
+    output: WorkoutStartOutput,
+    requiredScopes: ['training:write'],
+    annotations: { title: 'Start a workout', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    baseTier: () => 1,
+    isDestructive: never,
+    isWrite: true,
+  }),
+  workout_log_sets: defineTool({
+    name: 'workout_log_sets',
+    title: 'Add, update or remove sets',
+    description:
+      'Add, update or remove sets. Tier 1 in an in_progress session; Tier 2 (confirm_token) for a completed session. Loads are converted to kg with ≥12 decimals; effective load follows the load mode.',
+    input: WorkoutLogSetsInput,
+    output: WorkoutLogSetsOutput,
+    requiredScopes: ['training:write'],
+    annotations: { title: 'Add, update or remove sets', readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    baseTier: (_input, _ctx, facts) => (facts.targetSessionCompleted ? 2 : 1),
+    isDestructive: (input) => input.op === 'remove',
+    isWrite: true,
+  }),
+  workout_finish: defineTool({
+    name: 'workout_finish',
+    title: 'Finish (or abandon / reopen) a workout',
+    description:
+      "Finish advances the template's next_cycle_position per drift_policy; reopen (within 24 h) is the undo; abandon is allowed when no sets are logged.",
+    input: WorkoutFinishInput,
+    output: WorkoutFinishOutput,
+    requiredScopes: ['training:write'],
+    annotations: { title: 'Finish (or abandon / reopen) a workout', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    baseTier: () => 1,
+    isDestructive: never,
+    isWrite: true,
+  }),
+  progress_summary: defineTool({
+    name: 'progress_summary',
+    title: 'Progress summary (grounded)',
+    description:
+      'Deterministic summary computed from stored records only. Sections the token lacks scopes for are omitted (warning SCOPE_LIMITED_RESULT). Observations vs estimates are labelled; correlations are not causal claims; not medical advice.',
+    input: ProgressSummaryInput,
+    output: ProgressSummaryOutput,
+    requiredScopes: [],
+    anyOfScopes: ['nutrition:read', 'metrics:read', 'training:read', 'goals:read'],
+    annotations: RO('Progress summary (grounded)'),
+    baseTier: () => 0,
+    isDestructive: never,
+    isWrite: false,
+  }),
+  goals_get: defineTool({
+    name: 'goals_get',
+    title: 'Read goals and pending proposals',
+    description: 'Active goals (optionally as of a date), pending proposals and optional history.',
+    input: GoalsGetInput,
+    output: GoalsGetOutput,
+    requiredScopes: ['goals:read'],
+    annotations: RO('Read goals and pending proposals'),
+    baseTier: () => 0,
+    isDestructive: never,
+    isWrite: false,
+  }),
+  goals_propose_update: defineTool({
+    name: 'goals_propose_update',
+    title: 'Propose a goal change (requires approval in Cadence)',
+    description:
+      'Creates a PROPOSAL. It never changes active goals. The user must approve it inside Cadence. Return approve_url to the user.',
+    input: GoalsProposeUpdateInput,
+    output: GoalsProposeUpdateOutput,
+    requiredScopes: ['goals:write'],
+    annotations: {
+      title: 'Propose a goal change (requires approval in Cadence)',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    baseTier: () => 3,
+    isDestructive: never,
+    isWrite: true,
+  }),
+  preferences_manage: defineTool({
+    name: 'preferences_manage',
+    title: 'Read preferences / manage food aliases',
+    description:
+      'Read profile/preferences and food aliases (profile:read); set allow-listed nutrition display keys (nutrition:write, Tier 1); propose a food alias (Tier 3 via MCP: Inbox proposal; Tier 1 for the in-app agent after an explicit "remember that…").',
+    input: PreferencesManageInput,
+    output: PreferencesManageOutput,
+    requiredScopes: ['profile:read'],
+    scopesFor: (input) => (input.action === 'get' || input.action === 'list_aliases' ? ['profile:read'] : ['nutrition:write']),
+    annotations: {
+      title: 'Read preferences / manage food aliases',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    baseTier: (input, ctx) => {
+      if (input.action === 'get' || input.action === 'list_aliases') return 0;
+      if (input.action === 'set') return 1;
+      return ctx.channel === 'mcp' ? 3 : 1;
+    },
+    isDestructive: never,
+    isWrite: true,
+  }),
+  cardio_log: defineTool({
+    name: 'cardio_log',
+    title: 'Log, update or delete a cardio activity',
+    description:
+      'log is Tier 1; update is Tier 2 (preview → confirm); delete is Tier 3 (requires explicit in-app confirmation, returns proposal_created).',
+    input: CardioLogInput,
+    output: CardioLogOutput,
+    requiredScopes: ['training:write'],
+    annotations: {
+      title: 'Log, update or delete a cardio activity',
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    baseTier: (input) => (input.op === 'log' ? 1 : input.op === 'update' ? 2 : 3),
+    isDestructive: (input) => input.op === 'delete',
+    isWrite: true,
+  }),
+  cardio_query: defineTool({
+    name: 'cardio_query',
+    title: 'Query cardio activities and deterministic pace/HR rollups',
+    description: 'List cardio activities (max 366-day range) with deterministic pace/HR rollups.',
+    input: CardioQueryInput,
+    output: CardioQueryOutput,
+    requiredScopes: ['training:read'],
+    annotations: RO('Query cardio activities and deterministic pace/HR rollups'),
+    baseTier: () => 0,
+    isDestructive: never,
+    isWrite: false,
+  }),
+} as const satisfies Record<ToolName, ToolDef>;
+
+export type ToolRegistry = typeof TOOLS;
+export type ToolInput<N extends ToolName> = z.output<ToolRegistry[N]['input']>;
+export type ToolInputRaw<N extends ToolName> = z.input<ToolRegistry[N]['input']>;
+export type ToolOutput<N extends ToolName> = z.output<ToolRegistry[N]['output']>;
+
+export function getTool<N extends ToolName>(name: N): ToolRegistry[N] {
+  return TOOLS[name];
+}
+
+export function isToolName(value: string): value is ToolName {
+  return (TOOL_NAMES as readonly string[]).includes(value);
+}
+
+/** Scopes required for a specific (parsed) call; `anyOf` is returned separately. */
+export function requiredScopesFor(name: ToolName, input: unknown): { allOf: readonly Scope[]; anyOf: readonly Scope[] } {
+  const tool = TOOLS[name] as ToolDef;
+  const allOf = tool.scopesFor ? tool.scopesFor(input as never) : tool.requiredScopes;
+  return { allOf, anyOf: tool.anyOfScopes ?? [] };
+}
+
+/** Parse tool input with the tool's zod schema (server-side validation runs regardless of client strictness). */
+export function parseToolInput<N extends ToolName>(
+  name: N,
+  input: unknown,
+): { success: true; data: ToolInput<N> } | { success: false; issues: { path: string; message: string }[] } {
+  const res = (TOOLS[name].input as z.ZodType).safeParse(input);
+  if (res.success) return { success: true, data: res.data as ToolInput<N> };
+  return {
+    success: false,
+    issues: res.error.issues.map((i) => ({ path: i.path.map(String).join('.'), message: i.message })),
+  };
+}

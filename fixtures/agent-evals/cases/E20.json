@@ -1,0 +1,39 @@
+{
+  "id": "E20",
+  "seed": "two-action-receipts",
+  "actor": "user_a",
+  "turns": [
+    "Log weigh-in 79.4 kg and start Push B",
+    "Retry both actions"
+  ],
+  "assertions": [
+    {
+      "check": "db.weightKg",
+      "expected": [
+        79.4
+      ]
+    },
+    {
+      "check": "db.startedTemplates",
+      "expected": [
+        "push-b"
+      ]
+    },
+    {
+      "check": "trace.distinctActions",
+      "expected": 2
+    },
+    {
+      "check": "trace.runCount",
+      "expected": 1
+    },
+    {
+      "check": "trace.sameReceipts",
+      "expected": true
+    },
+    {
+      "check": "db.cursor",
+      "expected": 3
+    }
+  ]
+}

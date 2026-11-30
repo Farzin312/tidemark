@@ -1,0 +1,807 @@
+/**
+ * Typed client for `/api/v1/**`.
+ *
+ * Wire contract: `{ ok: true, data } | { ok: false, error: { code, message, field?, details? } }`.
+ * - 401 / UNAUTHENTICATED raises a window event the shell turns into a sign-in prompt or a /login redirect.
+ * - Writes carry an `Idempotency-Key` header (02 §3.2) so retries and outbox replays are safe.
+ * - Queueable writes (meals, sets, measurements, hydration) fall back to the IndexedDB outbox when offline.
+ *
+ * Only *types* are imported from @cadence/contracts, so no schema runtime ships in the client bundle.
+ */
+import type {
+  ActivityItemDto,
+  CardioActivityDto,
+  CardioActivityType,
+  CardioOverviewDto as CardioOverviewBase,
+  CommandRequestDto,
+  CommandResultDto,
+  ExerciseSetDto,
+  NutrientTotals,
+  ErrorEnvelope,
+  FoodDetailDto,
+  GoalDto,
+  GoalKind,
+  GoalOverviewDto,
+  InboxItemDto,
+  LoadMode,
+  McpClientDto,
+  MealEntryDto,
+  MealReviseChange,
+  MealSlot,
+  ModelConnectionDto,
+  ModelConnectionUpsertDto,
+  NutritionDayDto,
+  PrepState,
+  ProgressOverviewDto as ProgressOverviewBase,
+  RecipeDto,
+  SetType,
+  SettingsDto,
+  TodayDashboardDto,
+  ToolOutput,
+  TrainingOverviewDto as TrainingOverviewBase,
+  UndoRef,
+  WorkoutSessionDto,
+} from '@cadence/contracts';
+import { idemKey } from './format';
+import { outbox, type OutboxEntry, type OutboxKind, type ReplayOutcome } from './outbox';
+
+// ─────────────────────────────────────────────────────────────── derived wire types
+
+type Success<T> = Exclude<T, ErrorEnvelope>;
+export type FoodSearchResult = Success<ToolOutput<'foods_search'>>['results'][number];
+export type ExerciseSearchResult = Success<ToolOutput<'exercises_search'>>['results'][number];
+
+/** One-tap undo: a server ref, or a compensating action when one write produced several refs. */
+export type UndoAction = UndoRef | (() => Promise<void>) | null;
+
+export interface LoggedSetResult {
+  set_id: string;
+  client_set_id: string | null;
+  exercise_id: string;
+  exercise_name: string;
+  canonical_load_kg: string | null;
+  effective_load_kg: string | null;
+  bodyweight_ref_kg: number | null;
+  e1rm_kg: number | null;
+  e1rm_brzycki_kg?: number | null;
+  pr_flags: ExerciseSetDto['pr_flags'];
+}
+
+/** Server overviews carry a few fields beyond the published DTOs; they are optional here so older servers still render. */
+export type TrainingOverviewDto = TrainingOverviewBase & {
+  muscle_volume_7d?: { muscle: string; sets: number; volume_kg: number }[];
+  e1rm_trends?: { exercise_id: string; exercise_name: string; points: { date: string; e1rm_kg: number }[] }[];
+};
+export type CardioOverviewDto = CardioOverviewBase & {
+  zone_totals_7d?: { zone: number; minutes: number }[];
+  weekly_series?: { week_start: string; total_moving_s: number; total_distance_m: number | null; count: number; avg_pace_s_per_km: number | null }[];
+};
+export interface TdeeWindowDto {
+  end_date: string;
+  held: boolean;
+  updated_kcal: number;
+  candidate_kcal: number | null;
+  reasons: string[];
+}
+export type ProgressOverviewDto = Omit<ProgressOverviewBase, 'weight' | 'tdee'> & {
+  weight: ProgressOverviewBase['weight'] & { ewma?: { date: string; value: number }[] };
+  tdee: (NonNullable<ProgressOverviewBase['tdee']> & { prior_kcal?: number; updates_applied?: number; windows?: TdeeWindowDto[] }) | null;
+};
+
+export interface CoachCardDto {
+  kind: 'macro_gap' | 'tdee' | 'next_workout' | 'meal' | 'workout' | 'cardio' | 'weight' | 'revision' | 'help';
+  title: string;
+  lines: string[];
+  data?: Record<string, unknown>;
+}
+export interface StagedItemDto {
+  index: number;
+  name: string;
+  quantity: number;
+  unit: string;
+  prep: PrepState | null;
+  slot: MealSlot;
+  resolution: 'resolved' | 'ambiguous' | 'unresolved';
+  food_id: string | null;
+  food_name: string | null;
+  grams: number | null;
+  energy_kcal: number | null;
+  protein_g: number | null;
+  candidates: { food_id: string; name: string; preparation_state: PrepState }[];
+}
+export type ServerCoachMode = 'quick_log' | 'nutritionist' | 'strength' | 'analyst' | 'meal_prep';
+export type CommandResponse = CommandResultDto & {
+  provider_mode?: 'byom' | 'offline';
+  coach_mode?: ServerCoachMode;
+  staged_items?: StagedItemDto[];
+  coach_cards?: CoachCardDto[];
+  reply?: string;
+};
+export type CommandInput = Partial<CommandRequestDto> & {
+  text: string;
+  coach_mode?: ServerCoachMode;
+  bulk_stage_only?: boolean;
+  history?: { role: 'user' | 'assistant'; content: string }[];
+};
+
+export type { OutboxEntry };
+
+export interface SessionUser {
+  user_id: string;
+  email: string | null;
+  display_name: string | null;
+  role?: string;
+  timezone?: string;
+  is_demo?: boolean;
+}
+
+export interface MealItemInput {
+  food_id?: string;
+  recipe_id?: string;
+  text?: string;
+  quantity: number;
+  unit: string;
+  preparation_state?: PrepState;
+}
+
+export interface MealInput {
+  logged_date: string;
+  meal_slot: MealSlot;
+  title?: string;
+  items: MealItemInput[];
+}
+
+export interface SetInput {
+  client_set_id: string;
+  /** Exactly one of `exercise_id` / `exercise` (a name the server resolves). */
+  exercise_id?: string;
+  exercise?: string;
+  set_type?: SetType;
+  load_mode?: LoadMode;
+  load?: { value: number; unit: 'kg' | 'lb' };
+  reps?: number;
+  rir?: number;
+  duration_s?: number;
+  notes?: string;
+}
+
+export interface SetsLoggedDto {
+  session?: WorkoutSessionDto;
+  sets?: LoggedSetResult[];
+  prs?: { exercise_name: string; flags: string[]; e1rm_kg: number | null }[];
+  undo?: UndoRef | null;
+}
+
+export interface WorkoutStartedDto {
+  session: WorkoutSessionDto;
+  undo?: UndoRef | null;
+}
+
+export interface WorkoutFinishedDto {
+  session: WorkoutSessionDto;
+  next_planned: TrainingOverviewBase['next_planned'];
+  advanced: boolean;
+  undo: UndoRef | null;
+}
+
+export type WorkoutStartInput =
+  | { next_planned: true }
+  | { template_day_id: string }
+  | { ad_hoc_title: string }
+  /** Clone a past session's sets as a plan, optionally adding load to every weighted set. */
+  | { clone_session_id: string; overload_kg?: number };
+
+export interface MealWriteDto {
+  entry: MealEntryDto;
+  revision_number: number;
+  day_totals?: NutrientTotals;
+  undo?: UndoRef | null;
+  warnings?: { code: string; message: string }[];
+  assumptions?: string[];
+}
+
+export interface BulkMealsDto {
+  entries: MealEntryDto[];
+  undo: UndoAction;
+  unresolved: { entry_index: number; text?: string; reason?: string }[];
+  warnings: { code: string; message: string }[];
+}
+
+export interface CardioLoggedDto {
+  activity: CardioActivityDto;
+  undo?: UndoRef | null;
+}
+
+export interface GoalWriteDto {
+  goal: GoalDto;
+  status: 'active' | 'proposed';
+  approve_url: string | null;
+  safety_notes: string[];
+  comparison: Record<string, unknown> | null;
+}
+
+export interface GoalValues {
+  target_weight_kg?: number | null;
+  target_rate_kg_per_week?: number | null;
+  energy_kcal?: number | null;
+  protein_g?: number | null;
+  carbohydrate_g?: number | null;
+  fat_g?: number | null;
+  fiber_g?: number | null;
+  sessions_per_week?: number | null;
+}
+
+export interface CardioInput {
+  activity_type: CardioActivityType;
+  started_at?: string;
+  duration_s: number;
+  distance?: { value: number; unit: 'm' | 'km' | 'mi' | 'yd' };
+  avg_heart_rate?: number;
+  max_heart_rate?: number;
+  elevation_gain_m?: number;
+  rpe?: number;
+  notes?: string;
+}
+
+export interface MeasurementInput {
+  metric: string;
+  value: number;
+  unit: string;
+  measured_at?: string;
+  /** Backfill convenience: the server stamps 07:00 local time on this date. */
+  local_date?: string;
+}
+
+export interface MeasurementLoggedDto {
+  measurement_id?: string;
+  metric?: string;
+  local_date?: string;
+  plausibility?: 'ok' | 'unusual_jump' | string;
+  undo?: UndoRef | null;
+}
+
+export interface HydrationEntry {
+  id: string;
+  amount_ml: number;
+  logged_at: string;
+  kind?: string | null;
+}
+
+export interface HydrationDay {
+  date: string;
+  total_ml: number;
+  target_ml: number | null;
+  sodium_mg: number | null;
+  potassium_mg: number | null;
+  magnesium_mg: number | null;
+  entries: HydrationEntry[];
+}
+
+export interface CustomFoodInput {
+  name: string;
+  brand?: string;
+  barcode_gtin?: string;
+  preparation_state: PrepState;
+  /** null = unknown; never coerced to 0. */
+  per_100g: Record<string, number | null>;
+  serving?: { label: string; gram_weight: number };
+}
+
+export interface RecipeInput {
+  name: string;
+  description?: string;
+  servings: number;
+  yield_basis: 'measured_cooked_weight' | 'sum_of_ingredients' | 'servings_only';
+  total_cooked_weight_g?: number;
+  ingredients: { food_id: string; quantity: number; unit: string; preparation_state?: PrepState }[];
+}
+
+export interface GoalProposalInput {
+  kind: GoalKind;
+  effective_from?: string;
+  changes: Record<string, number | string>;
+  rationale: string;
+}
+
+export interface TemplateInput {
+  id?: string;
+  name: string;
+  schedule_mode: 'rotating_cycle' | 'weekly_fixed' | 'unscheduled';
+  cycle_span_days: number;
+  days: { name: string; focus?: string | null; day_offset?: number | null; estimated_duration_min?: number | null; planned_exercises?: unknown[] }[];
+}
+
+export interface TemplatePatch {
+  name?: string;
+  is_active?: boolean;
+  /** Manually move the cursor: skip or repeat a day. */
+  advance?: 'next' | 'previous';
+  set_next_cycle_position?: number;
+  days?: TemplateInput['days'];
+}
+
+export interface SettingsPatch {
+  display_name?: string | null;
+  timezone?: string;
+  profile?: Partial<SettingsDto['profile']>;
+  /** Flattened "namespace.key" → value. */
+  preferences?: Record<string, unknown>;
+  ui?: { shell?: 'atelier' | 'chronicle'; theme?: 'light' | 'dark' | 'system'; units?: 'metric' | 'imperial' };
+}
+
+export type ExportKind = 'meals' | 'workouts' | 'body' | 'cardio';
+
+export interface InviteDto {
+  id: string;
+  email: string;
+  role: string;
+  expires_at: string;
+  consumed_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+/** The one-time response to creating an invite — the only moment the token is visible. */
+export interface InviteCreatedDto {
+  id: string;
+  email: string;
+  role: string;
+  expires_at: string;
+  invite_url: string;
+}
+
+export interface ProbeResultDto {
+  compatibility_tier: ModelConnectionDto['compatibility_tier'];
+  ok?: boolean;
+  latency_ms?: number | null;
+  message?: string | null;
+  mode?: string | null;
+  checks?: unknown;
+  input_tokens?: number | null;
+  output_tokens?: number | null;
+  usd_micros?: number | null;
+  cost_basis?: 'priced' | 'local_zero' | 'unknown' | null;
+  capabilities?: Record<string, unknown>;
+}
+
+export interface TranscriptDto {
+  text: string;
+  confidence?: number | null;
+  engine?: string | null;
+  language?: string | null;
+}
+
+export interface Queued {
+  queued: true;
+  outbox_id: string;
+}
+
+export function isQueued(value: unknown): value is Queued {
+  return typeof value === 'object' && value !== null && (value as { queued?: unknown }).queued === true;
+}
+
+// ─────────────────────────────────────────────────────────────── errors
+
+export class ApiError extends Error {
+  readonly code: string;
+  readonly status: number;
+  readonly field: string | undefined;
+  readonly details: Record<string, unknown> | undefined;
+
+  constructor(code: string, message: string, status: number, extra: { field?: string; details?: Record<string, unknown> } = {}) {
+    super(message);
+    this.name = 'ApiError';
+    this.code = code;
+    this.status = status;
+    this.field = extra.field;
+    this.details = extra.details;
+  }
+
+  /** The request never reached the server. */
+  get offline(): boolean {
+    return this.code === 'NETWORK_OFFLINE';
+  }
+  get unauthenticated(): boolean {
+    return this.status === 401 || this.code === 'UNAUTHENTICATED';
+  }
+  /** The route exists in the contract but this instance does not serve it (yet). */
+  get unavailable(): boolean {
+    return this.code === 'API_UNAVAILABLE';
+  }
+}
+
+export function errorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.offline) return "You're offline. Nothing was sent.";
+    if (error.unavailable) return 'This instance did not answer that request.';
+    return error.message;
+  }
+  return error instanceof Error ? error.message : 'Something went wrong.';
+}
+
+export const UNAUTH_EVENT = 'cadence:unauthenticated';
+export const DATA_EVENT = 'cadence:data-changed';
+
+/** Tell every mounted `useApi` reader that server data changed. */
+export function notifyDataChanged(): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(DATA_EVENT));
+}
+
+// ─────────────────────────────────────────────────────────────── transport
+
+type Method = 'GET' | 'POST' | 'PATCH' | 'DELETE';
+type Query = Record<string, string | number | boolean | null | undefined>;
+
+interface RequestOptions {
+  query?: Query;
+  body?: unknown;
+  form?: FormData;
+  idempotencyKey?: string;
+  signal?: AbortSignal;
+  /** Auth probes must not trigger the global sign-in redirect. */
+  silentAuth?: boolean;
+}
+
+const BASE = '/api/v1';
+
+function buildUrl(path: string, query?: Query): string {
+  if (!query) return BASE + path;
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined && value !== null && value !== '') params.set(key, String(value));
+  }
+  const qs = params.toString();
+  return BASE + path + (qs ? `?${qs}` : '');
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+async function request<T>(method: Method, path: string, opts: RequestOptions = {}): Promise<T> {
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  let body: BodyInit | undefined;
+  if (opts.form) body = opts.form;
+  else if (opts.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(opts.body);
+  }
+  if (method !== 'GET') headers['Idempotency-Key'] = opts.idempotencyKey ?? idemKey();
+
+  let res: Response;
+  try {
+    res = await fetch(buildUrl(path, opts.query), {
+      method,
+      headers,
+      body,
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal: opts.signal,
+    });
+  } catch (cause) {
+    if (cause instanceof DOMException && cause.name === 'AbortError') throw cause;
+    throw new ApiError('NETWORK_OFFLINE', 'Network unreachable.', 0);
+  }
+
+  let payload: unknown = null;
+  const isJson = (res.headers.get('content-type') ?? '').includes('json');
+  if (isJson) {
+    try {
+      payload = await res.json();
+    } catch {
+      payload = null;
+    }
+  }
+
+  const raiseUnauth = () => {
+    if (!opts.silentAuth && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(UNAUTH_EVENT));
+  };
+
+  if (isRecord(payload) && payload.ok === true) return payload.data as T;
+
+  if (isRecord(payload) && isRecord(payload.error)) {
+    const e = payload.error;
+    const code = typeof e.code === 'string' ? e.code : 'INTERNAL';
+    const err = new ApiError(code, typeof e.message === 'string' ? e.message : 'Request failed.', res.status, {
+      field: typeof e.field === 'string' ? e.field : undefined,
+      details: isRecord(e.details) ? e.details : undefined,
+    });
+    if (err.unauthenticated) raiseUnauth();
+    throw err;
+  }
+
+  if (res.status === 401) {
+    raiseUnauth();
+    throw new ApiError('UNAUTHENTICATED', 'Sign in to continue.', 401);
+  }
+  if (!isJson || !res.ok) {
+    throw new ApiError(
+      res.status === 404 || !isJson ? 'API_UNAVAILABLE' : 'INTERNAL',
+      res.status === 404 ? `No handler for ${method} ${BASE}${path}.` : `Unexpected ${res.status} from the server.`,
+      res.status,
+    );
+  }
+  // Tolerate a bare JSON body (no envelope) from a 2xx response.
+  return payload as T;
+}
+
+/** Normalises list endpoints that may answer `[...]` or `{ items | results | <key>: [...] }`. */
+function asList<T>(data: unknown, ...keys: string[]): T[] {
+  if (Array.isArray(data)) return data as T[];
+  if (isRecord(data)) {
+    for (const key of [...keys, 'items', 'results', 'data']) {
+      const value = data[key];
+      if (Array.isArray(value)) return value as T[];
+    }
+  }
+  return [];
+}
+
+async function queueable<T>(
+  kind: OutboxKind,
+  label: string,
+  method: 'POST' | 'PATCH' | 'DELETE',
+  path: string,
+  body: unknown,
+): Promise<T | Queued> {
+  const idempotencyKey = idemKey();
+  try {
+    return await request<T>(method, path, { body, idempotencyKey });
+  } catch (error) {
+    if (error instanceof ApiError && error.offline) {
+      const entry = await outbox.enqueue({ method, path, body, idempotency_key: idempotencyKey, kind, label });
+      return { queued: true, outbox_id: entry.id };
+    }
+    throw error;
+  }
+}
+
+/** Replays one buffered mutation with its original idempotency key. */
+export async function sendOutboxEntry(entry: OutboxEntry): Promise<ReplayOutcome> {
+  try {
+    await request<unknown>(entry.method, entry.path, { body: entry.body, idempotencyKey: entry.idempotency_key, silentAuth: true });
+    return { kind: 'ok' };
+  } catch (error) {
+    if (error instanceof ApiError && (error.offline || error.status >= 500 || error.status === 429 || error.unauthenticated)) {
+      return { kind: 'offline' };
+    }
+    return { kind: 'rejected', message: errorMessage(error) };
+  }
+}
+
+function normaliseHydration(data: unknown, date: string): HydrationDay {
+  const rec = isRecord(data) ? data : {};
+  const entries = asList<Record<string, unknown>>(data, 'entries', 'logs').map((e, i) => ({
+    id: typeof e.id === 'string' ? e.id : `h${i}`,
+    amount_ml: typeof e.amount_ml === 'number' ? e.amount_ml : typeof e.volume_ml === 'number' ? e.volume_ml : 0,
+    logged_at: typeof e.logged_at === 'string' ? e.logged_at : '',
+    kind: typeof e.kind === 'string' ? e.kind : null,
+  }));
+  const total =
+    typeof rec.total_ml === 'number' ? rec.total_ml : entries.reduce((sum, e) => sum + e.amount_ml, 0);
+  const target = typeof rec.target_ml === 'number' ? rec.target_ml : null;
+  const mg = (key: string) => (typeof rec[key] === 'number' ? (rec[key] as number) : null);
+  return {
+    date: typeof rec.date === 'string' ? rec.date : date,
+    total_ml: total,
+    target_ml: target,
+    sodium_mg: mg('sodium_mg'),
+    potassium_mg: mg('potassium_mg'),
+    magnesium_mg: mg('magnesium_mg'),
+    entries,
+  };
+}
+
+/** A bulk write returns one undo ref per entry; fold them into a single one-tap action. */
+function combineUndo(value: unknown): UndoAction {
+  const refs = (Array.isArray(value) ? value : value ? [value] : []).filter(
+    (r): r is UndoRef => isRecord(r) && typeof r.tool === 'string' && isRecord(r.args),
+  );
+  if (refs.length === 0) return null;
+  if (refs.length === 1) return refs[0] ?? null;
+  return async () => {
+    for (const ref of [...refs].reverse()) await request<unknown>('POST', '/undo', { body: { tool: ref.tool, args: ref.args } });
+  };
+}
+
+function normaliseBulk(data: unknown): BulkMealsDto {
+  const rec = isRecord(data) ? data : {};
+  return {
+    entries: asList<MealEntryDto>(data, 'entries'),
+    undo: combineUndo(rec.undo),
+    unresolved: Array.isArray(rec.unresolved) ? (rec.unresolved as BulkMealsDto['unresolved']) : [],
+    warnings: Array.isArray(rec.warnings) ? (rec.warnings as BulkMealsDto['warnings']) : [],
+  };
+}
+
+// ─────────────────────────────────────────────────────────────── typed surface
+
+export const api = {
+  auth: {
+    me: (silent = false) => request<SessionUser>('GET', '/auth/me', { silentAuth: silent }),
+    login: (email: string, password: string) =>
+      request<SessionUser>('POST', '/auth/login', { body: { email, password }, silentAuth: true }),
+    demo: () => request<SessionUser>('POST', '/auth/demo', { body: {}, silentAuth: true }),
+    register: (input: { email: string; password: string; display_name?: string; setup_token?: string; invite_token?: string; timezone?: string }) =>
+      request<SessionUser>('POST', '/auth/register', { body: input, silentAuth: true }),
+    /** `everywhere` bumps the session epoch, ending every browser and installed-app session for this account. */
+    logout: (opts: { everywhere?: boolean } = {}) =>
+      request<unknown>('POST', '/auth/logout', { body: opts.everywhere ? { everywhere: true } : {}, silentAuth: true }),
+    invites: {
+      list: async (signal?: AbortSignal) => asList<InviteDto>(await request<unknown>('GET', '/auth/invites', { signal }), 'invites'),
+      create: (input: { email: string; role: 'admin' | 'member' }) => request<InviteCreatedDto>('POST', '/auth/invites', { body: input }),
+      revoke: (id: string) => request<unknown>('DELETE', `/auth/invites/${id}`),
+    },
+  },
+
+  today: (date: string, signal?: AbortSignal) => request<TodayDashboardDto>('GET', '/today', { query: { date }, signal }),
+
+  nutrition: {
+    day: (date: string, signal?: AbortSignal) => request<NutritionDayDto>('GET', '/nutrition', { query: { date }, signal }),
+    setDay: (date: string, logging_completeness: 'complete' | 'partial' | 'skipped') =>
+      request<unknown>('PATCH', '/nutrition/day', { body: { date, logging_completeness } }),
+  },
+
+  meals: {
+    create: (meal: MealInput) => queueable<MealWriteDto>('meal', mealLabel(meal), 'POST', '/meals', meal),
+    bulk: async (meals: MealInput[]) => normaliseBulk(await request<unknown>('POST', '/meals/bulk', { body: { meals } })),
+    revise: (id: string, expected_revision: number, changes: MealReviseChange[]) =>
+      request<MealWriteDto>('PATCH', `/meals/${id}`, { body: { expected_revision, changes } }),
+    remove: (id: string, expected_revision: number) =>
+      request<{ undo?: UndoRef | null }>('DELETE', `/meals/${id}`, { query: { expected_revision } }),
+    undo: (id: string, revision_number: number) =>
+      request<unknown>('POST', `/meals/${id}/undo`, { body: { revision_number } }),
+  },
+
+  foods: {
+    search: async (
+      params: { query?: string; barcode?: string; preparation_state?: PrepState; limit?: number },
+      signal?: AbortSignal,
+    ) => asList<FoodSearchResult>(await request<unknown>('GET', '/foods', { query: params, signal })),
+    get: (id: string) => request<FoodDetailDto>('GET', `/foods/${id}`),
+    create: (food: CustomFoodInput) => request<FoodDetailDto>('POST', '/foods', { body: food }),
+  },
+
+  recipes: {
+    list: async (signal?: AbortSignal) => asList<RecipeDto>(await request<unknown>('GET', '/recipes', { signal }), 'recipes'),
+    create: (recipe: RecipeInput) => request<RecipeDto>('POST', '/recipes', { body: recipe }),
+    update: (id: string, recipe: Partial<RecipeInput>) => request<RecipeDto>('PATCH', `/recipes/${id}`, { body: recipe }),
+    remove: (id: string) => request<unknown>('DELETE', `/recipes/${id}`),
+  },
+
+  hydration: {
+    get: async (date: string, signal?: AbortSignal) =>
+      normaliseHydration(await request<unknown>('GET', '/hydration', { query: { date }, signal }), date),
+    add: (date: string, amount_ml: number, kind: 'water' | 'electrolyte' = 'water') =>
+      queueable<unknown>('hydration', `${kind === 'electrolyte' ? 'Electrolytes' : 'Water'} +${amount_ml} ml`, 'POST', '/hydration', {
+        logged_date: date,
+        amount_ml,
+        ...(kind === 'electrolyte' ? { kind } : {}),
+      }),
+  },
+
+  goals: {
+    overview: (signal?: AbortSignal) => request<GoalOverviewDto>('GET', '/goals', { signal }),
+    propose: (input: GoalProposalInput) => request<GoalWriteDto>('POST', '/goals', { body: input }),
+    /** Activates immediately (the user's own edit); the server enforces the energy floor with 422. */
+    activate: (input: GoalValues & { kind: GoalKind; rationale?: string }) => request<GoalWriteDto>('POST', '/goals', { body: { ...input, mode: 'activate' } }),
+    decide: (id: string, decision: 'accept' | 'reject') => request<unknown>('POST', `/goals/${id}/decide`, { body: { decision } }),
+  },
+
+  training: {
+    overview: (signal?: AbortSignal) => request<TrainingOverviewDto>('GET', '/training', { signal }),
+  },
+
+  exercises: {
+    search: async (query: string, signal?: AbortSignal) =>
+      asList<ExerciseSearchResult>(await request<unknown>('GET', '/exercises', { query: { query, limit: 25 }, signal }), 'exercises'),
+  },
+
+  workouts: {
+    start: (input: WorkoutStartInput) => request<WorkoutStartedDto>('POST', '/workouts', { body: input }),
+    get: (id: string, signal?: AbortSignal) => request<WorkoutSessionDto>('GET', `/workouts/${id}`, { signal }),
+    addSets: (id: string, sets: SetInput[]) =>
+      queueable<SetsLoggedDto>('sets', `${sets.length} set${sets.length === 1 ? '' : 's'}`, 'POST', `/workouts/${id}/sets`, { sets }),
+    removeSet: (id: string, setId: string) => request<WorkoutSessionDto>('DELETE', `/workouts/${id}/sets/${setId}`),
+    finish: (id: string, input: { action?: 'finish' | 'abandon' | 'reopen'; session_rpe?: number; notes?: string } = {}) =>
+      request<WorkoutFinishedDto>('POST', `/workouts/${id}/finish`, { body: { action: 'finish', ...input } }),
+  },
+
+  templates: {
+    create: (input: TemplateInput) => request<unknown>('POST', '/templates', { body: input }),
+    update: (id: string, patch: TemplatePatch) => request<unknown>('PATCH', `/templates/${id}`, { body: patch }),
+  },
+
+  cardio: {
+    overview: (params: { from?: string; to?: string; limit?: number } = {}, signal?: AbortSignal) =>
+      request<CardioOverviewDto>('GET', '/cardio', { query: params, signal }),
+    log: (input: CardioInput) => request<CardioLoggedDto>('POST', '/cardio', { body: input }),
+    remove: (id: string) => request<unknown>('DELETE', `/cardio/${id}`),
+  },
+
+  progress: {
+    overview: (days: number, signal?: AbortSignal) => request<ProgressOverviewDto>('GET', '/progress', { query: { days }, signal }),
+  },
+
+  body: {
+    log: (input: MeasurementInput) =>
+      queueable<MeasurementLoggedDto>(
+        'measurement',
+        `${input.metric.replace(/_/g, ' ')} ${input.value} ${input.unit}`,
+        'POST',
+        '/body/measurements',
+        input,
+      ),
+    void: (measurement_id: string, reason = 'Removed by user') =>
+      request<unknown>('DELETE', '/body/measurements', { query: { measurement_id, reason } }),
+  },
+
+  command: {
+    send: (input: CommandInput) => request<CommandResponse>('POST', '/command', { body: input }),
+    confirm: (tool_invocation_id: string, decision: 'approve' | 'reject', run_id?: string | null) =>
+      request<CommandResponse>('POST', '/command/confirm', {
+        body: { tool_invocation_id, decision, ...(run_id ? { run_id } : {}) },
+      }),
+  },
+
+  voice: {
+    transcribe: (audio: Blob, filename: string, durationS?: number) => {
+      const form = new FormData();
+      form.append('audio', audio, filename);
+      if (durationS !== undefined && durationS > 0) form.append('duration_s', String(Math.round(durationS)));
+      return request<TranscriptDto>('POST', '/voice/transcribe', { form });
+    },
+  },
+
+  activity: {
+    list: async (params: { channel?: string; limit?: number; before?: string } = {}, signal?: AbortSignal) =>
+      asList<ActivityItemDto>(await request<unknown>('GET', '/activity', { query: params, signal }), 'activity'),
+  },
+
+  inbox: {
+    list: async (signal?: AbortSignal) => asList<InboxItemDto>(await request<unknown>('GET', '/inbox', { signal }), 'inbox'),
+    act: (id: string, action: 'accept' | 'snooze' | 'dismiss' | 'reject' | 'read') => request<unknown>('POST', `/inbox/${id}/act`, { body: { action } }),
+  },
+
+  undo: (ref: UndoRef) => request<unknown>('POST', '/undo', { body: { tool: ref.tool, args: ref.args } }),
+
+  settings: {
+    get: (signal?: AbortSignal) => request<SettingsDto>('GET', '/settings', { signal }),
+    patch: (patch: SettingsPatch) => request<SettingsDto>('PATCH', '/settings', { body: patch }),
+  },
+
+  /** Same-origin download links; the session cookie authenticates them. */
+  exportUrl: {
+    csv: (kind: ExportKind, range: { from?: string; to?: string } = {}) => buildUrl('/export/csv', { kind, ...range }),
+    json: (range: { from?: string; to?: string } = {}) => buildUrl('/export/json', { download: 1, ...range }),
+  },
+
+  models: {
+    list: async (signal?: AbortSignal) => asList<ModelConnectionDto>(await request<unknown>('GET', '/models', { signal }), 'models', 'connections'),
+    create: (input: ModelConnectionUpsertDto) => request<ModelConnectionDto>('POST', '/models', { body: input }),
+    remove: (id: string) => request<unknown>('DELETE', '/models', { query: { id } }),
+    probe: (id: string) => request<ProbeResultDto>('POST', `/models/${id}/probe`, { body: {} }),
+  },
+
+  mcp: {
+    clients: async (signal?: AbortSignal) => asList<McpClientDto>(await request<unknown>('GET', '/mcp/clients', { signal }), 'clients'),
+    revoke: (id: string) => request<unknown>('DELETE', '/mcp/clients', { query: { id } }),
+  },
+};
+
+/** Runs a one-tap undo, whichever form the write handed back. */
+export async function runUndo(action: UndoAction): Promise<void> {
+  if (!action) return;
+  if (typeof action === 'function') await action();
+  else await api.undo(action);
+}
+
+function mealLabel(meal: MealInput): string {
+  const names = meal.items.map((i) => i.text ?? 'item').slice(0, 2).join(', ');
+  return `${meal.meal_slot} · ${names}${meal.items.length > 2 ? '…' : ''}`;
+}
+
+/** Manual "Sync now" + the automatic `online` replay both go through here. */
+export function installOutbox(): () => void {
+  return outbox.install(sendOutboxEntry);
+}

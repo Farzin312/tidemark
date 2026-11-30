@@ -1,0 +1,47 @@
+{
+  "id": "E21",
+  "seed": "offline-reconcile",
+  "actor": "user_a",
+  "turns": [
+    "Log 80g oats",
+    "Reconnect and reconcile",
+    "Log 80g oats",
+    "Reconnect and reconcile"
+  ],
+  "assertions": [
+    {
+      "check": "answer.statusByTurn",
+      "expected": [
+        "pending",
+        "confirmed",
+        "pending",
+        "confirmed"
+      ]
+    },
+    {
+      "check": "db.beforeReconnect",
+      "expected": [
+        1,
+        0
+      ]
+    },
+    {
+      "check": "db.afterReconnect",
+      "expected": [
+        1,
+        1
+      ]
+    },
+    {
+      "check": "trace.manualFallback",
+      "expected": [
+        true,
+        true
+      ]
+    },
+    {
+      "check": "trace.successOnlyAfterReceipt",
+      "expected": true
+    }
+  ]
+}

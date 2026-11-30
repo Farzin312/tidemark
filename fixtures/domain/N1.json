@@ -1,0 +1,14 @@
+{
+  "id": "N1", "source": "fixture-v1", "fields": ["energy_kcal","protein_g","carbohydrate_g","fat_g"],
+  "per100": {"rice_cooked":["130.0000","2.6900","28.1700","0.2800"],"chicken_skinless_breast_cooked":["165.0000","31.0200","0.0000","3.5700"]},
+  "commands": [
+    {"op":"create","meal":"m1","items":[["rice-1","rice_cooked",180],["chicken-1","chicken_skinless_breast_cooked",150]]},
+    {"op":"edit_grams","meal":"m1","item":"rice-1","base_revision":1,"grams":250}
+  ],
+  "expected": {
+    "meal_count":1,"active_item_count":2,"revisions":[1,2],"current_grams":[250,150],
+    "rev1":{"sum":["481.5000","51.3720","50.7060","5.8590"],"meal_per100":["145.9091","15.5673","15.3655","1.7755"]},
+    "rev2":{"sum":["572.5000","53.2550","70.4250","6.0550"],"meal_per100":["143.1250","13.3138","17.6063","1.5138"]},
+    "delta":["91.0000","1.8830","19.7190","0.1960"]
+  }
+}

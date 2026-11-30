@@ -1,0 +1,41 @@
+{
+  "id": "E22",
+  "seed": "label-atwater",
+  "actor": "user_a",
+  "turns": [
+    "Why does this 200 kcal label have a badge?"
+  ],
+  "assertions": [
+    {
+      "check": "domain.labelKcal",
+      "expected": 200
+    },
+    {
+      "check": "domain.atwaterKcal",
+      "expected": 165
+    },
+    {
+      "check": "domain.discrepancyPct",
+      "expected": 17.5
+    },
+    {
+      "check": "answer.infoBadge",
+      "expected": true
+    },
+    {
+      "check": "answer.cause",
+      "expected": "undetermined"
+    },
+    {
+      "check": "db.writes",
+      "expected": 0
+    },
+    {
+      "check": "answer.possibleFactors",
+      "expected": [
+        "rounding",
+        "fiber or polyols"
+      ]
+    }
+  ]
+}

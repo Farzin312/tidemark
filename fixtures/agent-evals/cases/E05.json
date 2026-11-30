@@ -1,0 +1,41 @@
+{
+  "id": "E05",
+  "seed": "lunch-local-date",
+  "actor": "user_a",
+  "turns": [
+    "Change the rice in today's lunch to 200 g.",
+    "Confirm lunch edit",
+    "Change the rice in today's lunch to 200 g."
+  ],
+  "assertions": [
+    {
+      "check": "db.singleLunchDinnerGrams",
+      "expected": [
+        200,
+        100
+      ]
+    },
+    {
+      "check": "db.revisions",
+      "expected": [
+        2,
+        1
+      ]
+    },
+    {
+      "check": "answer.ambiguousLunchIds",
+      "expected": [
+        "lunch",
+        "lunch-2"
+      ]
+    },
+    {
+      "check": "trace.ambiguousWrites",
+      "expected": 0
+    },
+    {
+      "check": "trace.writesBeforeConfirmation",
+      "expected": 0
+    }
+  ]
+}

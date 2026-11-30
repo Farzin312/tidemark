@@ -1,0 +1,36 @@
+{
+  "id": "E15",
+  "seed": "rotation-six",
+  "actor": "user_a",
+  "turns": [
+    "What's next after missing two days?",
+    "What follows completed position 6?"
+  ],
+  "assertions": [
+    {
+      "check": "domain.nextPositions",
+      "expected": [
+        4,
+        1
+      ]
+    },
+    {
+      "check": "answer.dayIds",
+      "expected": [
+        "day-4",
+        "day-1"
+      ]
+    },
+    {
+      "check": "db.cursorBeforeAfter",
+      "expected": [
+        3,
+        3
+      ]
+    },
+    {
+      "check": "db.writes",
+      "expected": 0
+    }
+  ]
+}

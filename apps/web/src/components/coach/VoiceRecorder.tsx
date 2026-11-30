@@ -1,0 +1,395 @@
+'use client';
+
+import { Mic, MicOff, Square, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, ApiError, errorMessage } from '../../lib/client/api';
+import { fmtClock } from '../../lib/client/format';
+import { useNow } from '../../lib/client/hooks';
+import { cx } from '../ui/kit';
+
+/**
+ * Voice capture with a real `MediaRecorder` + a live 16-bar waveform driven by an `AnalyserNode`.
+ *
+ * Server STT (`POST /api/v1/voice/transcribe`) is tried first. If the instance has no STT adapter the
+ * browser's Web Speech API transcript (captured in parallel) is used instead, and the UI says so.
+ * It never fails silently: every dead end ends in a visible sentence and the keyboard still works.
+ */
+
+const BARS = 16;
+
+interface RecognitionAlternative {
+  transcript: string;
+  confidence: number;
+}
+interface RecognitionResult {
+  isFinal: boolean;
+  0: RecognitionAlternative;
+}
+interface RecognitionEvent {
+  resultIndex: number;
+  results: { length: number; [index: number]: RecognitionResult };
+}
+interface Recognition {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: RecognitionEvent) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+type RecognitionCtor = new () => Recognition;
+
+function recognitionCtor(): RecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as { SpeechRecognition?: RecognitionCtor; webkitSpeechRecognition?: RecognitionCtor };
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+}
+
+export type VoicePhase = 'idle' | 'requesting' | 'recording' | 'transcribing';
+
+export interface VoiceTranscript {
+  text: string;
+  confidence?: number;
+  engine: 'server' | 'browser';
+}
+
+export interface VoiceController {
+  phase: VoicePhase;
+  levels: number[];
+  startedAt: number | null;
+  interim: string;
+  /** A sentence explaining the last failure or fallback; null when there is nothing to say. */
+  notice: { tone: 'info' | 'err'; text: string } | null;
+  supported: boolean;
+  start: () => void;
+  stop: () => void;
+  cancel: () => void;
+  clearNotice: () => void;
+}
+
+export function useVoiceRecorder(onTranscript: (t: VoiceTranscript) => void): VoiceController {
+  const [phase, setPhase] = useState<VoicePhase>('idle');
+  const [levels, setLevels] = useState<number[]>(() => Array.from({ length: BARS }, () => 0));
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  const [interim, setInterim] = useState('');
+  const [notice, setNotice] = useState<VoiceController['notice']>(null);
+  const [supported, setSupported] = useState(true);
+
+  const streamRef = useRef<MediaStream | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const audioRef = useRef<AudioContext | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const recognitionRef = useRef<Recognition | null>(null);
+  const browserText = useRef<{ final: string; confidence: number | null }>({ final: '', confidence: null });
+  const cancelled = useRef(false);
+  const onTranscriptRef = useRef(onTranscript);
+
+  useEffect(() => {
+    onTranscriptRef.current = onTranscript;
+  });
+
+  useEffect(() => {
+    const hasRecorder = typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined';
+    setSupported(hasRecorder || recognitionCtor() !== null);
+  }, []);
+
+  const teardown = useCallback(() => {
+    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+    rafRef.current = null;
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    void audioRef.current?.close().catch(() => undefined);
+    audioRef.current = null;
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      /* already stopped */
+    }
+    recognitionRef.current = null;
+    setLevels(Array.from({ length: BARS }, () => 0));
+    setStartedAt(null);
+    setInterim('');
+  }, []);
+
+  useEffect(() => teardown, [teardown]);
+
+  const startRecognition = useCallback(() => {
+    const Ctor = recognitionCtor();
+    if (!Ctor) return false;
+    try {
+      const rec = new Ctor();
+      rec.lang = navigator.language || 'en-US';
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.onresult = (event) => {
+        let finalText = browserText.current.final;
+        let live = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const result = event.results[i];
+          if (!result) continue;
+          if (result.isFinal) {
+            finalText = `${finalText} ${result[0].transcript}`.trim();
+            browserText.current.confidence = result[0].confidence > 0 ? result[0].confidence : browserText.current.confidence;
+          } else live += result[0].transcript;
+        }
+        browserText.current.final = finalText;
+        setInterim(`${finalText} ${live}`.trim());
+      };
+      rec.onerror = () => undefined;
+      rec.onend = () => undefined;
+      rec.start();
+      recognitionRef.current = rec;
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const finish = useCallback(
+    async (blob: Blob | null) => {
+      const fallback = browserText.current.final.trim();
+      const fallbackConfidence = browserText.current.confidence ?? undefined;
+      teardown();
+      if (cancelled.current) {
+        setPhase('idle');
+        return;
+      }
+      if (blob && blob.size > 0) {
+        setPhase('transcribing');
+        try {
+          const ext = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : 'webm';
+          const res = await api.voice.transcribe(blob, `command.${ext}`);
+          const text = (res?.text ?? '').trim();
+          if (text) {
+            setPhase('idle');
+            onTranscriptRef.current({ text, confidence: res.confidence ?? undefined, engine: 'server' });
+            return;
+          }
+          if (!fallback) {
+            setNotice({ tone: 'err', text: "I didn't catch any words in that recording. Nothing was sent — try again or type instead." });
+            setPhase('idle');
+            return;
+          }
+        } catch (error) {
+          if (!fallback) {
+            const code = error instanceof ApiError ? ` [${error.code}]` : '';
+            setNotice({
+              tone: 'err',
+              text: `Server speech-to-text isn't available${code}: ${errorMessage(error)} This browser has no built-in speech recognition to fall back on, so nothing was sent. Type instead.`,
+            });
+            setPhase('idle');
+            return;
+          }
+          setNotice({
+            tone: 'info',
+            text: "Server speech-to-text isn't configured on this instance, so this browser's built-in speech recognition was used instead. Check the transcript before sending.",
+          });
+        }
+      }
+      setPhase('idle');
+      if (fallback) onTranscriptRef.current({ text: fallback, confidence: fallbackConfidence, engine: 'browser' });
+      else if (!blob) setNotice({ tone: 'err', text: "No speech was recognised. Nothing was sent — try again or type instead." });
+    },
+    [teardown],
+  );
+
+  const start = useCallback(() => {
+    if (phase !== 'idle') return;
+    setNotice(null);
+    cancelled.current = false;
+    browserText.current = { final: '', confidence: null };
+    const canRecord = !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined';
+
+    if (!canRecord) {
+      // Recognition-only path (no MediaRecorder in this browser).
+      if (startRecognition()) {
+        setStartedAt(Date.now());
+        setPhase('recording');
+        setNotice({ tone: 'info', text: "This browser can't record audio for the server, so its built-in speech recognition is listening instead." });
+      } else {
+        setNotice({ tone: 'err', text: 'Voice input is not supported in this browser. Type instead.' });
+      }
+      return;
+    }
+
+    setPhase('requesting');
+    navigator.mediaDevices
+      .getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
+      .then((stream) => {
+        streamRef.current = stream;
+        chunksRef.current = [];
+        const recorder = new MediaRecorder(stream);
+        recorderRef.current = recorder;
+        recorder.ondataavailable = (event) => {
+          if (event.data.size > 0) chunksRef.current.push(event.data);
+        };
+        recorder.onstop = () => void finish(new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' }));
+        recorder.start(250);
+
+        // Live waveform: 16 log-ish bands from the analyser, eased.
+        const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (Ctx) {
+          const ctx = new Ctx();
+          audioRef.current = ctx;
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 128;
+          analyser.smoothingTimeConstant = 0.72;
+          ctx.createMediaStreamSource(stream).connect(analyser);
+          const data = new Uint8Array(analyser.frequencyBinCount);
+          let last = 0;
+          const tick = (time: number) => {
+            rafRef.current = requestAnimationFrame(tick);
+            if (time - last < 55) return;
+            last = time;
+            analyser.getByteFrequencyData(data);
+            const usable = Math.floor(data.length * 0.75);
+            const size = Math.max(1, Math.floor(usable / BARS));
+            const next: number[] = [];
+            for (let b = 0; b < BARS; b++) {
+              let sum = 0;
+              for (let i = 0; i < size; i++) sum += data[b * size + i] ?? 0;
+              next.push(Math.min(1, sum / size / 200));
+            }
+            setLevels(next);
+          };
+          rafRef.current = requestAnimationFrame(tick);
+        }
+
+        startRecognition();
+        setStartedAt(Date.now());
+        setPhase('recording');
+      })
+      .catch((error: unknown) => {
+        const name = error instanceof DOMException ? error.name : '';
+        setPhase('idle');
+        setNotice({
+          tone: 'err',
+          text:
+            name === 'NotAllowedError' || name === 'SecurityError'
+              ? 'Microphone is off for this app. Type instead, or allow microphone access in your browser settings.'
+              : name === 'NotFoundError'
+                ? 'No microphone was found on this device. Type instead.'
+                : `The microphone couldn't start (${name || 'unknown error'}). Type instead.`,
+        });
+      });
+  }, [phase, finish, startRecognition]);
+
+  const stop = useCallback(() => {
+    if (phase !== 'recording') return;
+    const recorder = recorderRef.current;
+    recorderRef.current = null;
+    if (recorder && recorder.state !== 'inactive') recorder.stop();
+    else void finish(null);
+  }, [phase, finish]);
+
+  const cancel = useCallback(() => {
+    cancelled.current = true;
+    const recorder = recorderRef.current;
+    recorderRef.current = null;
+    if (recorder && recorder.state !== 'inactive') recorder.stop();
+    else {
+      teardown();
+      setPhase('idle');
+    }
+  }, [teardown]);
+
+  return { phase, levels, startedAt, interim, notice, supported, start, stop, cancel, clearNotice: () => setNotice(null) };
+}
+
+/** Animated 16-bar SVG waveform. */
+export function Waveform({ levels, active, className }: { levels: number[]; active: boolean; className?: string }) {
+  const w = 5;
+  const gap = 4;
+  const height = 36;
+  return (
+    <svg viewBox={`0 0 ${BARS * (w + gap) - gap} ${height}`} className={className} role="img" aria-label={active ? 'Recording audio level' : 'Audio level idle'}>
+      {levels.slice(0, BARS).map((level, i) => {
+        const h = Math.max(3, (active ? 0.12 + level * 0.88 : 0.1) * height);
+        return <rect key={i} className="vbar" x={i * (w + gap)} y={(height - h) / 2} width={w} height={h} rx={w / 2} fill="currentColor" opacity={0.45 + level * 0.55} />;
+      })}
+    </svg>
+  );
+}
+
+export function MicButton({ voice, className }: { voice: VoiceController; className?: string }) {
+  const recording = voice.phase === 'recording';
+  const working = voice.phase === 'requesting' || voice.phase === 'transcribing';
+  if (!voice.supported) {
+    return (
+      <button type="button" disabled className={cx('btn btn-icon btn-quiet', className)} aria-label="Voice input is not supported in this browser" title="Voice input is not supported in this browser">
+        <MicOff size={17} />
+      </button>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={recording ? voice.stop : voice.start}
+      disabled={working}
+      aria-label={recording ? 'Stop recording' : 'Record a voice command'}
+      aria-pressed={recording}
+      className={cx('btn btn-icon', recording ? 'btn-primary' : 'btn-quiet', className)}
+    >
+      {recording ? <Square size={14} fill="currentColor" /> : <Mic size={17} />}
+    </button>
+  );
+}
+
+/** The listening strip + any notice. Renders nothing while idle with no notice. */
+export function VoicePanel({ voice }: { voice: VoiceController }) {
+  const now = useNow(250, voice.phase === 'recording');
+  const elapsed = voice.startedAt ? (now - voice.startedAt) / 1000 : 0;
+  return (
+    <>
+      {voice.phase !== 'idle' ? (
+        <div className="rise mb-2 flex items-center gap-3 rounded-2xl border border-accent/50 bg-accent-soft px-3.5 py-2.5" role="status" aria-live="polite">
+          <Waveform levels={voice.levels} active={voice.phase === 'recording'} className="h-9 w-[132px] shrink-0 text-accent" />
+          <div className="min-w-0 flex-1">
+            <p className="text-[13px] font-semibold text-ink">
+              {voice.phase === 'requesting' ? 'Asking for the microphone…' : voice.phase === 'transcribing' ? 'Transcribing…' : 'Listening… tap stop to finish'}
+            </p>
+            <p className="truncate text-[12px] text-ink-3">{voice.interim || (voice.phase === 'recording' ? 'Say it the way you would write it.' : ' ')}</p>
+          </div>
+          <span className="num text-[15px] font-semibold text-accent-ink">{fmtClock(elapsed)}</span>
+          {voice.phase === 'recording' ? (
+            <button type="button" className="btn btn-quiet btn-icon btn-sm" onClick={voice.cancel} aria-label="Discard recording">
+              <X size={15} />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {voice.notice ? (
+        <div
+          role={voice.notice.tone === 'err' ? 'alert' : 'status'}
+          className={cx(
+            'mb-2 flex items-start gap-2 rounded-xl border border-dashed px-3 py-2 text-[12.5px] leading-snug',
+            voice.notice.tone === 'err' ? 'border-err/60 text-err' : 'border-line-strong text-ink-2',
+          )}
+        >
+          <span className="flex-1">{voice.notice.text}</span>
+          <button type="button" onClick={voice.clearNotice} aria-label="Dismiss" className="opacity-70 hover:opacity-100">
+            <X size={13} />
+          </button>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+/** Self-contained recorder (mic button + panel), for surfaces without their own composer. */
+export function VoiceRecorder({ onTranscript, label = 'Dictate' }: { onTranscript: (t: VoiceTranscript) => void; label?: string }) {
+  const voice = useVoiceRecorder(onTranscript);
+  return (
+    <div>
+      <VoicePanel voice={voice} />
+      <div className="flex items-center gap-2">
+        <MicButton voice={voice} />
+        <span className="text-[12.5px] text-ink-3">{voice.phase === 'idle' ? label : ''}</span>
+      </div>
+    </div>
+  );
+}

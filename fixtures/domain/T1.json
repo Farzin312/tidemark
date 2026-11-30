@@ -1,0 +1,10 @@
+{
+  "id":"T1","bw_ref_kg":80,"warmups":false,"sets":[
+    {"variant":"pullup","mode":"weighted_bodyweight","input_load":"15","input_unit":"kg","reps":6,"rir":1},
+    {"variant":"dip_machine_A","mode":"assisted_bodyweight","input_load":"20","input_unit":"kg","reps":10,"rir":2},
+    {"variant":"bench_barbell","mode":"external","input_load":"135","input_unit":"lb","reps":5,"rir":2}
+  ],
+  "expected":{"canonical_input_kg":["15","20","61.23496995"],"effective_kg":["95","60","61.23496995"],
+    "volume_kg_rep":["570","600","306.17484975"],"epley_kg":["114","80","71.440798275"],
+    "total_volume_kg_rep":"1476.17484975","hard_sets":3,"bench_display":"135 lb"}
+}

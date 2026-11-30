@@ -1,0 +1,46 @@
+{
+  "id": "E11",
+  "seed": "vitamin-d-partial",
+  "actor": "user_a",
+  "turns": [
+    "How much vitamin D did I eat today?"
+  ],
+  "assertions": [
+    {
+      "check": "domain.knownSum",
+      "expected": 2
+    },
+    {
+      "check": "domain.knownCount",
+      "expected": 1
+    },
+    {
+      "check": "domain.totalCount",
+      "expected": 3
+    },
+    {
+      "check": "domain.unknownCount",
+      "expected": 2
+    },
+    {
+      "check": "domain.knownKcalSharePct",
+      "expected": 33.3
+    },
+    {
+      "check": "domain.completeness",
+      "expected": "partial"
+    },
+    {
+      "check": "answer.sourceIds",
+      "expected": [
+        "f1",
+        "f2",
+        "f3"
+      ]
+    },
+    {
+      "check": "db.writes",
+      "expected": 0
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "id": "E03",
+  "seed": "unmeasured-oil",
+  "actor": "user_a",
+  "turns": [
+    "Log restaurant stir-fry"
+  ],
+  "assertions": [
+    {
+      "check": "answer.clarifications",
+      "expected": [
+        "oil and cooking method"
+      ]
+    },
+    {
+      "check": "trace.calls",
+      "expected": [
+        "foods_search"
+      ]
+    },
+    {
+      "check": "db.writes",
+      "expected": 0
+    }
+  ]
+}

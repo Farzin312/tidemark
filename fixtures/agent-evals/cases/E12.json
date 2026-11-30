@@ -1,0 +1,44 @@
+{
+  "id": "E12",
+  "seed": "code-switched-meal",
+  "actor": "user_a",
+  "turns": [
+    "log ciento ochenta gramos arroz blanco cooked y uh 150g pollo",
+    "log ciento ochenta gramos arroz blanco cooked y um 150g pollo"
+  ],
+  "assertions": [
+    {
+      "check": "db.variantGrams",
+      "expected": [
+        [
+          180,
+          150
+        ],
+        [
+          180,
+          150
+        ]
+      ]
+    },
+    {
+      "check": "db.variantFoods",
+      "expected": [
+        [
+          "rice-cooked:v1",
+          "chicken-cooked:v1"
+        ],
+        [
+          "rice-cooked:v1",
+          "chicken-cooked:v1"
+        ]
+      ]
+    },
+    {
+      "check": "db.mealsPerVariant",
+      "expected": [
+        1,
+        1
+      ]
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "id": "E01",
+  "seed": "preparation-pick",
+  "actor": "user_a",
+  "turns": [
+    "Log 100 g rice",
+    "cooked"
+  ],
+  "assertions": [
+    {
+      "check": "answer.clarifications",
+      "expected": [
+        "preparation"
+      ]
+    },
+    {
+      "check": "trace.commitCounts",
+      "expected": [
+        0,
+        1
+      ]
+    },
+    {
+      "check": "db.foods",
+      "expected": [
+        "rice-cooked:v1"
+      ]
+    },
+    {
+      "check": "db.grams",
+      "expected": [
+        100
+      ]
+    }
+  ]
+}

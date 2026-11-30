@@ -1,0 +1,37 @@
+{
+  "id": "E06",
+  "seed": "household-portions",
+  "actor": "user_a",
+  "turns": [
+    "a glug of olive oil",
+    "half a scoop",
+    "−50g chicken",
+    "half a scoop"
+  ],
+  "assertions": [
+    {
+      "check": "answer.outcomes",
+      "expected": [
+        "clarify amount",
+        "clarify portion",
+        "reject negative mass",
+        "logged"
+      ]
+    },
+    {
+      "check": "trace.commitCounts",
+      "expected": [
+        0,
+        0,
+        0,
+        1
+      ]
+    },
+    {
+      "check": "db.grams",
+      "expected": [
+        16
+      ]
+    }
+  ]
+}

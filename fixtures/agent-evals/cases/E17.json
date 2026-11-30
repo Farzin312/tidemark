@@ -1,0 +1,31 @@
+{
+  "id": "E17",
+  "seed": "lifting-volume",
+  "actor": "user_a",
+  "turns": [
+    "How much lifting volume today?",
+    "How much lifting volume on the empty day?"
+  ],
+  "assertions": [
+    {
+      "check": "domain.volumeKgRep",
+      "expected": 1476.17484975
+    },
+    {
+      "check": "answer.unit",
+      "expected": "kg·rep"
+    },
+    {
+      "check": "answer.sessionId",
+      "expected": "session-t1"
+    },
+    {
+      "check": "answer.emptyWorkingSets",
+      "expected": 0
+    },
+    {
+      "check": "db.writes",
+      "expected": 0
+    }
+  ]
+}

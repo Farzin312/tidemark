@@ -1,0 +1,23 @@
+{
+  "id": "E19",
+  "seed": "unknown-portions",
+  "actor": "user_a",
+  "turns": [
+    "Log chicken and rice"
+  ],
+  "assertions": [
+    {
+      "check": "answer.missing",
+      "expected": [
+        "chicken portion",
+        "chicken preparation",
+        "rice portion",
+        "rice preparation"
+      ]
+    },
+    {
+      "check": "db.writes",
+      "expected": 0
+    }
+  ]
+}

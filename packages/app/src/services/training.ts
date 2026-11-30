@@ -1,0 +1,1160 @@
+/**
+ * Training: sessions (template day / ad-hoc / clone with progressive overload), single + bulk set logging with
+ * exact canonical kg (numeric(16,12)), effective load per load mode, Epley/Brzycki e1RM, live PR flags,
+ * finish/abandon/reopen with the rotating-cycle cursor (e.g. 6 sessions in 14 days), templates and the overview.
+ */
+import { z } from 'zod/v4';
+import type { ExerciseSetDto, LoadMode, NextPlannedSessionDto, TrainingOverviewDto, UndoRef, WorkoutSessionDto } from '@cadence/contracts';
+import { LOAD_MODES, SET_TYPES } from '@cadence/contracts';
+import { distanceMeters, estimatedOneRepMax, nextCyclePosition } from '@cadence/domain';
+import type { UserTx } from '@cadence/db';
+import type { ActorContext } from '../core';
+import { audit, getProfileInfo, makeUndo, todayFor, type ProfileInfo } from '../core';
+import { AppError, Errors } from '../errors';
+import { canonicalKg, effectiveLoadKg, round, toNum, toScaled, trimDecimal } from '../util/num';
+import { addDays, daysBetween, localDate, weekStartOf } from '../util/time';
+import { normalizeFoodText } from './food-core';
+
+const Uuid = z.uuid();
+const InstantS = z.iso.datetime({ offset: true });
+
+export const WorkoutStartInput = z
+  .object({
+    template_day_id: Uuid.optional(),
+    next_planned: z.boolean().optional(),
+    title: z.string().trim().min(1).max(120).optional(),
+    clone_session_id: Uuid.optional(),
+    overload_kg: z.number().min(-50).max(50).default(0),
+    started_at: InstantS.optional(),
+    bodyweight_ref: z.object({ value: z.number().gt(0), unit: z.enum(['kg', 'lb']) }).optional(),
+  })
+  .refine((v) => [v.template_day_id, v.next_planned ? true : undefined, v.title, v.clone_session_id].filter((x) => x !== undefined).length >= 1, {
+    message: 'Provide template_day_id, next_planned, title or clone_session_id',
+  });
+export type WorkoutStartInput = z.infer<typeof WorkoutStartInput>;
+
+export const SetInput = z
+  .object({
+    exercise_id: Uuid.optional(),
+    exercise: z.string().trim().min(1).max(120).optional(),
+    variant_id: Uuid.nullable().optional(),
+    block_index: z.number().int().min(0).max(200).optional(),
+    set_index: z.number().int().min(0).max(200).optional(),
+    set_type: z.enum(SET_TYPES).default('working'),
+    load_mode: z.enum(LOAD_MODES).optional(),
+    load: z.object({ value: z.number().min(0).max(2000), unit: z.enum(['kg', 'lb']) }).nullable().optional(),
+    reps: z.number().int().min(0).max(1000).nullable().optional(),
+    rir: z.number().min(0).max(10).multipleOf(0.5).nullable().optional(),
+    duration_s: z.number().int().min(1).max(86400).nullable().optional(),
+    distance: z.object({ value: z.number().gt(0), unit: z.enum(['m', 'km', 'mi', 'yd']) }).nullable().optional(),
+    completed: z.boolean().default(true),
+    completed_at: InstantS.optional(),
+    notes: z.string().max(300).nullable().optional(),
+    client_set_id: Uuid.optional(),
+  })
+  .refine((v) => (v.exercise_id === undefined) !== (v.exercise === undefined), { message: 'exactly one of exercise_id, exercise is required' });
+export type SetInput = z.infer<typeof SetInput>;
+
+export const LogSetsInput = z.object({ sets: z.array(SetInput).min(1).max(60) });
+export type LogSetsInput = z.infer<typeof LogSetsInput>;
+
+export const FinishInput = z.object({
+  action: z.enum(['finish', 'abandon', 'reopen']).default('finish'),
+  ended_at: InstantS.optional(),
+  session_rpe: z.number().min(1).max(10).optional(),
+  notes: z.string().max(2000).optional(),
+});
+export type FinishInput = z.infer<typeof FinishInput>;
+
+const PlannedExercise = z.object({
+  exercise_id: Uuid.optional(),
+  exercise_slug: z.string().max(80).optional(),
+  variant_id: Uuid.nullable().optional(),
+  sets: z.number().int().min(1).max(20).default(3),
+  reps: z.number().int().min(1).max(100).nullable().optional(),
+  duration_s: z.number().int().min(1).max(7200).nullable().optional(),
+  target_rir: z.number().min(0).max(10).nullable().optional(),
+  load_mode: z.enum(LOAD_MODES).optional(),
+});
+
+const TemplateDayInput = z.object({
+  name: z.string().trim().min(1).max(80),
+  focus: z.string().max(120).nullable().optional(),
+  day_offset: z.number().int().min(0).max(55).nullable().optional(),
+  estimated_duration_min: z.number().int().min(1).max(600).nullable().optional(),
+  planned_exercises: z.array(PlannedExercise).max(30).default([]),
+});
+
+export const TemplateInput = z.object({
+  name: z.string().trim().min(1).max(120),
+  description: z.string().max(2000).nullable().optional(),
+  schedule_mode: z.enum(['rotating_cycle', 'weekly_fixed', 'unscheduled']).default('rotating_cycle'),
+  cycle_span_days: z.number().int().min(1).max(56),
+  drift_policy: z.enum(['sequence_preserving', 'calendar_locked', 'catch_up_window']).default('sequence_preserving'),
+  catch_up_window_days: z.number().int().min(1).max(7).nullable().optional(),
+  anchor_date: z.iso.date().optional(),
+  activate: z.boolean().default(true),
+  days: z.array(TemplateDayInput).min(1).max(28),
+});
+export type TemplateInput = z.infer<typeof TemplateInput>;
+
+export const TemplatePatchInput = z.object({
+  name: z.string().trim().min(1).max(120).optional(),
+  description: z.string().max(2000).nullable().optional(),
+  drift_policy: z.enum(['sequence_preserving', 'calendar_locked', 'catch_up_window']).optional(),
+  catch_up_window_days: z.number().int().min(1).max(7).nullable().optional(),
+  is_active: z.boolean().optional(),
+  /** Manually move the cursor (skip / repeat a day). */
+  advance: z.enum(['next', 'previous']).optional(),
+  set_next_cycle_position: z.number().int().min(1).max(28).optional(),
+  days: z.array(TemplateDayInput).min(1).max(28).optional(),
+});
+export type TemplatePatchInput = z.infer<typeof TemplatePatchInput>;
+
+// ─────────────────────────────────────────── exercises
+
+export interface ExerciseRecord {
+  id: string;
+  slug: string;
+  name: string;
+  aliases: string[];
+  tracking_type: 'load_reps' | 'reps_only' | 'duration' | 'distance_duration' | 'load_duration';
+  default_load_mode: LoadMode;
+  bodyweight_fraction: string | null;
+  movement_pattern: string;
+  primary_muscles: string[];
+  secondary_muscles: string[];
+  equipment: string[];
+}
+
+const EX_COLS = `e.id, e.slug, e.name, e.aliases, e.tracking_type, e.default_load_mode, e.bodyweight_fraction, e.movement_pattern, e.primary_muscles, e.secondary_muscles, e.equipment`;
+
+const EXERCISE_SYNONYMS: readonly [RegExp, string][] = [
+  [/\bdb\b/g, 'dumbbell'],
+  [/\bbb\b/g, 'barbell'],
+  [/\bkb\b/g, 'kettlebell'],
+  [/\bohp\b/g, 'overhead press'],
+  [/\brdl\b/g, 'romanian deadlift'],
+  [/\bpullups?\b/g, 'pull up'],
+  [/\bchinups?\b/g, 'chin up'],
+  [/\bpushups?\b/g, 'push up'],
+  [/\bdips\b/g, 'dip'],
+];
+
+export function normalizeExerciseText(text: string): string {
+  let t = normalizeFoodText(text);
+  for (const [re, rep] of EXERCISE_SYNONYMS) t = t.replace(re, rep);
+  return t.replace(/\s+/g, ' ').trim();
+}
+
+export async function resolveExercise(tx: UserTx, text: string): Promise<ExerciseRecord | null> {
+  const q = normalizeExerciseText(text);
+  if (!q) return null;
+  const { rows } = await tx.query<ExerciseRecord & { score: number }>(
+    `SELECT ${EX_COLS},
+            GREATEST(similarity(e.search_text, $2), word_similarity($2, e.search_text),
+                     COALESCE((SELECT max(similarity(lower(a), $2)) FROM unnest(e.aliases) a), 0))::float8 AS score
+       FROM exercises e
+      WHERE (e.user_id IS NULL OR e.user_id = $1) AND e.archived_at IS NULL
+      ORDER BY (lower(e.name) = $2 OR $2 = ANY(SELECT lower(a) FROM unnest(e.aliases) a)) DESC, score DESC, length(e.name) ASC
+      LIMIT 1`,
+    [tx.userId, q],
+  );
+  const best = rows[0];
+  return best && best.score >= 0.3 ? best : null;
+}
+
+export async function loadExercises(tx: UserTx, ids: readonly string[]): Promise<Map<string, ExerciseRecord>> {
+  if (!ids.length) return new Map();
+  const { rows } = await tx.query<ExerciseRecord>(`SELECT ${EX_COLS} FROM exercises e WHERE e.id = ANY($1::uuid[]) AND (e.user_id IS NULL OR e.user_id = $2)`, [
+    [...new Set(ids)],
+    tx.userId,
+  ]);
+  return new Map(rows.map((r) => [r.id, r]));
+}
+
+export const ExerciseSearchQuery = z.object({
+  q: z.string().trim().max(120).optional(),
+  movement_pattern: z.string().max(40).optional(),
+  equipment: z.string().max(40).optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+});
+
+export async function searchExercises(tx: UserTx, query: z.infer<typeof ExerciseSearchQuery>) {
+  const q = query.q ? normalizeExerciseText(query.q) : '';
+  const { rows } = await tx.query<ExerciseRecord & { score: number }>(
+    `SELECT ${EX_COLS}, CASE WHEN $2 = '' THEN 1 ELSE GREATEST(similarity(e.search_text, $2), word_similarity($2, e.search_text)) END::float8 AS score
+       FROM exercises e
+      WHERE (e.user_id IS NULL OR e.user_id = $1) AND e.archived_at IS NULL
+        AND ($2 = '' OR e.search_text ILIKE '%' || $2 || '%' OR word_similarity($2, e.search_text) > 0.35
+             OR EXISTS (SELECT 1 FROM unnest(e.aliases) a WHERE lower(a) ILIKE '%' || $2 || '%'))
+        AND ($3::text IS NULL OR e.movement_pattern = $3) AND ($4::text IS NULL OR $4 = ANY(e.equipment))
+      ORDER BY score DESC, e.name LIMIT $5`,
+    [tx.userId, q, query.movement_pattern ?? null, query.equipment ?? null, query.limit],
+  );
+  const ids = rows.map((r) => r.id);
+  const variants = ids.length
+    ? await tx.query<{ id: string; exercise_id: string; name: string; load_mode_override: LoadMode | null }>(
+        `SELECT id, exercise_id, name, load_mode_override FROM exercise_variants WHERE exercise_id = ANY($1::uuid[]) AND (user_id IS NULL OR user_id = $2) AND archived_at IS NULL`,
+        [ids, tx.userId],
+      )
+    : { rows: [] };
+  const last = ids.length
+    ? await tx.query<{ exercise_id: string; local_date: string; effective_load_kg: string | null; reps: number | null }>(
+        `SELECT DISTINCT ON (s.exercise_id) s.exercise_id, w.local_date, s.effective_load_kg, s.reps
+           FROM exercise_sets s JOIN workout_sessions w ON w.id = s.session_id
+          WHERE s.user_id = $1 AND s.exercise_id = ANY($2::uuid[]) AND s.is_completed AND w.status <> 'deleted'
+          ORDER BY s.exercise_id, s.completed_at DESC NULLS LAST`,
+        [tx.userId, ids],
+      )
+    : { rows: [] };
+  const lastBy = new Map(last.rows.map((l) => [l.exercise_id, l]));
+  return rows.map((r) => {
+    const l = lastBy.get(r.id);
+    return {
+      exercise_id: r.id,
+      slug: r.slug,
+      name: r.name,
+      tracking_type: r.tracking_type,
+      default_load_mode: r.default_load_mode,
+      bodyweight_fraction: toNum(r.bodyweight_fraction),
+      primary_muscles: r.primary_muscles,
+      equipment: r.equipment,
+      last_performed: l ? { local_date: l.local_date, effective_load_kg: l.effective_load_kg === null ? null : round(Number(l.effective_load_kg), 2), reps: l.reps } : null,
+      variants: variants.rows
+        .filter((v) => v.exercise_id === r.id)
+        .map((v) => ({ variant_id: v.id, name: v.name, ...(v.load_mode_override ? { load_mode_override: v.load_mode_override } : {}) })),
+    };
+  });
+}
+
+// ─────────────────────────────────────────── bodyweight reference
+
+export async function bodyweightRef(tx: UserTx): Promise<{ kg: number; source: 'latest_weigh_in' } | null> {
+  const { rows } = await tx.query<{ v: string }>(
+    `SELECT value_canonical AS v FROM body_measurements WHERE user_id = $1 AND metric = 'body_weight' AND status = 'active' ORDER BY measured_at DESC LIMIT 1`,
+    [tx.userId],
+  );
+  return rows[0] ? { kg: round(Number(rows[0].v), 2), source: 'latest_weigh_in' } : null;
+}
+
+// ─────────────────────────────────────────── session DTO
+
+interface SessionRow {
+  id: string;
+  template_id: string | null;
+  template_day_id: string | null;
+  cycle_number: number | null;
+  cycle_position: number | null;
+  title: string | null;
+  local_date: string;
+  user_timezone: string;
+  started_at: Date | null;
+  ended_at: Date | null;
+  status: WorkoutSessionDto['status'];
+  plan_snapshot_json: unknown;
+  bodyweight_ref_kg: string | null;
+  bodyweight_ref_source: WorkoutSessionDto['bodyweight_ref_source'];
+  session_rpe: string | null;
+  notes: string | null;
+  source_channel: WorkoutSessionDto['source_channel'];
+  day_name: string | null;
+}
+
+interface SetRow {
+  id: string;
+  session_id: string;
+  exercise_id: string;
+  variant_id: string | null;
+  block_index: number;
+  set_index: number;
+  set_type: ExerciseSetDto['set_type'];
+  load_mode: LoadMode;
+  input_load: string | null;
+  input_unit: 'kg' | 'lb' | null;
+  canonical_load_kg: string | null;
+  bodyweight_ref_kg: string | null;
+  bodyweight_fraction: string | null;
+  effective_load_kg: string | null;
+  reps: number | null;
+  rir: string | null;
+  duration_s: number | null;
+  distance_m: string | null;
+  e1rm_kg: string | null;
+  pr_flags: ExerciseSetDto['pr_flags'];
+  is_completed: boolean;
+  completed_at: Date | null;
+  notes: string | null;
+  client_mutation_id: string | null;
+}
+
+const SESSION_COLS = `w.id, w.template_id, w.template_day_id, w.cycle_number, w.cycle_position, w.title, w.local_date, w.user_timezone, w.started_at, w.ended_at,
+  w.status, w.plan_snapshot_json, w.bodyweight_ref_kg, w.bodyweight_ref_source, w.session_rpe, w.notes, w.source_channel, d.name AS day_name`;
+const SET_COLS = `id, session_id, exercise_id, variant_id, block_index, set_index, set_type, load_mode, input_load, input_unit, canonical_load_kg, bodyweight_ref_kg,
+  bodyweight_fraction, effective_load_kg, reps, rir, duration_s, distance_m, e1rm_kg, pr_flags, is_completed, completed_at, notes, client_mutation_id`;
+
+function toSetDto(s: SetRow): ExerciseSetDto {
+  return {
+    id: s.id,
+    block_index: s.block_index,
+    set_index: s.set_index,
+    set_type: s.set_type,
+    load_mode: s.load_mode,
+    input_load: toNum(s.input_load),
+    input_unit: s.input_unit,
+    canonical_load_kg: s.canonical_load_kg,
+    bodyweight_ref_kg: toNum(s.bodyweight_ref_kg),
+    bodyweight_fraction: toNum(s.bodyweight_fraction),
+    effective_load_kg: s.effective_load_kg,
+    reps: s.reps,
+    rir: toNum(s.rir),
+    duration_s: s.duration_s,
+    distance_m: toNum(s.distance_m),
+    e1rm_kg: toNum(s.e1rm_kg),
+    pr_flags: s.pr_flags ?? [],
+    is_completed: s.is_completed,
+    completed_at: s.completed_at ? s.completed_at.toISOString() : null,
+    notes: s.notes,
+  };
+}
+
+function setVolume(s: Pick<SetRow, 'effective_load_kg' | 'reps' | 'is_completed' | 'set_type'>): number {
+  if (!s.is_completed || s.set_type === 'warmup' || s.effective_load_kg === null || !s.reps) return 0;
+  return Number(s.effective_load_kg) * s.reps;
+}
+
+async function loadSessionRow(tx: UserTx, id: string, lock = false): Promise<SessionRow> {
+  const { rows } = await tx.query<SessionRow>(
+    `SELECT ${SESSION_COLS} FROM workout_sessions w LEFT JOIN workout_template_days d ON d.id = w.template_day_id
+      WHERE w.id = $1 AND w.user_id = $2 ${lock ? 'FOR UPDATE OF w' : ''}`,
+    [id, tx.userId],
+  );
+  const r = rows[0];
+  if (!r || r.status === 'deleted') throw Errors.notFound('Workout session');
+  return r;
+}
+
+export async function getSession(tx: UserTx, id: string): Promise<WorkoutSessionDto> {
+  const s = await loadSessionRow(tx, id);
+  const sets = await tx.query<SetRow>(`SELECT ${SET_COLS} FROM exercise_sets WHERE session_id = $1 AND user_id = $2 ORDER BY block_index, set_index`, [id, tx.userId]);
+  const exercises = await loadExercises(tx, sets.rows.map((r) => r.exercise_id));
+  const variantIds = sets.rows.flatMap((r) => (r.variant_id ? [r.variant_id] : []));
+  const variants = variantIds.length
+    ? new Map((await tx.query<{ id: string; name: string }>(`SELECT id, name FROM exercise_variants WHERE id = ANY($1::uuid[])`, [variantIds])).rows.map((v) => [v.id, v.name]))
+    : new Map<string, string>();
+  const blocks = new Map<number, SetRow[]>();
+  for (const r of sets.rows) blocks.set(r.block_index, [...(blocks.get(r.block_index) ?? []), r]);
+  const completed = sets.rows.filter((r) => r.is_completed);
+  const duration = s.started_at && s.ended_at ? Math.round((s.ended_at.getTime() - s.started_at.getTime()) / 1000) : null;
+  return {
+    id: s.id,
+    title: s.title,
+    status: s.status,
+    local_date: s.local_date,
+    started_at: s.started_at ? s.started_at.toISOString() : null,
+    ended_at: s.ended_at ? s.ended_at.toISOString() : null,
+    cycle: s.template_id || s.cycle_position ? { template_id: s.template_id, cycle_number: s.cycle_number, cycle_position: s.cycle_position, day_name: s.day_name } : null,
+    plan: Array.isArray(s.plan_snapshot_json) ? (s.plan_snapshot_json as unknown[]) : s.plan_snapshot_json ? [s.plan_snapshot_json] : null,
+    bodyweight_ref_kg: toNum(s.bodyweight_ref_kg),
+    bodyweight_ref_source: s.bodyweight_ref_source,
+    session_rpe: toNum(s.session_rpe),
+    notes: s.notes,
+    source_channel: s.source_channel,
+    blocks: [...blocks.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([blockIndex, list]) => {
+        const first = list[0]!;
+        const ex = exercises.get(first.exercise_id);
+        return {
+          block_index: blockIndex,
+          exercise_id: first.exercise_id,
+          exercise_name: ex?.name ?? 'Exercise',
+          variant_id: first.variant_id,
+          variant_name: first.variant_id ? (variants.get(first.variant_id) ?? null) : null,
+          tracking_type: ex?.tracking_type ?? 'load_reps',
+          load_mode: first.load_mode,
+          sets: list.map(toSetDto),
+        };
+      }),
+    summary: {
+      duration_s: duration,
+      set_count: completed.length,
+      volume_kg: round(completed.reduce((a, r) => a + setVolume(r), 0), 2),
+      pr_count: completed.filter((r) => r.pr_flags.length > 0).length,
+    },
+  };
+}
+
+// ─────────────────────────────────────────── start
+
+export interface StartResult {
+  session: WorkoutSessionDto;
+  undo: UndoRef;
+}
+
+export async function startWorkout(tx: UserTx, ctx: ActorContext, now: Date, input: WorkoutStartInput): Promise<StartResult> {
+  const profile = await getProfileInfo(tx);
+  const active = await tx.query<{ id: string }>(`SELECT id FROM workout_sessions WHERE user_id = $1 AND status = 'in_progress' LIMIT 1`, [tx.userId]);
+  if (active.rows[0]) {
+    throw new AppError('CONFLICT_ACTIVE_WORKOUT', 'Finish or abandon the workout in progress first', 409, { details: { session_id: active.rows[0].id } });
+  }
+  const startedAt = input.started_at ? new Date(input.started_at) : now;
+  const local = localDate(profile.timezone, startedAt, 0);
+  let bw: { kg: number; source: 'latest_weigh_in' | 'manual' } | null = null;
+  if (input.bodyweight_ref) bw = { kg: input.bodyweight_ref.unit === 'kg' ? input.bodyweight_ref.value : round(Number(canonicalKg(input.bodyweight_ref.value, 'lb')), 2), source: 'manual' };
+  else bw = await bodyweightRef(tx);
+
+  let templateId: string | null = null;
+  let dayId: string | null = input.template_day_id ?? null;
+  let cycleNumber: number | null = null;
+  let cyclePosition: number | null = null;
+  let title: string | null = input.title ?? null;
+  let plan: unknown = null;
+  if (input.next_planned && !dayId) {
+    const next = await nextPlanned(tx, profile, now);
+    if (!next) throw Errors.validation('No active template with a next planned session', 'next_planned');
+    dayId = next.template_day_id;
+  }
+  if (dayId) {
+    const d = await tx.query<{ template_id: string; cycle_position: number; name: string; planned_exercises: unknown[]; cycle_number: number; next_cycle_position: number }>(
+      `SELECT d.template_id, d.cycle_position, d.name, d.planned_exercises, t.cycle_number, t.next_cycle_position
+         FROM workout_template_days d JOIN workout_templates t ON t.id = d.template_id WHERE d.id = $1 AND d.user_id = $2`,
+      [dayId, tx.userId],
+    );
+    const day = d.rows[0];
+    if (!day) throw Errors.notFound('Template day');
+    templateId = day.template_id;
+    cyclePosition = day.cycle_position;
+    cycleNumber = day.cycle_number;
+    title = title ?? day.name;
+    plan = day.planned_exercises;
+  }
+  let cloneSets: SetRow[] = [];
+  if (input.clone_session_id) {
+    const src = await loadSessionRow(tx, input.clone_session_id);
+    cloneSets = (
+      await tx.query<SetRow>(`SELECT ${SET_COLS} FROM exercise_sets WHERE session_id = $1 AND user_id = $2 AND is_completed ORDER BY block_index, set_index`, [src.id, tx.userId])
+    ).rows;
+    title = title ?? (src.title ? `${src.title} (repeat)` : 'Repeat workout');
+    plan = plan ?? { cloned_from: src.id, overload_kg: input.overload_kg };
+    if (!dayId && src.template_day_id) {
+      templateId = src.template_id;
+      dayId = src.template_day_id;
+      cyclePosition = src.cycle_position;
+      const t = src.template_id ? await tx.query<{ cycle_number: number }>(`SELECT cycle_number FROM workout_templates WHERE id = $1`, [src.template_id]) : null;
+      cycleNumber = t?.rows[0]?.cycle_number ?? src.cycle_number;
+    }
+  }
+  const { rows } = await tx.query<{ id: string }>(
+    `INSERT INTO workout_sessions (user_id, template_id, template_day_id, cycle_number, cycle_position, title, local_date, user_timezone, started_at, status,
+                                   plan_snapshot_json, bodyweight_ref_kg, bodyweight_ref_source, source_channel, agent_run_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'in_progress', $10::jsonb, $11, $12, $13, $14) RETURNING id`,
+    [tx.userId, templateId, dayId, cycleNumber, cyclePosition, title ?? 'Workout', local, profile.timezone, startedAt, plan === null ? null : JSON.stringify(plan), bw?.kg ?? null, bw?.source ?? null, ctx.channel, ctx.agentRunId ?? null],
+  );
+  const sessionId = rows[0]!.id;
+  if (cloneSets.length) {
+    // Pre-populate planned (not yet completed) sets with progressive overload on loaded sets.
+    const planned: SetInput[] = cloneSets.map((s) => {
+      const unit = s.input_unit ?? 'kg';
+      const baseKg = s.canonical_load_kg === null ? null : Number(s.canonical_load_kg);
+      const overloadable = s.load_mode === 'external' || s.load_mode === 'weighted_bodyweight';
+      let load: SetInput['load'] = null;
+      if (s.input_load !== null && baseKg !== null) {
+        const nextKg = overloadable ? Math.max(0, baseKg + input.overload_kg) : s.load_mode === 'assisted_bodyweight' ? Math.max(0, baseKg - input.overload_kg) : baseKg;
+        load = unit === 'kg' ? { value: round(nextKg, 3), unit: 'kg' } : { value: round(nextKg / 0.45359237, 2), unit: 'lb' };
+        if (load.value === 0 && s.load_mode !== 'external') load = null;
+      }
+      return {
+        exercise_id: s.exercise_id,
+        variant_id: s.variant_id,
+        block_index: s.block_index,
+        set_index: s.set_index,
+        set_type: s.set_type,
+        load_mode: load === null && s.load_mode !== 'external' ? 'bodyweight_only' : s.load_mode,
+        load,
+        reps: s.reps,
+        rir: toNum(s.rir),
+        duration_s: s.duration_s,
+        completed: false,
+      } as SetInput;
+    });
+    await insertSets(tx, ctx, now, await loadSessionRow(tx, sessionId), planned);
+  }
+  const undo = makeUndo('workout_finish', { session_id: sessionId, action: 'abandon' }, now);
+  await audit(tx, ctx, { action: 'workout_session.start', entityType: 'workout_session', entityId: sessionId, metadata: { title, template_day_id: dayId, cycle_position: cyclePosition, cloned_from: input.clone_session_id ?? null, undo } });
+  return { session: await getSession(tx, sessionId), undo };
+}
+
+// ─────────────────────────────────────────── sets
+
+export interface LoggedSetResult {
+  set_id: string;
+  client_set_id: string | null;
+  exercise_id: string;
+  exercise_name: string;
+  canonical_load_kg: string | null;
+  effective_load_kg: string | null;
+  bodyweight_ref_kg: number | null;
+  e1rm_kg: number | null;
+  e1rm_brzycki_kg: number | null;
+  pr_flags: ExerciseSetDto['pr_flags'];
+}
+
+interface PriorBest {
+  e1rm: number | null;
+  load: number | null;
+  volume: number | null;
+  loadAtReps: Map<number, number>;
+  count: number;
+}
+
+async function priorBest(tx: UserTx, exerciseId: string, variantId: string | null, mode: LoadMode, excludeIds: readonly string[]): Promise<PriorBest> {
+  const { rows } = await tx.query<{ e: string | null; reps: number | null; e1rm: string | null }>(
+    `SELECT s.effective_load_kg AS e, s.reps, s.e1rm_kg AS e1rm
+       FROM exercise_sets s JOIN workout_sessions w ON w.id = s.session_id
+      WHERE s.user_id = $1 AND s.exercise_id = $2 AND s.variant_id IS NOT DISTINCT FROM $3 AND s.load_mode = $4 AND s.is_completed
+        AND s.set_type <> 'warmup' AND w.status <> 'deleted' AND NOT (s.id = ANY($5::uuid[]))`,
+    [tx.userId, exerciseId, variantId, mode, excludeIds],
+  );
+  const best: PriorBest = { e1rm: null, load: null, volume: null, loadAtReps: new Map(), count: rows.length };
+  for (const r of rows) {
+    const e = toNum(r.e);
+    const e1 = toNum(r.e1rm);
+    if (e1 !== null) best.e1rm = Math.max(best.e1rm ?? 0, e1);
+    if (e !== null) {
+      best.load = Math.max(best.load ?? 0, e);
+      if (r.reps) {
+        best.volume = Math.max(best.volume ?? 0, e * r.reps);
+        best.loadAtReps.set(r.reps, Math.max(best.loadAtReps.get(r.reps) ?? 0, e));
+      }
+    }
+  }
+  return best;
+}
+
+async function insertSets(tx: UserTx, ctx: ActorContext, now: Date, session: SessionRow, sets: readonly SetInput[]): Promise<LoggedSetResult[]> {
+  const exerciseIds: string[] = [];
+  const resolved: ExerciseRecord[] = [];
+  for (const s of sets) {
+    if (s.exercise_id) exerciseIds.push(s.exercise_id);
+  }
+  const byId = await loadExercises(tx, exerciseIds);
+  for (const [i, s] of sets.entries()) {
+    const ex = s.exercise_id ? byId.get(s.exercise_id) : await resolveExercise(tx, s.exercise!);
+    if (!ex) throw Errors.validation(`Unknown exercise "${s.exercise ?? s.exercise_id}"`, `sets.${i}.exercise`);
+    resolved.push(ex);
+  }
+  const variantIds = sets.flatMap((s) => (s.variant_id ? [s.variant_id] : []));
+  const variants = variantIds.length
+    ? new Map(
+        (
+          await tx.query<{ id: string; exercise_id: string; load_mode_override: LoadMode | null; bodyweight_fraction_override: string | null }>(
+            `SELECT id, exercise_id, load_mode_override, bodyweight_fraction_override FROM exercise_variants WHERE id = ANY($1::uuid[]) AND (user_id IS NULL OR user_id = $2)`,
+            [variantIds, tx.userId],
+          )
+        ).rows.map((v) => [v.id, v]),
+      )
+    : new Map<string, { id: string; exercise_id: string; load_mode_override: LoadMode | null; bodyweight_fraction_override: string | null }>();
+  const existing = await tx.query<{ exercise_id: string; variant_id: string | null; block_index: number; max_set: number }>(
+    `SELECT exercise_id, variant_id, block_index, max(set_index)::int AS max_set FROM exercise_sets WHERE session_id = $1 AND user_id = $2 GROUP BY exercise_id, variant_id, block_index`,
+    [session.id, tx.userId],
+  );
+  const blockOf = new Map<string, number>();
+  const nextSet = new Map<number, number>();
+  let nextBlock = 0;
+  for (const r of existing.rows) {
+    blockOf.set(`${r.exercise_id}:${r.variant_id ?? ''}`, r.block_index);
+    nextSet.set(r.block_index, r.max_set + 1);
+    nextBlock = Math.max(nextBlock, r.block_index + 1);
+  }
+  const bwRef = session.bodyweight_ref_kg;
+  const results: LoggedSetResult[] = [];
+  const insertedIds: string[] = [];
+  for (const [i, s] of sets.entries()) {
+    const ex = resolved[i]!;
+    const variant = s.variant_id ? variants.get(s.variant_id) : undefined;
+    if (s.variant_id && (!variant || variant.exercise_id !== ex.id)) throw Errors.validation('variant_id does not belong to the exercise', `sets.${i}.variant_id`);
+    let mode: LoadMode = s.load_mode ?? variant?.load_mode_override ?? ex.default_load_mode;
+    // A bodyweight exercise logged with an added load is weighted unless the caller said otherwise.
+    if (!s.load_mode && mode === 'bodyweight_only' && s.load && s.load.value > 0) mode = 'weighted_bodyweight';
+    if (mode === 'bodyweight_only' && s.load && s.load.value > 0) throw Errors.validation('bodyweight_only sets must not carry a load', `sets.${i}.load`);
+    if ((mode === 'weighted_bodyweight' || mode === 'assisted_bodyweight') && !(s.load && s.load.value > 0)) {
+      throw Errors.validation(`${mode} sets require a positive load`, `sets.${i}.load`);
+    }
+    const hasLoad = s.load !== null && s.load !== undefined && mode !== 'bodyweight_only';
+    const canonical = hasLoad ? canonicalKg(s.load!.value, s.load!.unit) : null;
+    if (mode === 'external' && canonical === null && s.reps) throw Errors.validation('External-load sets with reps need a load', `sets.${i}.load`);
+    const fraction = mode === 'external' ? null : (variant?.bodyweight_fraction_override ?? ex.bodyweight_fraction ?? '1');
+    const bw = mode === 'external' ? null : bwRef;
+    if (mode === 'assisted_bodyweight' && bw !== null && canonical !== null && toScaled(canonical) > toScaled(bw)) {
+      throw Errors.validation('Assistance cannot exceed the bodyweight reference', `sets.${i}.load`);
+    }
+    const effective = effectiveLoadKg(mode, canonical, bw, fraction);
+    const reps = s.reps ?? null;
+    const distanceM = s.distance ? round(distanceMeters(s.distance.value, s.distance.unit), 2) : null;
+    if (reps === null && !s.duration_s && distanceM === null) throw Errors.validation('A set needs reps, duration or distance', `sets.${i}.reps`);
+    let e1rm: number | null = null;
+    let brzycki: number | null = null;
+    if (effective !== null && reps !== null && reps >= 1 && Number(effective) > 0) {
+      const est = estimatedOneRepMax(Number(effective), reps);
+      e1rm = est.epleyKg === null ? null : round(est.epleyKg, 2);
+      brzycki = est.brzyckiKg === null ? null : round(est.brzyckiKg, 2);
+    }
+    const key = `${ex.id}:${s.variant_id ?? ''}`;
+    let block = s.block_index ?? blockOf.get(key);
+    if (block === undefined) {
+      block = nextBlock++;
+      blockOf.set(key, block);
+    } else if (block >= nextBlock) nextBlock = block + 1;
+    const setIndex = s.set_index ?? nextSet.get(block) ?? 0;
+    nextSet.set(block, Math.max(nextSet.get(block) ?? 0, setIndex + 1));
+    const flags: ExerciseSetDto['pr_flags'] = [];
+    if (s.completed && s.set_type !== 'warmup' && effective !== null) {
+      const prior = await priorBest(tx, ex.id, s.variant_id ?? null, mode, insertedIds);
+      if (prior.count > 0) {
+        const eff = Number(effective);
+        if (e1rm !== null && prior.e1rm !== null && e1rm > prior.e1rm) flags.push('e1rm');
+        if (prior.load !== null && eff > prior.load) flags.push('load');
+        if (reps && prior.loadAtReps.has(reps) && eff > prior.loadAtReps.get(reps)!) flags.push('reps_at_load');
+        if (reps && prior.volume !== null && eff * reps > prior.volume) flags.push('volume');
+      }
+    }
+    const { rows } = await tx.query<{ id: string }>(
+      `INSERT INTO exercise_sets (user_id, session_id, exercise_id, variant_id, block_index, set_index, set_type, load_mode, input_load, input_unit, canonical_load_kg,
+                                  bodyweight_ref_kg, bodyweight_fraction, effective_load_kg, reps, rir, duration_s, distance_m, e1rm_kg, pr_flags, is_completed,
+                                  completed_at, notes, client_mutation_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20::text[], $21, $22, $23, $24)
+       ON CONFLICT (user_id, client_mutation_id) DO UPDATE SET notes = exercise_sets.notes
+       RETURNING id`,
+      [
+        tx.userId,
+        session.id,
+        ex.id,
+        s.variant_id ?? null,
+        block,
+        setIndex,
+        s.set_type,
+        mode,
+        hasLoad ? s.load!.value : null,
+        hasLoad ? s.load!.unit : null,
+        canonical,
+        bw,
+        fraction,
+        effective,
+        reps,
+        s.rir ?? null,
+        s.duration_s ?? null,
+        distanceM,
+        e1rm,
+        flags,
+        s.completed,
+        s.completed ? (s.completed_at ? new Date(s.completed_at) : now) : null,
+        s.notes ?? null,
+        s.client_set_id ?? null,
+      ],
+    );
+    const id = rows[0]!.id;
+    insertedIds.push(id);
+    results.push({
+      set_id: id,
+      client_set_id: s.client_set_id ?? null,
+      exercise_id: ex.id,
+      exercise_name: ex.name,
+      canonical_load_kg: canonical,
+      effective_load_kg: effective,
+      bodyweight_ref_kg: bw === null ? null : Number(bw),
+      e1rm_kg: e1rm,
+      e1rm_brzycki_kg: brzycki,
+      pr_flags: flags,
+    });
+  }
+  return results;
+}
+
+export interface LogSetsResult {
+  session: WorkoutSessionDto;
+  sets: LoggedSetResult[];
+  prs: { exercise_name: string; flags: string[]; e1rm_kg: number | null }[];
+  undo: UndoRef;
+}
+
+export async function logSets(tx: UserTx, ctx: ActorContext, now: Date, sessionId: string, input: LogSetsInput): Promise<LogSetsResult> {
+  const session = await loadSessionRow(tx, sessionId, true);
+  if (session.status !== 'in_progress' && session.status !== 'completed') {
+    throw new AppError('SESSION_NOT_OPEN', `Session is ${session.status}`, 409);
+  }
+  const sets = await insertSets(tx, ctx, now, session, input.sets);
+  const undo = makeUndo('workout_log_sets', { session_id: sessionId, op: 'remove', remove_set_ids: sets.map((s) => s.set_id) }, now);
+  await audit(tx, ctx, {
+    action: 'exercise_set.log',
+    entityType: 'workout_session',
+    entityId: sessionId,
+    metadata: { count: sets.length, prs: sets.filter((s) => s.pr_flags.length).map((s) => ({ exercise: s.exercise_name, flags: s.pr_flags })), undo },
+  });
+  return {
+    session: await getSession(tx, sessionId),
+    sets,
+    prs: sets.filter((s) => s.pr_flags.length).map((s) => ({ exercise_name: s.exercise_name, flags: s.pr_flags, e1rm_kg: s.e1rm_kg })),
+    undo,
+  };
+}
+
+export async function completePlannedSet(tx: UserTx, ctx: ActorContext, now: Date, sessionId: string, setId: string, patch: { reps?: number | null; load?: { value: number; unit: 'kg' | 'lb' } | null; rir?: number | null }): Promise<LogSetsResult> {
+  const session = await loadSessionRow(tx, sessionId, true);
+  const { rows } = await tx.query<SetRow>(`SELECT ${SET_COLS} FROM exercise_sets WHERE id = $1 AND session_id = $2 AND user_id = $3`, [setId, sessionId, tx.userId]);
+  const s = rows[0];
+  if (!s) throw Errors.notFound('Set');
+  await tx.query(`DELETE FROM exercise_sets WHERE id = $1 AND user_id = $2`, [setId, tx.userId]);
+  const load = patch.load !== undefined ? patch.load : s.input_load !== null && s.input_unit ? { value: Number(s.input_load), unit: s.input_unit } : null;
+  const sets = await insertSets(tx, ctx, now, session, [
+    {
+      exercise_id: s.exercise_id,
+      variant_id: s.variant_id,
+      block_index: s.block_index,
+      set_index: s.set_index,
+      set_type: s.set_type,
+      load_mode: s.load_mode,
+      load,
+      reps: patch.reps !== undefined ? patch.reps : s.reps,
+      rir: patch.rir !== undefined ? patch.rir : toNum(s.rir),
+      duration_s: s.duration_s,
+      completed: true,
+    } as SetInput,
+  ]);
+  const undo = makeUndo('workout_log_sets', { session_id: sessionId, op: 'remove', remove_set_ids: sets.map((x) => x.set_id) }, now);
+  await audit(tx, ctx, { action: 'exercise_set.complete', entityType: 'workout_session', entityId: sessionId, metadata: { set_id: sets[0]?.set_id } });
+  return { session: await getSession(tx, sessionId), sets, prs: sets.filter((x) => x.pr_flags.length).map((x) => ({ exercise_name: x.exercise_name, flags: x.pr_flags, e1rm_kg: x.e1rm_kg })), undo };
+}
+
+export async function deleteSets(tx: UserTx, ctx: ActorContext, sessionId: string, setIds: readonly string[]): Promise<WorkoutSessionDto> {
+  await loadSessionRow(tx, sessionId, true);
+  const res = await tx.query(`DELETE FROM exercise_sets WHERE session_id = $1 AND user_id = $2 AND id = ANY($3::uuid[])`, [sessionId, tx.userId, setIds]);
+  if (!res.rowCount) throw Errors.notFound('Set');
+  await audit(tx, ctx, { action: 'exercise_set.delete', entityType: 'workout_session', entityId: sessionId, metadata: { set_ids: setIds } });
+  return getSession(tx, sessionId);
+}
+
+// ─────────────────────────────────────────── finish / abandon / reopen
+
+export interface FinishResult {
+  session: WorkoutSessionDto;
+  next_planned: NextPlannedSessionDto | null;
+  advanced: boolean;
+  undo: UndoRef | null;
+}
+
+export async function finishWorkout(tx: UserTx, ctx: ActorContext, now: Date, sessionId: string, input: FinishInput): Promise<FinishResult> {
+  const s = await loadSessionRow(tx, sessionId, true);
+  const profile = await getProfileInfo(tx);
+  let advanced = false;
+  let undo: UndoRef | null = null;
+  if (input.action === 'finish') {
+    if (s.status !== 'in_progress') throw new AppError('SESSION_NOT_OPEN', `Session is ${s.status}`, 409);
+    const endedAt = input.ended_at ? new Date(input.ended_at) : now;
+    if (s.started_at && endedAt < s.started_at) throw Errors.validation('ended_at is before started_at', 'ended_at');
+    await tx.query(`DELETE FROM exercise_sets WHERE session_id = $1 AND user_id = $2 AND NOT is_completed`, [sessionId, tx.userId]);
+    await tx.query(
+      `UPDATE workout_sessions SET status = 'completed', ended_at = $3, session_rpe = COALESCE($4, session_rpe), notes = COALESCE($5, notes) WHERE id = $1 AND user_id = $2`,
+      [sessionId, tx.userId, endedAt, input.session_rpe ?? null, input.notes ?? null],
+    );
+    let cursorBefore: { position: number; cycle_number: number } | null = null;
+    if (s.template_id && s.cycle_position) {
+      const t = await tx.query<{ cycle_length: number; next_cycle_position: number; cycle_number: number }>(
+        `SELECT cycle_length, next_cycle_position, cycle_number FROM workout_templates WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+        [s.template_id, tx.userId],
+      );
+      const tpl = t.rows[0];
+      if (tpl && tpl.next_cycle_position === s.cycle_position) {
+        const next = nextCyclePosition(s.cycle_position, tpl.cycle_length);
+        const wraps = next <= s.cycle_position;
+        cursorBefore = { position: tpl.next_cycle_position, cycle_number: tpl.cycle_number };
+        await tx.query(`UPDATE workout_templates SET next_cycle_position = $3, cycle_number = cycle_number + $4 WHERE id = $1 AND user_id = $2`, [
+          s.template_id,
+          tx.userId,
+          next,
+          wraps ? 1 : 0,
+        ]);
+        advanced = true;
+      }
+    }
+    undo = makeUndo('workout_finish', { session_id: sessionId, action: 'reopen' }, now);
+    await audit(tx, ctx, { action: 'workout_session.finish', entityType: 'workout_session', entityId: sessionId, metadata: { advanced, cursor_before: cursorBefore, undo } });
+  } else if (input.action === 'abandon') {
+    if (s.status !== 'in_progress') throw new AppError('SESSION_NOT_OPEN', `Session is ${s.status}`, 409);
+    const n = await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM exercise_sets WHERE session_id = $1 AND user_id = $2 AND is_completed`, [sessionId, tx.userId]);
+    if ((n.rows[0]?.n ?? 0) > 0) throw new AppError('STATE_MISMATCH', 'Sets are already logged; finish the session instead of abandoning it', 409);
+    await tx.query(`DELETE FROM exercise_sets WHERE session_id = $1 AND user_id = $2`, [sessionId, tx.userId]);
+    await tx.query(`UPDATE workout_sessions SET status = 'abandoned', ended_at = $3 WHERE id = $1 AND user_id = $2`, [sessionId, tx.userId, now < (s.started_at ?? now) ? s.started_at : now]);
+    await audit(tx, ctx, { action: 'workout_session.abandon', entityType: 'workout_session', entityId: sessionId });
+  } else {
+    if (s.status !== 'completed' && s.status !== 'abandoned') throw new AppError('STATE_MISMATCH', `Session is ${s.status}`, 409);
+    if (s.ended_at && now.getTime() - s.ended_at.getTime() > 24 * 3600_000) throw new AppError('UNDO_NOT_AVAILABLE', 'Sessions can be reopened within 24 hours', 409);
+    const other = await tx.query<{ id: string }>(`SELECT id FROM workout_sessions WHERE user_id = $1 AND status = 'in_progress' AND id <> $2`, [tx.userId, sessionId]);
+    if (other.rows[0]) throw new AppError('CONFLICT_ACTIVE_WORKOUT', 'Another workout is in progress', 409);
+    const fin = await tx.query<{ metadata_json: { advanced?: boolean; cursor_before?: { position: number; cycle_number: number } | null } }>(
+      `SELECT metadata_json FROM audit_events WHERE user_id = $1 AND entity_id = $2 AND action = 'workout_session.finish' ORDER BY created_at DESC LIMIT 1`,
+      [tx.userId, sessionId],
+    );
+    const meta = fin.rows[0]?.metadata_json;
+    if (s.status === 'completed' && meta?.advanced && meta.cursor_before && s.template_id) {
+      await tx.query(`UPDATE workout_templates SET next_cycle_position = $3, cycle_number = $4 WHERE id = $1 AND user_id = $2`, [
+        s.template_id,
+        tx.userId,
+        meta.cursor_before.position,
+        meta.cursor_before.cycle_number,
+      ]);
+    }
+    await tx.query(`UPDATE workout_sessions SET status = 'in_progress', ended_at = NULL WHERE id = $1 AND user_id = $2`, [sessionId, tx.userId]);
+    await audit(tx, ctx, { action: 'workout_session.reopen', entityType: 'workout_session', entityId: sessionId });
+  }
+  return { session: await getSession(tx, sessionId), next_planned: await nextPlanned(tx, profile, now), advanced, undo };
+}
+
+// ─────────────────────────────────────────── templates & schedule
+
+interface TemplateRow {
+  id: string;
+  name: string;
+  schedule_mode: 'rotating_cycle' | 'weekly_fixed' | 'unscheduled';
+  cycle_length: number;
+  cycle_span_days: number;
+  drift_policy: 'sequence_preserving' | 'calendar_locked' | 'catch_up_window';
+  anchor_date: string;
+  next_cycle_position: number;
+  cycle_number: number;
+  version: number;
+}
+
+async function activeTemplate(tx: UserTx): Promise<TemplateRow | null> {
+  const { rows } = await tx.query<TemplateRow>(
+    `SELECT id, name, schedule_mode, cycle_length, cycle_span_days, drift_policy, anchor_date, next_cycle_position, cycle_number, version
+       FROM workout_templates WHERE user_id = $1 AND is_active AND archived_at IS NULL ORDER BY updated_at DESC LIMIT 1`,
+    [tx.userId],
+  );
+  return rows[0] ?? null;
+}
+
+interface DayRow {
+  id: string;
+  cycle_position: number;
+  day_offset: number | null;
+  name: string;
+  focus: string | null;
+  estimated_duration_min: number | null;
+  planned_exercises: unknown[];
+}
+
+async function templateDays(tx: UserTx, templateId: string): Promise<DayRow[]> {
+  const { rows } = await tx.query<DayRow>(
+    `SELECT id, cycle_position, day_offset, name, focus, estimated_duration_min, planned_exercises FROM workout_template_days WHERE template_id = $1 AND user_id = $2 ORDER BY cycle_position`,
+    [templateId, tx.userId],
+  );
+  return rows;
+}
+
+export async function nextPlanned(tx: UserTx, profile: ProfileInfo, now: Date): Promise<NextPlannedSessionDto | null> {
+  const t = await activeTemplate(tx);
+  if (!t) return null;
+  const days = await templateDays(tx, t.id);
+  const day = days.find((d) => d.cycle_position === t.next_cycle_position);
+  if (!day) return null;
+  const today = todayFor(profile, now);
+  let suggested: string | null = null;
+  if (t.schedule_mode !== 'unscheduled' && day.day_offset !== null) {
+    const calendar = addDays(t.anchor_date, (t.cycle_number - 1) * t.cycle_span_days + day.day_offset);
+    if (t.drift_policy === 'calendar_locked') suggested = calendar;
+    else {
+      const last = await tx.query<{ d: string | null }>(`SELECT max(local_date)::text AS d FROM workout_sessions WHERE user_id = $1 AND status = 'completed'`, [tx.userId]);
+      const lastDate = last.rows[0]?.d ?? null;
+      const earliest = lastDate && lastDate >= today ? addDays(today, 1) : today;
+      suggested = calendar > earliest ? calendar : earliest;
+    }
+  }
+  return {
+    template_id: t.id,
+    template_day_id: day.id,
+    day_name: day.name,
+    focus: day.focus,
+    cycle_number: t.cycle_number,
+    cycle_position: t.next_cycle_position,
+    cycle_length: t.cycle_length,
+    suggested_date: suggested,
+    estimated_duration_min: day.estimated_duration_min,
+    planned_exercise_count: Array.isArray(day.planned_exercises) ? day.planned_exercises.length : 0,
+  };
+}
+
+async function resolvePlanned(tx: UserTx, list: z.infer<typeof PlannedExercise>[]): Promise<Record<string, unknown>[]> {
+  const out: Record<string, unknown>[] = [];
+  for (const p of list) {
+    let ex: ExerciseRecord | null | undefined = null;
+    if (p.exercise_id) ex = (await loadExercises(tx, [p.exercise_id])).get(p.exercise_id);
+    else if (p.exercise_slug) {
+      const r = await tx.query<ExerciseRecord>(`SELECT ${EX_COLS} FROM exercises e WHERE e.slug = $1 AND (e.user_id IS NULL OR e.user_id = $2) LIMIT 1`, [p.exercise_slug, tx.userId]);
+      ex = r.rows[0] ?? (await resolveExercise(tx, p.exercise_slug.replace(/-/g, ' ')));
+    }
+    if (!ex) throw Errors.validation(`Unknown exercise ${p.exercise_id ?? p.exercise_slug ?? ''}`, 'planned_exercises');
+    out.push({
+      exercise_id: ex.id,
+      exercise_slug: ex.slug,
+      variant_id: p.variant_id ?? null,
+      sets: p.sets,
+      reps: p.reps ?? null,
+      duration_s: p.duration_s ?? null,
+      target_rir: p.target_rir ?? null,
+      load_mode: p.load_mode ?? ex.default_load_mode,
+    });
+  }
+  return out;
+}
+
+async function writeDays(tx: UserTx, templateId: string, days: z.infer<typeof TemplateDayInput>[]): Promise<void> {
+  await tx.query(`DELETE FROM workout_template_days WHERE template_id = $1 AND user_id = $2`, [templateId, tx.userId]);
+  for (const [i, d] of days.entries()) {
+    await tx.query(
+      `INSERT INTO workout_template_days (template_id, user_id, cycle_position, day_offset, name, focus, planned_exercises, estimated_duration_min)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)`,
+      [templateId, tx.userId, i + 1, d.day_offset ?? null, d.name, d.focus ?? null, JSON.stringify(await resolvePlanned(tx, d.planned_exercises)), d.estimated_duration_min ?? null],
+    );
+  }
+}
+
+export async function createTemplate(tx: UserTx, ctx: ActorContext, now: Date, input: TemplateInput) {
+  const profile = await getProfileInfo(tx);
+  if (input.cycle_span_days < input.days.length) throw Errors.validation('cycle_span_days must be ≥ the number of days', 'cycle_span_days');
+  if (input.schedule_mode === 'weekly_fixed' && input.cycle_span_days !== 7) throw Errors.validation('weekly_fixed templates span 7 days', 'cycle_span_days');
+  for (const d of input.days) {
+    if (d.day_offset !== null && d.day_offset !== undefined && d.day_offset >= input.cycle_span_days) throw Errors.validation('day_offset must be < cycle_span_days', 'days');
+  }
+  if (input.activate) await tx.query(`UPDATE workout_templates SET is_active = false WHERE user_id = $1 AND is_active`, [tx.userId]);
+  const { rows } = await tx.query<{ id: string }>(
+    `INSERT INTO workout_templates (user_id, name, description, schedule_mode, cycle_length, cycle_span_days, drift_policy, catch_up_window_days, anchor_date, is_active)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+    [
+      tx.userId,
+      input.name,
+      input.description ?? null,
+      input.schedule_mode,
+      input.days.length,
+      input.cycle_span_days,
+      input.drift_policy,
+      input.drift_policy === 'catch_up_window' ? (input.catch_up_window_days ?? 2) : null,
+      input.anchor_date ?? todayFor(profile, now),
+      input.activate,
+    ],
+  );
+  const id = rows[0]!.id;
+  await writeDays(tx, id, input.days);
+  await audit(tx, ctx, { action: 'workout_template.create', entityType: 'workout_template', entityId: id, metadata: { name: input.name, days: input.days.length } });
+  return getTemplate(tx, id);
+}
+
+export async function updateTemplate(tx: UserTx, ctx: ActorContext, templateId: string, patch: TemplatePatchInput) {
+  const { rows } = await tx.query<TemplateRow & { is_active: boolean }>(
+    `SELECT id, name, schedule_mode, cycle_length, cycle_span_days, drift_policy, anchor_date, next_cycle_position, cycle_number, version, is_active
+       FROM workout_templates WHERE id = $1 AND user_id = $2 AND archived_at IS NULL FOR UPDATE`,
+    [templateId, tx.userId],
+  );
+  const t = rows[0];
+  if (!t) throw Errors.notFound('Template');
+  let cycleLength = t.cycle_length;
+  if (patch.days) {
+    if (patch.days.length > t.cycle_span_days) throw Errors.validation('More days than cycle_span_days', 'days');
+    await writeDays(tx, templateId, patch.days);
+    cycleLength = patch.days.length;
+  }
+  let pos = t.next_cycle_position;
+  let cycle = t.cycle_number;
+  if (patch.advance === 'next') {
+    const n = nextCyclePosition(Math.min(pos, cycleLength), cycleLength);
+    if (n <= pos) cycle += 1;
+    pos = n;
+  } else if (patch.advance === 'previous') {
+    if (pos === 1) {
+      if (cycle > 1) {
+        cycle -= 1;
+        pos = cycleLength;
+      }
+    } else pos -= 1;
+  }
+  if (patch.set_next_cycle_position !== undefined) {
+    if (patch.set_next_cycle_position > cycleLength) throw Errors.validation('Position exceeds cycle length', 'set_next_cycle_position');
+    pos = patch.set_next_cycle_position;
+  }
+  pos = Math.min(pos, cycleLength);
+  if (patch.is_active === true) await tx.query(`UPDATE workout_templates SET is_active = false WHERE user_id = $1 AND is_active AND id <> $2`, [tx.userId, templateId]);
+  const drift = patch.drift_policy ?? t.drift_policy;
+  await tx.query(
+    `UPDATE workout_templates SET name = COALESCE($3, name), description = CASE WHEN $4::boolean THEN $5 ELSE description END, drift_policy = $6,
+            catch_up_window_days = $7, is_active = COALESCE($8, is_active), cycle_length = $9, next_cycle_position = $10, cycle_number = $11, version = version + 1
+      WHERE id = $1 AND user_id = $2`,
+    [
+      templateId,
+      tx.userId,
+      patch.name ?? null,
+      patch.description !== undefined,
+      patch.description ?? null,
+      drift,
+      drift === 'catch_up_window' ? (patch.catch_up_window_days ?? 2) : null,
+      patch.is_active ?? null,
+      cycleLength,
+      pos,
+      cycle,
+    ],
+  );
+  await audit(tx, ctx, { action: 'workout_template.update', entityType: 'workout_template', entityId: templateId, metadata: { advance: patch.advance ?? null, next_cycle_position: pos, cycle_number: cycle } });
+  return getTemplate(tx, templateId);
+}
+
+export async function getTemplate(tx: UserTx, templateId: string): Promise<NonNullable<TrainingOverviewDto['template']>> {
+  const { rows } = await tx.query<TemplateRow>(
+    `SELECT id, name, schedule_mode, cycle_length, cycle_span_days, drift_policy, anchor_date, next_cycle_position, cycle_number, version FROM workout_templates WHERE id = $1 AND user_id = $2`,
+    [templateId, tx.userId],
+  );
+  const t = rows[0];
+  if (!t) throw Errors.notFound('Template');
+  const days = await templateDays(tx, templateId);
+  return {
+    id: t.id,
+    name: t.name,
+    schedule_mode: t.schedule_mode,
+    cycle_length: t.cycle_length,
+    cycle_span_days: t.cycle_span_days,
+    drift_policy: t.drift_policy,
+    anchor_date: t.anchor_date,
+    next_cycle_position: t.next_cycle_position,
+    cycle_number: t.cycle_number,
+    days: days.map((d) => ({
+      id: d.id,
+      cycle_position: d.cycle_position,
+      day_offset: d.day_offset,
+      name: d.name,
+      focus: d.focus,
+      estimated_duration_min: d.estimated_duration_min,
+      planned_exercises: Array.isArray(d.planned_exercises) ? d.planned_exercises : [],
+    })),
+  };
+}
+
+// ─────────────────────────────────────────── overview
+
+export type TrainingOverview = TrainingOverviewDto & {
+  muscle_volume_7d: { muscle: string; sets: number; volume_kg: number }[];
+  e1rm_trends: { exercise_id: string; exercise_name: string; points: { date: string; e1rm_kg: number }[] }[];
+};
+
+export async function sessionSummaries(tx: UserTx, where: string, params: unknown[], limit: number) {
+  const { rows } = await tx.query<{
+    id: string;
+    title: string | null;
+    status: WorkoutSessionDto['status'];
+    local_date: string;
+    started_at: Date | null;
+    ended_at: Date | null;
+    cycle_position: number | null;
+    set_count: number;
+    volume: string | null;
+    pr_count: number;
+  }>(
+    `SELECT w.id, w.title, w.status, w.local_date, w.started_at, w.ended_at, w.cycle_position,
+            count(s.id) FILTER (WHERE s.is_completed)::int AS set_count,
+            sum(CASE WHEN s.is_completed AND s.set_type <> 'warmup' AND s.reps > 0 THEN s.effective_load_kg * s.reps ELSE 0 END)::text AS volume,
+            count(s.id) FILTER (WHERE s.is_completed AND cardinality(s.pr_flags) > 0)::int AS pr_count
+       FROM workout_sessions w LEFT JOIN exercise_sets s ON s.session_id = w.id
+      WHERE w.user_id = $1 AND w.status <> 'deleted' AND ${where}
+      GROUP BY w.id ORDER BY w.local_date DESC, w.started_at DESC NULLS LAST LIMIT ${limit}`,
+    [tx.userId, ...params],
+  );
+  return rows.map((r) => ({
+    id: r.id,
+    title: r.title,
+    status: r.status,
+    local_date: r.local_date,
+    duration_s: r.started_at && r.ended_at ? Math.round((r.ended_at.getTime() - r.started_at.getTime()) / 1000) : null,
+    set_count: r.set_count,
+    volume_kg: round(Number(r.volume ?? 0), 2),
+    pr_count: r.pr_count,
+    cycle_position: r.cycle_position,
+  }));
+}
+
+export async function personalRecords(tx: UserTx, from: string | null, limit = 12) {
+  const { rows } = await tx.query<{ exercise_id: string; name: string; e1rm_kg: string; local_date: string; set_id: string }>(
+    `SELECT DISTINCT ON (s.exercise_id) s.exercise_id, e.name, s.e1rm_kg, w.local_date, s.id AS set_id
+       FROM exercise_sets s JOIN workout_sessions w ON w.id = s.session_id JOIN exercises e ON e.id = s.exercise_id
+      WHERE s.user_id = $1 AND s.is_completed AND s.e1rm_kg IS NOT NULL AND w.status <> 'deleted' AND 'e1rm' = ANY(s.pr_flags)
+        AND ($2::date IS NULL OR w.local_date >= $2::date)
+      ORDER BY s.exercise_id, s.e1rm_kg DESC, w.local_date DESC`,
+    [tx.userId, from],
+  );
+  return rows
+    .map((r) => ({ exercise_id: r.exercise_id, exercise_name: r.name, flag: 'e1rm' as const, value: Number(r.e1rm_kg), unit: 'kg', achieved_on: r.local_date, set_id: r.set_id }))
+    .sort((a, b) => b.achieved_on.localeCompare(a.achieved_on))
+    .slice(0, limit);
+}
+
+export async function getTrainingOverview(tx: UserTx, now: Date): Promise<TrainingOverview> {
+  const profile = await getProfileInfo(tx);
+  const today = todayFor(profile, now);
+  const t = await activeTemplate(tx);
+  const template = t ? await getTemplate(tx, t.id) : null;
+  const active = (await sessionSummaries(tx, `w.status = 'in_progress'`, [], 1))[0] ?? null;
+  const recent = await sessionSummaries(tx, `w.status IN ('completed','abandoned')`, [], 10);
+  const weekStart = weekStartOf(today, profile.weekStart);
+  const from7 = addDays(today, -6);
+  const muscleRows = await tx.query<{ local_date: string; primary_muscles: string[]; vol: string | null }>(
+    `SELECT w.local_date, e.primary_muscles, (CASE WHEN s.reps > 0 THEN s.effective_load_kg * s.reps ELSE 0 END)::text AS vol
+       FROM exercise_sets s JOIN workout_sessions w ON w.id = s.session_id JOIN exercises e ON e.id = s.exercise_id
+      WHERE s.user_id = $1 AND s.is_completed AND s.set_type <> 'warmup' AND w.status <> 'deleted' AND w.local_date BETWEEN $2 AND $3`,
+    [tx.userId, weekStart < from7 ? weekStart : from7, today],
+  );
+  const weekly: Record<string, number> = {};
+  const m7 = new Map<string, { sets: number; volume: number }>();
+  for (const r of muscleRows.rows) {
+    for (const m of new Set(r.primary_muscles)) {
+      if (r.local_date >= weekStart) weekly[m] = (weekly[m] ?? 0) + 1;
+      if (r.local_date >= from7) {
+        const cur = m7.get(m) ?? { sets: 0, volume: 0 };
+        cur.sets += 1;
+        cur.volume += Number(r.vol ?? 0);
+        m7.set(m, cur);
+      }
+    }
+  }
+  const sessions7 = await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM workout_sessions WHERE user_id = $1 AND status = 'completed' AND local_date BETWEEN $2 AND $3`, [
+    tx.userId,
+    from7,
+    today,
+  ]);
+  const goal = await tx.query<{ n: number | null }>(
+    `SELECT sessions_per_week AS n FROM goals WHERE user_id = $1 AND kind = 'training_frequency' AND status = 'active' AND effective_from <= $2 AND (effective_to IS NULL OR effective_to > $2) LIMIT 1`,
+    [tx.userId, today],
+  );
+  const trendRows = await tx.query<{ exercise_id: string; name: string; local_date: string; e1rm: string }>(
+    `SELECT s.exercise_id, e.name, w.local_date, max(s.e1rm_kg)::text AS e1rm
+       FROM exercise_sets s JOIN workout_sessions w ON w.id = s.session_id JOIN exercises e ON e.id = s.exercise_id
+      WHERE s.user_id = $1 AND s.is_completed AND s.e1rm_kg IS NOT NULL AND w.status <> 'deleted' AND w.local_date >= $2
+      GROUP BY s.exercise_id, e.name, w.local_date ORDER BY w.local_date`,
+    [tx.userId, addDays(today, -90)],
+  );
+  const trends = new Map<string, { exercise_id: string; exercise_name: string; points: { date: string; e1rm_kg: number }[] }>();
+  for (const r of trendRows.rows) {
+    const cur = trends.get(r.exercise_id) ?? { exercise_id: r.exercise_id, exercise_name: r.name, points: [] };
+    cur.points.push({ date: r.local_date, e1rm_kg: round(Number(r.e1rm), 2) });
+    trends.set(r.exercise_id, cur);
+  }
+  return {
+    template,
+    next_planned: await nextPlanned(tx, profile, now),
+    active_session: active,
+    recent_sessions: recent,
+    personal_records: await personalRecords(tx, null),
+    weekly_sets_by_muscle: weekly,
+    sessions_last_7d: sessions7.rows[0]?.n ?? 0,
+    sessions_target_per_week: goal.rows[0]?.n ?? null,
+    muscle_volume_7d: [...m7.entries()].map(([muscle, v]) => ({ muscle, sets: v.sets, volume_kg: round(v.volume, 1) })).sort((a, b) => b.sets - a.sets),
+    e1rm_trends: [...trends.values()].sort((a, b) => b.points.length - a.points.length).slice(0, 6),
+  };
+}
+
+export { trimDecimal, daysBetween };

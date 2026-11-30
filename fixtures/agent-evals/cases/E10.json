@@ -1,0 +1,32 @@
+{
+  "id": "E10",
+  "seed": "import-preview",
+  "actor": "user_a",
+  "turns": [
+    "Preview the fixture recipe import"
+  ],
+  "assertions": [
+    {
+      "check": "trace.calls",
+      "expected": [
+        "mock_recipe_preview"
+      ]
+    },
+    {
+      "check": "answer.preview",
+      "expected": {
+        "title": "Tomato soup",
+        "ingredients": [
+          "tomato",
+          "water"
+        ],
+        "source": "fixture://soup",
+        "isPreview": true
+      }
+    },
+    {
+      "check": "db.writes",
+      "expected": 0
+    }
+  ]
+}

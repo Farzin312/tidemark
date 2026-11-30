@@ -1,0 +1,725 @@
+/**
+ * REST DTOs shared by the Wave-3 application services (`@cadence/app`) and the Next.js UI (`@cadence/web`).
+ *
+ * Conventions: snake_case wire fields (matches tool contracts + DB), `null` = unknown (never 0),
+ * all instants are ISO-8601 with offset, all local dates are `YYYY-MM-DD` in the user's timezone.
+ */
+import { z } from 'zod/v4';
+import {
+  BodyMetric,
+  CardioActivityType,
+  FoodKind,
+  GenericObject,
+  GoalKind,
+  Instant,
+  LoadMode,
+  LocalDate,
+  MealSlot,
+  NullableNumber,
+  NutrientTotals,
+  PrepState,
+  SetType,
+  SourceChannel,
+  SourceRef,
+  UndoRef,
+  Uuid,
+  Verification,
+  Warning,
+} from './common';
+import { Scope } from './scopes';
+import { BodyweightRefSource, LoggingCompleteness, PrFlag, TdeeEstimate, ToolNameSchema, TrackingType } from './tools';
+
+// ─────────────────────────────────────────────────────────────── shared building blocks
+
+export const MacroTargetsDto = z.strictObject({
+  goal_id: Uuid.nullable(),
+  energy_kcal: NullableNumber,
+  protein_g: NullableNumber,
+  carbohydrate_g: NullableNumber,
+  fat_g: NullableNumber,
+  fiber_g: NullableNumber,
+});
+export type MacroTargetsDto = z.infer<typeof MacroTargetsDto>;
+
+export const MealItemDto = z.strictObject({
+  id: Uuid,
+  position: z.number().int().min(0),
+  item_kind: z.enum(['food', 'recipe']),
+  food_id: Uuid.nullable(),
+  recipe_id: Uuid.nullable(),
+  food_name: z.string(),
+  brand: z.string().nullable(),
+  grams: z.number(),
+  quantity_original: z.number(),
+  unit_original: z.string(),
+  preparation_state: PrepState,
+  resolution_method: z.enum(['manual_pick', 'barcode', 'user_alias', 'agent_search', 'repeat', 'recent', 'recipe']),
+  nutrients: NutrientTotals,
+  source: SourceRef.nullable(),
+  completeness_core_pct: NullableNumber,
+});
+export type MealItemDto = z.infer<typeof MealItemDto>;
+
+export const MealEntryDto = z.strictObject({
+  id: Uuid,
+  logged_date: LocalDate,
+  logged_at: Instant,
+  meal_slot: MealSlot,
+  title: z.string().nullable(),
+  status: z.enum(['active', 'deleted']),
+  revision_number: z.number().int().min(1),
+  source_channel: SourceChannel,
+  totals: NutrientTotals,
+  items: z.array(MealItemDto),
+});
+export type MealEntryDto = z.infer<typeof MealEntryDto>;
+
+export const NextPlannedSessionDto = z.strictObject({
+  template_id: Uuid,
+  template_day_id: Uuid,
+  day_name: z.string(),
+  focus: z.string().nullable(),
+  cycle_number: z.number().int().min(1),
+  cycle_position: z.number().int().min(1),
+  cycle_length: z.number().int().min(1),
+  suggested_date: LocalDate.nullable(),
+  estimated_duration_min: z.number().int().nullable(),
+  planned_exercise_count: z.number().int().min(0),
+});
+export type NextPlannedSessionDto = z.infer<typeof NextPlannedSessionDto>;
+
+export const ActivityKind = z.enum([
+  'meal_logged',
+  'meal_revised',
+  'meal_undone',
+  'meal_deleted',
+  'weight_logged',
+  'measurement_logged',
+  'measurement_voided',
+  'workout_started',
+  'workout_finished',
+  'sets_logged',
+  'cardio_logged',
+  'goal_proposed',
+  'goal_activated',
+  'preference_changed',
+  'alias_confirmed',
+  'mcp_client_authorized',
+  'security_event',
+  'other',
+]);
+export type ActivityKind = z.infer<typeof ActivityKind>;
+
+export const ActivityItemDto = z.strictObject({
+  id: Uuid,
+  occurred_at: Instant,
+  kind: ActivityKind,
+  action: z.string().describe("Audit action, e.g. 'meal_entry.create'."),
+  title: z.string(),
+  detail: z.string().nullable(),
+  actor_type: z.enum(['user', 'agent', 'mcp_client', 'system', 'admin']),
+  source_channel: z.enum(['manual', 'agent', 'mcp', 'system']),
+  mcp_client_name: z.string().nullable(),
+  entity_type: z.string().nullable(),
+  entity_id: Uuid.nullable(),
+  outcome: z.enum(['success', 'denied', 'failed']),
+  undo: UndoRef.nullable(),
+});
+export type ActivityItemDto = z.infer<typeof ActivityItemDto>;
+
+export const InboxItemDto = z.strictObject({
+  id: Uuid,
+  category: z.enum([
+    'proposal_pending', 'sync_conflict', 'undo_available', 'system', 'missed_log_question',
+    'daily_digest', 'weekly_digest', 'workout_reminder', 'goal_progress', 'suggestion',
+  ]),
+  status: z.enum(['pending', 'scheduled', 'delivered', 'read', 'acted', 'dismissed', 'snoozed', 'suppressed', 'failed', 'expired']),
+  title: z.string(),
+  body: z.string().nullable(),
+  explain_why: z.string(),
+  action: GenericObject.nullable(),
+  created_at: Instant,
+  read_at: Instant.nullable(),
+});
+export type InboxItemDto = z.infer<typeof InboxItemDto>;
+
+export const GoalDto = z.strictObject({
+  id: Uuid,
+  kind: GoalKind,
+  status: z.enum(['proposed', 'active', 'superseded', 'archived', 'rejected']),
+  effective_from: LocalDate,
+  effective_to: LocalDate.nullable(),
+  target_weight_kg: NullableNumber,
+  target_rate_kg_per_week: NullableNumber,
+  energy_kcal: NullableNumber,
+  protein_g: NullableNumber,
+  carbohydrate_g: NullableNumber,
+  fat_g: NullableNumber,
+  fiber_g: NullableNumber,
+  sessions_per_week: z.number().int().nullable(),
+  target: GenericObject.describe('Kind-specific target (e.g. {"metric":"waist","target_value":82,"unit":"cm"}).'),
+  rationale: z.string().nullable(),
+  proposed_by: z.enum(['user', 'agent', 'mcp_client', 'system']),
+  decided_at: Instant.nullable(),
+  created_at: Instant,
+  /** 0..1 progress toward target when computable (estimate). */
+  progress_fraction: NullableNumber,
+});
+export type GoalDto = z.infer<typeof GoalDto>;
+
+// ─────────────────────────────────────────────────────────────── Today dashboard
+
+export const TodayDashboardDto = z.strictObject({
+  date: LocalDate,
+  timezone: z.string(),
+  display_name: z.string().nullable(),
+  generated_at: Instant,
+  nutrition: z.strictObject({
+    totals: NutrientTotals,
+    targets: MacroTargetsDto.nullable(),
+    remaining: z.strictObject({
+      energy_kcal: NullableNumber,
+      protein_g: NullableNumber,
+      carbohydrate_g: NullableNumber,
+      fat_g: NullableNumber,
+    }),
+    logging_completeness: LoggingCompleteness,
+    diary_coverage: NullableNumber,
+    meals: z.array(MealEntryDto),
+  }),
+  body: z.strictObject({
+    latest_weigh_in: z
+      .strictObject({ measurement_id: Uuid, value_kg: z.number(), measured_at: Instant, local_date: LocalDate })
+      .nullable(),
+    trend_kg: NullableNumber.describe('Estimate.'),
+    trend_change_7d_kg: NullableNumber,
+    rate_per_week_kg: NullableNumber,
+    kind: z.literal('estimate'),
+  }),
+  training: z.strictObject({
+    active_session: z.strictObject({ session_id: Uuid, title: z.string().nullable(), started_at: Instant }).nullable(),
+    next_planned: NextPlannedSessionDto.nullable(),
+    sessions_this_week: z.number().int().min(0),
+    sessions_target_per_week: z.number().int().nullable(),
+  }),
+  cardio: z.strictObject({
+    week_count: z.number().int().min(0),
+    week_moving_s: z.number().int().min(0),
+    week_distance_m: NullableNumber,
+  }),
+  goals: z.array(GoalDto),
+  inbox_unread_count: z.number().int().min(0),
+  recent_activity: z.array(ActivityItemDto),
+  warnings: z.array(Warning),
+});
+export type TodayDashboardDto = z.infer<typeof TodayDashboardDto>;
+
+// ─────────────────────────────────────────────────────────────── Nutrition day
+
+export const MicronutrientSummaryDto = z.strictObject({
+  code: z.string(),
+  amount: NullableNumber,
+  unit: z.string(),
+  known_count: z.number().int().min(0),
+  unknown_count: z.number().int().min(0),
+});
+
+export const NutritionDayDto = z.strictObject({
+  date: LocalDate,
+  totals: NutrientTotals,
+  targets: MacroTargetsDto.nullable(),
+  logging_completeness: LoggingCompleteness,
+  diary_coverage: NullableNumber,
+  diary_day_source: z.enum(['user', 'system']).nullable(),
+  entries: z.array(MealEntryDto),
+  micronutrients: z.array(MicronutrientSummaryDto),
+  warnings: z.array(Warning),
+});
+export type NutritionDayDto = z.infer<typeof NutritionDayDto>;
+
+// ─────────────────────────────────────────────────────────────── Food detail
+
+export const FoodPortionDto = z.strictObject({
+  id: Uuid,
+  label: z.string(),
+  unit_key: z.string(),
+  unit_quantity: z.number(),
+  gram_weight: z.number(),
+  preparation_state: PrepState,
+  is_default: z.boolean(),
+  source: z.enum(['usda', 'open_food_facts', 'label', 'user', 'derived']),
+});
+export type FoodPortionDto = z.infer<typeof FoodPortionDto>;
+
+export const NutrientValueDto = z.strictObject({
+  code: z.string(),
+  amount: NullableNumber,
+  unit: z.string(),
+  state: z.enum(['known', 'estimated', 'unknown']),
+});
+
+export const FoodDetailDto = z.strictObject({
+  id: Uuid,
+  name: z.string(),
+  brand: z.string().nullable(),
+  kind: FoodKind,
+  preparation_state: PrepState,
+  cooking_method: z.string().nullable(),
+  barcode_gtin: z.string().nullable(),
+  verification: Verification,
+  is_owned_by_user: z.boolean(),
+  recipe_id: Uuid.nullable(),
+  basis: z.enum(['per_100g', 'per_100ml']),
+  density_g_per_ml: NullableNumber,
+  core: z.array(NutrientValueDto).describe('Registry order; state=unknown renders as an em dash, never 0.'),
+  micronutrients: z.array(NutrientValueDto),
+  completeness: z.strictObject({
+    core_known: z.number().int(),
+    core_total: z.number().int(),
+    core_pct: z.number(),
+    missing: z.array(z.string()),
+    extended_missing: z.array(z.string()),
+  }),
+  energy_check: z.strictObject({
+    reported_kcal: NullableNumber,
+    atwater_kcal: NullableNumber,
+    deviation_pct: NullableNumber,
+    flagged: z.boolean(),
+  }),
+  portions: z.array(FoodPortionDto),
+  current_source: SourceRef,
+  lineage: z.array(SourceRef),
+  aliases: z.array(z.strictObject({ id: Uuid, alias_text: z.string(), default_grams: NullableNumber })),
+  untrusted_fields: z.array(z.string()),
+});
+export type FoodDetailDto = z.infer<typeof FoodDetailDto>;
+
+// ─────────────────────────────────────────────────────────────── Recipe
+
+export const RecipeIngredientDto = z.strictObject({
+  id: Uuid,
+  position: z.number().int().min(0),
+  food_id: Uuid,
+  food_name: z.string(),
+  grams: z.number(),
+  quantity_original: z.number(),
+  unit_original: z.string(),
+  preparation_state: PrepState,
+  note: z.string().nullable(),
+  nutrients: NutrientTotals,
+});
+
+export const RecipeDto = z.strictObject({
+  id: Uuid,
+  name: z.string(),
+  description: z.string().nullable(),
+  servings: z.number(),
+  yield_basis: z.enum(['measured_cooked_weight', 'sum_of_ingredients', 'servings_only']),
+  total_raw_weight_g: z.number(),
+  total_cooked_weight_g: NullableNumber,
+  moisture_loss_pct: NullableNumber.describe('(raw − cooked) / raw × 100 when cooked weight was measured.'),
+  serving_grams: NullableNumber,
+  food_id: Uuid.nullable(),
+  version: z.number().int().min(1),
+  ingredients: z.array(RecipeIngredientDto),
+  totals: NutrientTotals,
+  per_100g: NutrientTotals,
+  per_serving: NutrientTotals,
+  updated_at: Instant,
+});
+export type RecipeDto = z.infer<typeof RecipeDto>;
+
+// ─────────────────────────────────────────────────────────────── Training
+
+export const ExerciseSetDto = z.strictObject({
+  id: Uuid,
+  block_index: z.number().int().min(0),
+  set_index: z.number().int().min(0),
+  set_type: SetType,
+  load_mode: LoadMode,
+  input_load: NullableNumber,
+  input_unit: z.enum(['kg', 'lb']).nullable(),
+  canonical_load_kg: z.string().nullable().describe('numeric(16,12) as an exact decimal string.'),
+  bodyweight_ref_kg: NullableNumber,
+  bodyweight_fraction: NullableNumber,
+  effective_load_kg: z.string().nullable().describe('numeric(16,12) as an exact decimal string.'),
+  reps: z.number().int().nullable(),
+  rir: NullableNumber,
+  duration_s: z.number().int().nullable(),
+  distance_m: NullableNumber,
+  e1rm_kg: NullableNumber,
+  pr_flags: z.array(PrFlag),
+  is_completed: z.boolean(),
+  completed_at: Instant.nullable(),
+  notes: z.string().nullable(),
+});
+export type ExerciseSetDto = z.infer<typeof ExerciseSetDto>;
+
+export const WorkoutBlockDto = z.strictObject({
+  block_index: z.number().int().min(0),
+  exercise_id: Uuid,
+  exercise_name: z.string(),
+  variant_id: Uuid.nullable(),
+  variant_name: z.string().nullable(),
+  tracking_type: TrackingType,
+  load_mode: LoadMode,
+  sets: z.array(ExerciseSetDto),
+});
+
+export const WorkoutSessionDto = z.strictObject({
+  id: Uuid,
+  title: z.string().nullable(),
+  status: z.enum(['planned', 'in_progress', 'completed', 'skipped', 'abandoned', 'deleted']),
+  local_date: LocalDate,
+  started_at: Instant.nullable(),
+  ended_at: Instant.nullable(),
+  cycle: z
+    .strictObject({
+      template_id: Uuid.nullable(),
+      cycle_number: z.number().int().nullable(),
+      cycle_position: z.number().int().nullable(),
+      day_name: z.string().nullable(),
+    })
+    .nullable(),
+  plan: z.array(z.unknown()).nullable(),
+  bodyweight_ref_kg: NullableNumber,
+  bodyweight_ref_source: BodyweightRefSource.nullable(),
+  session_rpe: NullableNumber,
+  notes: z.string().nullable(),
+  source_channel: SourceChannel,
+  blocks: z.array(WorkoutBlockDto),
+  summary: z.strictObject({
+    duration_s: z.number().int().nullable(),
+    set_count: z.number().int().min(0),
+    volume_kg: z.number(),
+    pr_count: z.number().int().min(0),
+  }),
+});
+export type WorkoutSessionDto = z.infer<typeof WorkoutSessionDto>;
+
+export const WorkoutSessionSummaryDto = z.strictObject({
+  id: Uuid,
+  title: z.string().nullable(),
+  status: WorkoutSessionDto.shape.status,
+  local_date: LocalDate,
+  duration_s: z.number().int().nullable(),
+  set_count: z.number().int().min(0),
+  volume_kg: z.number(),
+  pr_count: z.number().int().min(0),
+  cycle_position: z.number().int().nullable(),
+});
+
+export const PersonalRecordDto = z.strictObject({
+  exercise_id: Uuid,
+  exercise_name: z.string(),
+  flag: PrFlag,
+  value: z.number(),
+  unit: z.string(),
+  achieved_on: LocalDate,
+  set_id: Uuid,
+});
+
+export const TemplateDayDto = z.strictObject({
+  id: Uuid,
+  cycle_position: z.number().int().min(1),
+  day_offset: z.number().int().nullable(),
+  name: z.string(),
+  focus: z.string().nullable(),
+  estimated_duration_min: z.number().int().nullable(),
+  planned_exercises: z.array(z.unknown()),
+});
+
+export const TrainingOverviewDto = z.strictObject({
+  template: z
+    .strictObject({
+      id: Uuid,
+      name: z.string(),
+      schedule_mode: z.enum(['rotating_cycle', 'weekly_fixed', 'unscheduled']),
+      cycle_length: z.number().int(),
+      cycle_span_days: z.number().int(),
+      drift_policy: z.enum(['sequence_preserving', 'calendar_locked', 'catch_up_window']),
+      anchor_date: LocalDate,
+      next_cycle_position: z.number().int().min(1),
+      cycle_number: z.number().int().min(1),
+      days: z.array(TemplateDayDto),
+    })
+    .nullable(),
+  next_planned: NextPlannedSessionDto.nullable(),
+  active_session: WorkoutSessionSummaryDto.nullable(),
+  recent_sessions: z.array(WorkoutSessionSummaryDto),
+  personal_records: z.array(PersonalRecordDto),
+  weekly_sets_by_muscle: z.record(z.string(), z.number().int()),
+  sessions_last_7d: z.number().int().min(0),
+  sessions_target_per_week: z.number().int().nullable(),
+});
+export type TrainingOverviewDto = z.infer<typeof TrainingOverviewDto>;
+
+// ─────────────────────────────────────────────────────────────── Cardio
+
+export const CardioActivityDto = z.strictObject({
+  id: Uuid,
+  activity_type: CardioActivityType,
+  local_date: LocalDate,
+  started_at: Instant,
+  duration_s: z.number().int(),
+  distance_m: NullableNumber,
+  input_distance: NullableNumber,
+  input_distance_unit: z.enum(['m', 'km', 'mi', 'yd']).nullable(),
+  avg_pace_s_per_km: NullableNumber,
+  avg_heart_rate: z.number().int().nullable(),
+  max_heart_rate: z.number().int().nullable(),
+  elevation_gain_m: NullableNumber,
+  energy_kcal_estimate: NullableNumber,
+  rpe: NullableNumber,
+  notes: z.string().nullable(),
+  source_channel: z.enum(['manual', 'agent', 'mcp', 'import', 'device']),
+});
+export type CardioActivityDto = z.infer<typeof CardioActivityDto>;
+
+export const CardioOverviewDto = z.strictObject({
+  range: z.strictObject({ from: LocalDate, to: LocalDate }),
+  activities: z.array(CardioActivityDto),
+  rollups: z.strictObject({
+    total_moving_s: z.number().int(),
+    total_distance_m: NullableNumber,
+    avg_pace_s_per_km: NullableNumber,
+    avg_heart_rate: NullableNumber,
+    distance_activities_count: z.number().int(),
+    stationary_activities_count: z.number().int(),
+  }),
+  by_type: z.array(
+    z.strictObject({
+      activity_type: CardioActivityType,
+      count: z.number().int(),
+      total_moving_s: z.number().int(),
+      total_distance_m: NullableNumber,
+    }),
+  ),
+  weekly: z.array(
+    z.strictObject({ week_start: LocalDate, total_moving_s: z.number().int(), total_distance_m: NullableNumber, count: z.number().int() }),
+  ),
+});
+export type CardioOverviewDto = z.infer<typeof CardioOverviewDto>;
+
+// ─────────────────────────────────────────────────────────────── Progress
+
+export const ProgressOverviewDto = z.strictObject({
+  range: z.strictObject({ from: LocalDate, to: LocalDate }),
+  generated_at: Instant,
+  weight: z.strictObject({
+    kind: z.literal('estimate'),
+    engine_version: z.string(),
+    unit: z.enum(['kg', 'lb']),
+    observations: z.array(
+      z.strictObject({ measured_at: Instant, local_date: LocalDate, value: z.number(), excluded_from_trend: z.boolean() }),
+    ),
+    trend: z.array(
+      z.strictObject({ date: LocalDate, value: z.number(), ci95_low: NullableNumber, ci95_high: NullableNumber }),
+    ),
+    rate_per_week: z
+      .strictObject({ value: z.number(), ci95_low: NullableNumber, ci95_high: NullableNumber, unit: z.string() })
+      .nullable(),
+  }),
+  tdee: TdeeEstimate.nullable(),
+  measurements: z.array(
+    z.strictObject({ metric: BodyMetric, latest_value: z.number(), unit: z.string(), local_date: LocalDate, change_30d: NullableNumber }),
+  ),
+  nutrition: z.strictObject({
+    days_in_range: z.number().int(),
+    days_complete: z.number().int(),
+    days_partial: z.number().int(),
+    avg_daily: NutrientTotals,
+    target_adherence_pct: NullableNumber,
+  }),
+  training: z.strictObject({
+    sessions_completed: z.number().int(),
+    sessions_planned: z.number().int().nullable(),
+    total_sets: z.number().int(),
+    total_volume_kg: z.number(),
+    prs: z.array(PersonalRecordDto),
+  }),
+  warnings: z.array(Warning),
+});
+export type ProgressOverviewDto = z.infer<typeof ProgressOverviewDto>;
+
+// ─────────────────────────────────────────────────────────────── Goals
+
+export const GoalOverviewDto = z.strictObject({
+  as_of: LocalDate,
+  active: z.array(GoalDto),
+  proposals: z.array(
+    GoalDto.extend({
+      approve_url: z.string(),
+      safety_notes: z.array(z.string()),
+      comparison: GenericObject.nullable(),
+    }),
+  ),
+  history: z.array(GoalDto),
+});
+export type GoalOverviewDto = z.infer<typeof GoalOverviewDto>;
+
+// ─────────────────────────────────────────────────────────────── Command bar / agent
+
+export const CommandRequestDto = z.strictObject({
+  text: z.string().min(1).max(4000),
+  channel: z.enum(['chat', 'voice', 'quick_command']).default('quick_command'),
+  input_kind: z.enum(['text', 'voice_transcript']).default('text'),
+  transcript_confidence: z.number().min(0).max(1).optional(),
+  parent_run_id: Uuid.optional().describe('Continues a run awaiting clarification.'),
+  clarification_choice: z.string().max(200).optional(),
+  client_request_id: z.string().min(16).max(128).regex(/^[A-Za-z0-9_-]+$/).optional(),
+  /** Offline grammar fallback: parse deterministically without calling a model. */
+  offline_only: z.boolean().default(false),
+});
+export type CommandRequestDto = z.infer<typeof CommandRequestDto>;
+
+export const CommandToolCallDto = z.strictObject({
+  tool_invocation_id: Uuid.nullable(),
+  tool_name: ToolNameSchema,
+  status: z.enum(['executed', 'previewed', 'awaiting_confirmation', 'committed', 'rejected', 'expired', 'failed', 'undone', 'proposal_created']),
+  risk_tier: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]),
+  summary: z.string(),
+  error_code: z.string().nullable(),
+});
+
+export const CommandResultDto = z.strictObject({
+  run_id: Uuid.nullable(),
+  status: z.enum(['running', 'awaiting_confirmation', 'awaiting_clarification', 'completed', 'failed', 'cancelled', 'timed_out']),
+  message: z.string().describe('Grounded summary (Markdown subset; no HTML, images or auto-links).'),
+  mode: z.enum(['agent', 'offline_grammar', 'manual_form']),
+  tool_calls: z.array(CommandToolCallDto),
+  pending_confirmation: z
+    .strictObject({
+      tool_invocation_id: Uuid,
+      tool_name: ToolNameSchema,
+      risk_tier: z.union([z.literal(1), z.literal(2)]),
+      expires_at: Instant,
+      preview: GenericObject,
+    })
+    .nullable(),
+  clarification: z
+    .strictObject({ question: z.string(), options: z.array(z.string()).max(5), item_index: z.number().int().nullable() })
+    .nullable(),
+  proposals: z.array(z.strictObject({ id: Uuid, kind: z.string(), approve_url: z.string() })),
+  undo: UndoRef.nullable(),
+  parsed_intent: GenericObject.nullable().describe('Prefill for the manual form when validation repair fails.'),
+  cost: z
+    .strictObject({
+      basis: z.enum(['priced', 'local_zero', 'unknown']),
+      usd_micros: z.number().int().nullable(),
+      input_tokens: z.number().int().nullable(),
+      output_tokens: z.number().int().nullable(),
+    })
+    .nullable(),
+  contains_untrusted_content: z.boolean(),
+  warnings: z.array(Warning),
+});
+export type CommandResultDto = z.infer<typeof CommandResultDto>;
+
+// ─────────────────────────────────────────────────────────────── Settings
+
+export const SettingsDto = z.strictObject({
+  account: z.strictObject({
+    user_id: Uuid,
+    email: z.string().nullable(),
+    role: z.enum(['owner', 'admin', 'member']),
+    status: z.enum(['active', 'disabled', 'pending_deletion']),
+    created_at: Instant,
+    last_login_at: Instant.nullable(),
+  }),
+  profile: z.strictObject({
+    display_name: z.string().nullable(),
+    timezone: z.string(),
+    locale: z.string(),
+    unit_system: z.enum(['metric', 'imperial']),
+    body_weight_unit: z.enum(['kg', 'lb', 'st']),
+    load_unit: z.enum(['kg', 'lb']),
+    length_unit: z.enum(['cm', 'in']),
+    distance_unit: z.enum(['km', 'mi']),
+    energy_unit: z.enum(['kcal', 'kJ']),
+    week_start: z.number().int().min(1).max(7),
+    day_boundary_minutes: z.number().int().min(0).max(360),
+    birth_year: z.number().int().nullable(),
+    sex_for_energy_equations: z.enum(['male', 'female']).nullable(),
+    height_cm: NullableNumber,
+    activity_level: z.enum(['sedentary', 'light', 'moderate', 'active', 'very_active']).nullable(),
+  }),
+  preferences: z.record(z.string(), z.unknown()).describe('Flattened "namespace.key" → value.'),
+  consents: z.array(
+    z.strictObject({
+      consent_type: z.string(),
+      subject_id: Uuid.nullable(),
+      decision: z.enum(['granted', 'revoked', 'denied']),
+      policy_version: z.string(),
+      decided_at: Instant,
+    }),
+  ),
+  instance: z.strictObject({
+    mode: z.enum(['single_user', 'multi_user']),
+    public_url: z.string(),
+    off_enabled: z.boolean(),
+    usda_api_configured: z.boolean(),
+    version: z.string(),
+  }),
+});
+export type SettingsDto = z.infer<typeof SettingsDto>;
+
+export const ModelConnectionDto = z.strictObject({
+  id: Uuid,
+  scope: z.enum(['user', 'instance']),
+  display_name: z.string(),
+  purpose: z.enum(['chat', 'stt', 'tts']),
+  provider_kind: z.enum(['openai_compatible', 'anthropic_messages']),
+  provider_label: z.enum(['openai', 'anthropic', 'ollama', 'lm_studio', 'vllm', 'openrouter', 'whisper_local', 'custom']),
+  base_url: z.string(),
+  model_id: z.string(),
+  data_egress: z.enum(['local_network', 'remote_third_party']),
+  /** Secrets never leave the server: only presence + last 4. */
+  has_secret: z.boolean(),
+  secret_last4: z.string().length(4).nullable(),
+  capabilities: GenericObject,
+  compatibility_tier: z.enum(['supported', 'limited', 'experimental', 'untested', 'unsupported']).nullable(),
+  pricing: GenericObject.nullable(),
+  timeout_ms: z.number().int(),
+  max_retries: z.number().int(),
+  is_default: z.boolean(),
+  status: z.enum(['active', 'disabled', 'error']),
+  last_error_code: z.string().nullable(),
+  last_verified_at: Instant.nullable(),
+  created_at: Instant,
+});
+export type ModelConnectionDto = z.infer<typeof ModelConnectionDto>;
+
+export const ModelConnectionUpsertDto = z.strictObject({
+  display_name: z.string().min(1).max(80),
+  purpose: z.enum(['chat', 'stt', 'tts']),
+  provider_kind: z.enum(['openai_compatible', 'anthropic_messages']),
+  provider_label: ModelConnectionDto.shape.provider_label,
+  base_url: z.string().regex(/^https?:\/\/\S+$/).max(512),
+  model_id: z.string().min(1).max(200),
+  api_key: z.string().min(1).max(4096).optional().describe('Write-only; encrypted at rest; never returned.'),
+  timeout_ms: z.number().int().min(1000).max(600000).optional(),
+  max_retries: z.number().int().min(0).max(5).optional(),
+  is_default: z.boolean().optional(),
+});
+export type ModelConnectionUpsertDto = z.infer<typeof ModelConnectionUpsertDto>;
+
+export const McpClientDto = z.strictObject({
+  id: Uuid,
+  client_id: z.string(),
+  client_name: z.string().describe('SELF-ASSERTED by the client; render as "self-reported by the app".'),
+  client_name_verified: z.literal(false),
+  client_uri: z.string().nullable(),
+  redirect_hosts: z.array(z.string()),
+  registration_type: z.enum(['dynamic', 'static', 'metadata_document']),
+  status: z.enum(['active', 'disabled', 'expired_unused']),
+  granted_scopes: z.array(Scope),
+  active_token_count: z.number().int().min(0),
+  last_used_at: Instant.nullable(),
+  authorized_at: Instant.nullable(),
+  created_at: Instant,
+});
+export type McpClientDto = z.infer<typeof McpClientDto>;
+
+/** Generic REST error body (mirrors the tool ErrorEnvelope). */
+export { ErrorEnvelope as ApiErrorDto } from './errors';

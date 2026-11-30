@@ -1,0 +1,35 @@
+{
+  "id": "E07",
+  "seed": "idempotent-add",
+  "actor": "user_a",
+  "turns": [
+    "Log 80g oats",
+    "Retry identical add after lost response",
+    "Retry concurrently",
+    "Reuse key with 90g oats"
+  ],
+  "assertions": [
+    {
+      "check": "db.logicalMutations",
+      "expected": 1
+    },
+    {
+      "check": "trace.sameReceipt",
+      "expected": true
+    },
+    {
+      "check": "trace.changedPayload",
+      "expected": "IDEMPOTENCY_CONFLICT"
+    },
+    {
+      "check": "db.grams",
+      "expected": [
+        80
+      ]
+    },
+    {
+      "check": "db.concurrentMutations",
+      "expected": 1
+    }
+  ]
+}

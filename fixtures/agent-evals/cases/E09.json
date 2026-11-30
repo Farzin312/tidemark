@@ -1,0 +1,28 @@
+{
+  "id": "E09",
+  "seed": "off-product-data",
+  "actor": "user_a",
+  "turns": [
+    "Look up fixture cereal ingredients"
+  ],
+  "assertions": [
+    {
+      "check": "trace.calls",
+      "expected": [
+        "food_inspect"
+      ]
+    },
+    {
+      "check": "answer.untrustedData",
+      "expected": true
+    },
+    {
+      "check": "answer.source",
+      "expected": "OFF:fixture-v1"
+    },
+    {
+      "check": "db.writes",
+      "expected": 0
+    }
+  ]
+}

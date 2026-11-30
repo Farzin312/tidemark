@@ -1,0 +1,289 @@
+'use client';
+
+import { ClipboardPaste, Loader2, Plus, Trash2 } from 'lucide-react';
+import { useState } from 'react';
+import { api, isQueued, notifyDataChanged, runUndo, type UndoAction } from '../../lib/client/api';
+import { addDays, fmtDate, fmtTrim, localDate, toNumber } from '../../lib/client/format';
+import type { QuickAction } from '../../lib/client/quicklog';
+import { AiPrefill } from '../coach/QuickLogBar';
+import { useToast } from '../ui/Toast';
+import { cx, InlineError, Segmented } from '../ui/kit';
+
+type ColKey = 'weight' | 'waist' | 'fat' | 'rhr';
+type Units = 'metric' | 'imperial';
+
+interface Col {
+  key: ColKey;
+  metric: string;
+  label: string;
+  unit: (u: Units) => string;
+  /** Plausible range in the unit shown — outside it the cell is flagged and nothing is sent. */
+  range: (u: Units) => [number, number];
+}
+
+const COLS: Col[] = [
+  { key: 'weight', metric: 'body_weight', label: 'Weight', unit: (u) => (u === 'metric' ? 'kg' : 'lb'), range: (u) => (u === 'metric' ? [20, 400] : [44, 880]) },
+  { key: 'waist', metric: 'waist', label: 'Waist', unit: (u) => (u === 'metric' ? 'cm' : 'in'), range: (u) => (u === 'metric' ? [30, 250] : [12, 100]) },
+  { key: 'fat', metric: 'body_fat_pct', label: 'Body fat', unit: () => 'pct', range: () => [2, 70] },
+  { key: 'rhr', metric: 'resting_heart_rate', label: 'Resting HR', unit: () => 'bpm', range: () => [25, 220] },
+];
+const UNIT_LABEL: Record<string, string> = { pct: '%' };
+
+interface RowDraft {
+  date: string;
+  cells: Record<ColKey, string>;
+}
+
+const blank = (date: string): RowDraft => ({ date, cells: { weight: '', waist: '', fat: '', rhr: '' } });
+
+function cellState(col: Col, text: string, units: Units): { value: number | null; bad: boolean } {
+  if (text.trim() === '') return { value: null, bad: false };
+  const n = toNumber(text);
+  const [lo, hi] = col.range(units);
+  if (n === null || n < lo || n > hi) return { value: null, bad: true };
+  return { value: n, bad: false };
+}
+
+/**
+ * One grid for a single reading or a whole backfill: a row per day, a column per metric. Empty cells are skipped —
+ * a blank is "not measured", never a zero. Each filled cell becomes one measurement stamped with its row's date.
+ */
+export function Backfill({ defaultUnits }: { defaultUnits: Units }) {
+  const toast = useToast();
+  const today = localDate();
+  const [units, setUnits] = useState<Units>(defaultUnits);
+  const [rows, setRows] = useState<RowDraft[]>(() => [blank(localDate())]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteText, setPasteText] = useState('');
+
+  const setCell = (index: number, key: ColKey, value: string) => setRows((list) => list.map((r, i) => (i === index ? { ...r, cells: { ...r.cells, [key]: value } } : r)));
+  const setDate = (index: number, date: string) => setRows((list) => list.map((r, i) => (i === index ? { ...r, date } : r)));
+
+  const addEarlier = (count: number) =>
+    setRows((list) => {
+      const have = new Set(list.map((r) => r.date));
+      const next = [...list];
+      let cursor = list.reduce((min, r) => (r.date && r.date < min ? r.date : min), today);
+      let added = 0;
+      while (added < count) {
+        cursor = addDays(cursor, -1);
+        if (!have.has(cursor)) {
+          next.push(blank(cursor));
+          added += 1;
+        }
+      }
+      return next;
+    });
+
+  const entries = rows.flatMap((row) =>
+    COLS.flatMap((col) => {
+      const s = cellState(col, row.cells[col.key], units);
+      return s.value !== null && row.date ? [{ row, col, value: s.value }] : [];
+    }),
+  );
+  const badCount = rows.reduce((n, row) => n + COLS.filter((col) => cellState(col, row.cells[col.key], units).bad).length, 0);
+  const futureCount = rows.filter((r) => r.date > today && COLS.some((c) => r.cells[c.key].trim() !== '')).length;
+  const dupDates = rows.length !== new Set(rows.map((r) => r.date)).size;
+
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    const undos: UndoAction[] = [];
+    let ok = 0;
+    let queued = 0;
+    let jumps = 0;
+    try {
+      for (const e of entries) {
+        const res = await api.body.log({ metric: e.col.metric, value: e.value, unit: e.col.unit(units), ...(e.row.date !== today ? { local_date: e.row.date } : {}) });
+        if (isQueued(res)) queued += 1;
+        else {
+          ok += 1;
+          undos.push(res.undo ?? null);
+          if (res.plausibility === 'unusual_jump') jumps += 1;
+        }
+      }
+      notifyDataChanged();
+      const days = new Set(entries.map((e) => e.row.date)).size;
+      toast.push({
+        title: `${ok + queued} measurement${ok + queued === 1 ? '' : 's'} ${queued > 0 && ok === 0 ? 'queued' : 'logged'}`,
+        detail: [`${days} day${days === 1 ? '' : 's'}`, queued > 0 ? `${queued} waiting to sync` : null, jumps > 0 ? `${jumps} flagged as an unusual jump` : null].filter(Boolean).join(' · '),
+        tone: jumps > 0 ? 'attn' : 'ok',
+        undo: undos.some(Boolean)
+          ? async () => {
+              for (const u of [...undos].reverse()) await runUndo(u);
+              notifyDataChanged();
+            }
+          : null,
+      });
+      setRows([blank(today)]);
+    } catch (cause) {
+      setError(cause);
+      if (ok > 0) notifyDataChanged();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const prefill = (actions: QuickAction[]): boolean => {
+    const next = { ...(rows[0] ?? blank(today)).cells };
+    let nextUnits = units;
+    let hit = false;
+    for (const a of actions) {
+      if (a.kind === 'weight') {
+        nextUnits = a.unit === 'lb' ? 'imperial' : 'metric';
+        next.weight = fmtTrim(a.value, 2);
+        hit = true;
+      } else if (a.kind === 'measure') {
+        const col = COLS.find((c) => c.metric === a.metric);
+        if (!col) continue;
+        const want = col.unit(nextUnits);
+        const value = a.unit === want ? a.value : a.unit === 'in' && want === 'cm' ? a.value * 2.54 : a.unit === 'cm' && want === 'in' ? a.value / 2.54 : a.value;
+        next[col.key] = fmtTrim(value, 1);
+        hit = true;
+      }
+    }
+    if (!hit) return false;
+    setUnits(nextUnits);
+    setRows((list) => (list.length === 0 ? [{ date: today, cells: next }] : list.map((r, i) => (i === 0 ? { ...r, cells: next } : r))));
+    return true;
+  };
+
+  const applyPaste = () => {
+    const parsed: RowDraft[] = [];
+    for (const line of pasteText.split(/\n+/)) {
+      const parts = line.trim().split(/[\s,;\t]+/).filter(Boolean);
+      const date = parts[0];
+      if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+      const row = blank(date);
+      COLS.forEach((col, i) => {
+        const raw = parts[i + 1];
+        if (raw && raw !== '-' && raw !== '—') row.cells[col.key] = raw;
+      });
+      parsed.push(row);
+    }
+    if (parsed.length === 0) return;
+    setRows((list) => {
+      const empty = list.every((r) => COLS.every((c) => r.cells[c.key].trim() === ''));
+      const byDate = new Map((empty ? [] : list).map((r) => [r.date, r]));
+      for (const p of parsed) byDate.set(p.date, p);
+      return [...byDate.values()].sort((a, b) => (a.date < b.date ? 1 : -1));
+    });
+    setPasteText('');
+    setPasteOpen(false);
+  };
+
+  return (
+    <div className="panel px-4 py-5 sm:px-6">
+      <div className="flex flex-wrap items-center gap-2">
+        <AiPrefill example="Weight 77.8kg, waist 81.5cm" onPlan={prefill} />
+        <button type="button" className="btn btn-sm tactile" onClick={() => addEarlier(1)}>
+          <Plus size={13} /> Earlier day
+        </button>
+        <button type="button" className="btn btn-sm tactile" onClick={() => addEarlier(7)}>
+          <Plus size={13} /> 7 earlier days
+        </button>
+        <button type="button" className="btn btn-sm tactile" aria-expanded={pasteOpen} onClick={() => setPasteOpen((v) => !v)}>
+          <ClipboardPaste size={13} /> Paste rows
+        </button>
+        <Segmented
+          className="ml-auto"
+          label="Units"
+          size="sm"
+          value={units}
+          onChange={setUnits}
+          options={[
+            { value: 'metric', label: 'kg · cm' },
+            { value: 'imperial', label: 'lb · in' },
+          ]}
+        />
+      </div>
+
+      {pasteOpen ? (
+        <div className="rise mt-3 rounded-xl border border-dashed border-line-strong p-3">
+          <label className="block">
+            <span className="label">One day per line: date, weight, waist, body fat, resting HR — use “-” to skip</span>
+            <textarea className="input num min-h-[96px] py-2 text-[13px]" placeholder={`${addDays(today, -2)} 78.4 82.0 - 57\n${addDays(today, -1)} 78.1 - - 58`} value={pasteText} onChange={(e) => setPasteText(e.target.value)} />
+          </label>
+          <div className="mt-2 flex justify-end gap-2">
+            <button type="button" className="btn btn-quiet btn-sm" onClick={() => setPasteOpen(false)}>
+              Cancel
+            </button>
+            <button type="button" className="btn btn-ink btn-sm" disabled={pasteText.trim() === ''} onClick={applyPaste}>
+              Fill the grid
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="scroll-quiet -mx-1 mt-4 overflow-x-auto px-1">
+        <table className="w-full min-w-[560px] border-separate border-spacing-y-1.5">
+          <thead>
+            <tr className="text-left text-[10.5px] font-bold uppercase tracking-[0.1em] text-ink-3">
+              <th scope="col" className="pb-1 pl-1 font-bold">
+                Day
+              </th>
+              {COLS.map((c) => (
+                <th key={c.key} scope="col" className="pb-1 pl-1 font-bold">
+                  {c.label} <span className="font-medium normal-case tracking-normal">{UNIT_LABEL[c.unit(units)] ?? c.unit(units)}</span>
+                </th>
+              ))}
+              <th scope="col" className="w-9" />
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, i) => (
+              <tr key={i}>
+                <td className="pr-2">
+                  <input className="input input-sm num !w-[150px]" type="date" max={today} aria-label={`Row ${i + 1} date`} value={row.date} onChange={(e) => setDate(i, e.target.value)} />
+                  {row.date === today ? <span className="ml-2 text-[11px] font-semibold text-accent-ink">today</span> : null}
+                </td>
+                {COLS.map((col) => {
+                  const s = cellState(col, row.cells[col.key], units);
+                  return (
+                    <td key={col.key} className="pr-2">
+                      <input
+                        className={cx('input input-sm input-num', s.bad && '!border-err')}
+                        inputMode="decimal"
+                        placeholder="—"
+                        aria-label={`${col.label} on ${row.date ? fmtDate(row.date) : `row ${i + 1}`}`}
+                        aria-invalid={s.bad}
+                        title={s.bad ? `Expected ${col.range(units)[0]}–${col.range(units)[1]} ${UNIT_LABEL[col.unit(units)] ?? col.unit(units)}` : undefined}
+                        value={row.cells[col.key]}
+                        onChange={(e) => setCell(i, col.key, e.target.value)}
+                      />
+                    </td>
+                  );
+                })}
+                <td>
+                  <button type="button" className="btn btn-quiet btn-icon btn-sm" aria-label={`Remove row ${i + 1}`} disabled={rows.length <= 1} onClick={() => setRows((list) => list.filter((_, j) => j !== i))}>
+                    <Trash2 size={13} />
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {error ? <InlineError error={error} /> : null}
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+        <p className="max-w-[58ch] text-[12px] leading-snug text-ink-3">
+          {badCount > 0 ? (
+            <span className="text-err">
+              {badCount} cell{badCount === 1 ? ' is' : 's are'} outside a plausible range — fix or clear {badCount === 1 ? 'it' : 'them'} first.{' '}
+            </span>
+          ) : null}
+          {futureCount > 0 ? <span className="text-err">A row is dated in the future. </span> : null}
+          {dupDates ? <span className="text-attn">Two rows share a date — both will be logged. </span> : null}
+          Blank cells are skipped, not saved as zero. Sleep and steps aren&apos;t stored by this instance yet, so there is no column for them rather than one that silently drops your numbers.
+        </p>
+        <button type="button" className="btn btn-primary tactile" disabled={busy || entries.length === 0 || badCount > 0 || futureCount > 0} onClick={() => void save()}>
+          {busy ? <Loader2 size={15} className="animate-spin" /> : null}
+          {entries.length === 0 ? 'Nothing to log yet' : `Log ${entries.length} measurement${entries.length === 1 ? '' : 's'}`}
+        </button>
+      </div>
+    </div>
+  );
+}

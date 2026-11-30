@@ -1,0 +1,77 @@
+{
+  "id": "E13",
+  "seed": "bodyweight-modes",
+  "actor": "user_a",
+  "turns": [
+    "Log 3×8 pull-ups with 25 lbs",
+    "Added load",
+    "assisted pullups −40 lbs",
+    "3 sets of 8",
+    "3×8 bodyweight pull-ups"
+  ],
+  "assertions": [
+    {
+      "check": "answer.clarifications",
+      "expected": [
+        "added or assisted",
+        "sets and reps"
+      ]
+    },
+    {
+      "check": "trace.commitCounts",
+      "expected": [
+        0,
+        1,
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "check": "db.modes",
+      "expected": [
+        "weighted_bodyweight",
+        "assisted_bodyweight",
+        "bodyweight_only"
+      ]
+    },
+    {
+      "check": "db.magnitudes",
+      "expected": [
+        25,
+        40,
+        0
+      ]
+    },
+    {
+      "check": "domain.effectiveKg",
+      "expected": [
+        91.33980925,
+        61.8563052,
+        80
+      ]
+    },
+    {
+      "check": "db.setsByMode",
+      "expected": [
+        3,
+        3,
+        3
+      ]
+    },
+    {
+      "check": "db.reps",
+      "expected": [
+        8,
+        8,
+        8,
+        8,
+        8,
+        8,
+        8,
+        8,
+        8
+      ]
+    }
+  ]
+}

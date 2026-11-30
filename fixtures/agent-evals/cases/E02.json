@@ -1,0 +1,35 @@
+{
+  "id": "E02",
+  "seed": "market-pick",
+  "actor": "user_a",
+  "turns": [
+    "Log 50 g Crisp Oats",
+    "UK"
+  ],
+  "assertions": [
+    {
+      "check": "answer.markets",
+      "expected": [
+        "US",
+        "UK"
+      ]
+    },
+    {
+      "check": "trace.commitCounts",
+      "expected": [
+        0,
+        1
+      ]
+    },
+    {
+      "check": "db.foods",
+      "expected": [
+        "oats-uk:v2"
+      ]
+    },
+    {
+      "check": "domain.kcal",
+      "expected": 188
+    }
+  ]
+}

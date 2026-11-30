@@ -1,1 +1,1290 @@
 @import "tailwindcss";
+
+/* ───────────────────────────────────────────────────────────── Type system
+   next/font injects --font-geist / --font-geist-mono / --font-barlow on <html>. */
+@theme {
+  --font-display: var(--font-geist), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-sans: var(--font-geist), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, "SF Mono", Menlo, monospace;
+  --font-kinetic: var(--font-barlow), "DIN Condensed", sans-serif;
+
+  --ease-spring: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-elevated: var(--elevated);
+  --color-sunken: var(--sunken);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-on-accent: var(--on-accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-ok: var(--ok);
+  --color-attn: var(--attn);
+  --color-err: var(--err);
+  --color-gold: var(--gold);
+  --color-cobalt: var(--cobalt);
+  --color-amber: var(--amber);
+}
+
+/* ───────────────────────────────────────────────────────────── Atelier · Warm Alabaster (light) */
+:root {
+  color-scheme: light;
+  --bg: #f7f5f0;
+  --surface: #efece4;
+  --elevated: #fdfcf9;
+  --sunken: #e7e3d9;
+  --ink: #181715;
+  --ink-2: #504b44;
+  --ink-3: #6b655b;
+  --line: #dcd7cb;
+  --line-strong: #b4ad9e;
+  --accent: #c84b31;
+  --accent-ink: #a93a22;
+  --on-accent: #ffffff;
+  --accent-soft: color-mix(in oklab, var(--accent) 11%, var(--bg));
+  --ok: #3f6b4f;
+  --attn: #8a5a00;
+  --err: #a3261b;
+  --gold: #b07d12;
+  --cobalt: #2563eb;
+  --amber: #d97706;
+  --scrim: rgb(24 23 21 / 0.34);
+  --shadow-pill: 0 8px 24px rgb(24 23 21 / 0.1);
+  --shadow-sheet: 0 18px 44px rgb(24 23 21 / 0.18);
+  --hatch: repeating-linear-gradient(135deg, var(--line-strong) 0 1.5px, transparent 1.5px 5px);
+}
+
+/* ───────────────────────────────────────────────────────────── Atelier · Warm Obsidian (dark) */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #111110;
+  --surface: #191816;
+  --elevated: #22201d;
+  --sunken: #0a0a09;
+  --ink: #f4f1ea;
+  --ink-2: #bfb8ac;
+  --ink-3: #989185;
+  --line: #2d2a26;
+  --line-strong: #4b463f;
+  --accent: #e06348;
+  --accent-ink: #ec8168;
+  --on-accent: #1a0b07;
+  --ok: #8fb89a;
+  --attn: #d9a441;
+  --err: #f08a7c;
+  --gold: #e3b341;
+  --cobalt: #60a5fa;
+  --amber: #f59e0b;
+  --scrim: rgb(0 0 0 / 0.58);
+  --shadow-pill: 0 8px 24px rgb(0 0 0 / 0.4);
+  --shadow-sheet: 0 18px 44px rgb(0 0 0 / 0.55);
+}
+
+/* ───────────────────────────────────────────────────────────── Kinetic · chalk on graphite (gym console)
+   A scoped token swap: same token names, amber accent, square geometry. */
+.kinetic {
+  color-scheme: dark;
+  --bg: #17181a;
+  --surface: #1e2023;
+  --elevated: #26292d;
+  --sunken: #0f1011;
+  --ink: #f3f1ea;
+  --ink-2: #b9b6ad;
+  --ink-3: #93918a;
+  --line: #34373c;
+  --line-strong: #f3f1ea;
+  --accent: #f59e0b;
+  --accent-ink: #f59e0b;
+  --on-accent: #16171a;
+  --accent-soft: color-mix(in oklab, #f59e0b 14%, #17181a);
+  --ok: #7fbf95;
+  --attn: #f59e0b;
+  --err: #f28b82;
+  --gold: #fcd34d;
+  background-color: var(--bg);
+  background-image:
+    linear-gradient(to right, rgb(243 241 234 / 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(243 241 234 / 0.045) 1px, transparent 1px);
+  background-size: 28px 28px;
+  color: var(--ink);
+}
+:root[data-theme="light"] .kinetic,
+:root:not([data-theme]) .kinetic {
+  --accent: #f59e0b;
+}
+
+/* ───────────────────────────────────────────────────────────── Base */
+html {
+  background: var(--bg);
+  -webkit-text-size-adjust: 100%;
+  scroll-padding-top: 5rem;
+}
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  min-height: 100dvh;
+}
+::selection {
+  background: color-mix(in oklab, var(--accent) 26%, transparent);
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+button,
+[role="button"],
+summary {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: not-allowed;
+}
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+@layer components {
+  /* Every quantity: kcal, grams, kg/lb, e1RM, pace, bpm, tokens, cost. */
+  .num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums slashed-zero;
+    font-feature-settings: "tnum" 1, "zero" 1;
+    letter-spacing: -0.02em;
+  }
+  .kin {
+    font-family: var(--font-kinetic);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.01em;
+    text-transform: uppercase;
+  }
+  .display {
+    font-family: var(--font-display);
+    font-weight: 600;
+    letter-spacing: -0.03em;
+    line-height: 1.08;
+  }
+  /* Emphasis inside a display heading: upright, same weight — colour carries the accent, never a cursive italic. */
+  .display-italic {
+    font-family: var(--font-display);
+    font-style: normal;
+    font-weight: 600;
+    letter-spacing: -0.03em;
+    color: var(--accent-ink);
+  }
+  .eyebrow {
+    font-size: 11px;
+    line-height: 14px;
+    font-weight: 700;
+    letter-spacing: 0.13em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+  }
+  .idx {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--accent-ink);
+    letter-spacing: 0.04em;
+  }
+  .hair {
+    border-top: 1px solid var(--line);
+  }
+  .panel {
+    border: 1px solid var(--line);
+    background: var(--bg);
+    border-radius: 18px;
+  }
+  .panel-sunk {
+    border: 1px solid var(--line);
+    background: var(--surface);
+    border-radius: 14px;
+  }
+  .kinetic .panel,
+  .kinetic .panel-sunk {
+    border-radius: 3px;
+    background: color-mix(in oklab, var(--surface) 86%, transparent);
+  }
+
+  /* ── Buttons */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    min-height: 40px;
+    padding: 0 0.95rem;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: transparent;
+    color: var(--ink);
+    font-size: 13.5px;
+    font-weight: 600;
+    letter-spacing: -0.005em;
+    white-space: nowrap;
+    transition:
+      transform 140ms var(--ease-spring),
+      background-color 140ms ease-out,
+      border-color 140ms ease-out,
+      color 140ms ease-out;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+  }
+  .btn:hover:not(:disabled) {
+    background: var(--surface);
+    border-color: var(--ink-3);
+  }
+  .btn:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+  .btn:disabled {
+    opacity: 0.45;
+  }
+  .btn-primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--on-accent);
+  }
+  .btn-primary:hover:not(:disabled) {
+    background: color-mix(in oklab, var(--accent) 88%, var(--ink));
+    border-color: color-mix(in oklab, var(--accent) 88%, var(--ink));
+  }
+  .btn-ink {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: var(--bg);
+  }
+  .btn-ink:hover:not(:disabled) {
+    background: color-mix(in oklab, var(--ink) 86%, var(--bg));
+    border-color: color-mix(in oklab, var(--ink) 86%, var(--bg));
+  }
+  .btn-quiet {
+    border-color: transparent;
+    color: var(--ink-2);
+  }
+  .btn-quiet:hover:not(:disabled) {
+    border-color: var(--line);
+    color: var(--ink);
+  }
+  .btn-sm {
+    min-height: 32px;
+    padding: 0 0.7rem;
+    font-size: 12.5px;
+  }
+  .btn-lg {
+    min-height: 52px;
+    padding: 0 1.4rem;
+    font-size: 15px;
+  }
+  .btn-icon {
+    width: 40px;
+    padding: 0;
+  }
+  .btn-icon.btn-sm {
+    width: 32px;
+  }
+  .kinetic .btn {
+    border-radius: 3px;
+    font-family: var(--font-kinetic);
+    font-size: 16px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    min-height: 48px;
+  }
+  .kinetic .btn-sm {
+    min-height: 38px;
+    font-size: 14px;
+  }
+
+  /* ── Pills & chips */
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-height: 30px;
+    padding: 0 0.7rem;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink-2);
+    background: transparent;
+    white-space: nowrap;
+    transition:
+      background-color 140ms ease-out,
+      color 140ms ease-out,
+      border-color 140ms ease-out,
+      transform 140ms var(--ease-spring);
+  }
+  button.pill:hover {
+    border-color: var(--ink-3);
+    color: var(--ink);
+  }
+  button.pill:active {
+    transform: scale(0.96);
+  }
+  .pill[data-on="true"] {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: var(--bg);
+  }
+  .pill[data-tone="accent"][data-on="true"] {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--on-accent);
+  }
+  .kinetic .pill {
+    border-radius: 3px;
+    font-family: var(--font-kinetic);
+    font-size: 14.5px;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    min-height: 38px;
+    border-color: var(--line);
+  }
+  .kinetic .pill[data-on="true"] {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--on-accent);
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    height: 22px;
+    padding: 0 0.5rem;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--ink-2);
+    white-space: nowrap;
+  }
+  .chip-dashed {
+    border-style: dashed;
+    border-color: var(--line-strong);
+  }
+  .chip-accent {
+    color: var(--accent-ink);
+    border-color: color-mix(in oklab, var(--accent) 45%, var(--line));
+    background: var(--accent-soft);
+  }
+  .chip-ok {
+    color: var(--ok);
+    border-color: color-mix(in oklab, var(--ok) 45%, var(--line));
+  }
+  .chip-attn {
+    color: var(--attn);
+    border-color: color-mix(in oklab, var(--attn) 45%, var(--line));
+  }
+  .chip-err {
+    color: var(--err);
+    border-color: color-mix(in oklab, var(--err) 45%, var(--line));
+  }
+  .chip-gold {
+    color: var(--gold);
+    border-color: color-mix(in oklab, var(--gold) 50%, var(--line));
+  }
+
+  /* ── Inputs */
+  .input {
+    width: 100%;
+    min-height: 42px;
+    padding: 0 0.8rem;
+    border: 1px solid var(--line-strong);
+    border-radius: 12px;
+    background: var(--elevated);
+    color: var(--ink);
+    font-size: 14.5px;
+    transition:
+      border-color 140ms ease-out,
+      box-shadow 140ms ease-out;
+  }
+  textarea.input {
+    padding: 0.65rem 0.8rem;
+    min-height: 96px;
+    line-height: 1.5;
+    resize: vertical;
+  }
+  .input::placeholder {
+    color: var(--ink-3);
+    opacity: 0.85;
+  }
+  .input:focus {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 20%, transparent);
+  }
+  .input-sm {
+    min-height: 34px;
+    padding: 0 0.55rem;
+    border-radius: 9px;
+    font-size: 13px;
+  }
+  .input-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+  .kinetic .input {
+    border-radius: 3px;
+    background: var(--sunken);
+    border-color: var(--line);
+  }
+  .label {
+    display: block;
+    margin-bottom: 0.3rem;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-2);
+  }
+
+  /* ── Honest nutrient grammar (05 §5.4): unknown ≠ zero ≠ estimated */
+  .num-unknown {
+    font-family: var(--font-mono);
+    color: var(--ink-3);
+    opacity: 0.75;
+    border-bottom: 1px dotted var(--ink-3);
+    cursor: help;
+    padding: 0 0.12em;
+  }
+  .num-est {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.08em;
+    padding: 0 0.42em;
+    border: 1px dashed var(--line-strong);
+    border-radius: 999px;
+    cursor: help;
+  }
+  .num-est > .tilde {
+    color: var(--accent-ink);
+    font-style: normal;
+    margin-right: 0.08em;
+  }
+  .num-gte {
+    color: var(--accent-ink);
+    margin-right: 0.12em;
+  }
+  .num-frac {
+    margin-left: 0.4em;
+    font-family: var(--font-mono);
+    font-size: 0.62em;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-3);
+    letter-spacing: 0;
+    vertical-align: 0.15em;
+    border-bottom: 1px dotted var(--ink-3);
+    cursor: help;
+    white-space: nowrap;
+  }
+  .hatch {
+    background-image: var(--hatch);
+  }
+
+  /* ── Tooltip (attribute-driven, no JS) */
+  [data-tip] {
+    position: relative;
+  }
+  [data-tip]:hover::after,
+  [data-tip]:focus-visible::after {
+    content: attr(data-tip);
+    position: absolute;
+    left: 50%;
+    bottom: calc(100% + 8px);
+    transform: translateX(-50%);
+    z-index: 80;
+    width: max-content;
+    max-width: 260px;
+    padding: 0.4rem 0.6rem;
+    border-radius: 8px;
+    background: var(--ink);
+    color: var(--bg);
+    font-family: var(--font-sans);
+    font-size: 11.5px;
+    font-style: normal;
+    font-weight: 500;
+    line-height: 1.35;
+    letter-spacing: 0;
+    text-transform: none;
+    white-space: normal;
+    text-align: left;
+    pointer-events: none;
+    box-shadow: var(--shadow-pill);
+  }
+
+  /* ── Skeleton: hairline-ruled, no shimmer under reduced motion */
+  .skel {
+    border-radius: 8px;
+    background: linear-gradient(90deg, var(--surface) 0%, var(--sunken) 50%, var(--surface) 100%);
+    background-size: 200% 100%;
+    animation: skel 1.6s linear infinite;
+  }
+
+  /* ── Scrollbars for inner scrollers */
+  .scroll-quiet {
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
+  }
+  .no-scrollbar {
+    scrollbar-width: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* ── Range slider */
+  .range {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 28px;
+    background: transparent;
+  }
+  .range::-webkit-slider-runnable-track {
+    height: 3px;
+    border-radius: 2px;
+    background: linear-gradient(
+      to right,
+      var(--accent) 0 var(--fill, 50%),
+      var(--line-strong) var(--fill, 50%) 100%
+    );
+  }
+  .range::-moz-range-track {
+    height: 3px;
+    border-radius: 2px;
+    background: var(--line-strong);
+  }
+  .range::-moz-range-progress {
+    height: 3px;
+    border-radius: 2px;
+    background: var(--accent);
+  }
+  .range::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 22px;
+    height: 22px;
+    margin-top: -10px;
+    border-radius: 50%;
+    background: var(--bg);
+    border: 2px solid var(--accent);
+    box-shadow: var(--shadow-pill);
+    transition: transform 140ms var(--ease-bounce);
+  }
+  .range::-moz-range-thumb {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: var(--bg);
+    border: 2px solid var(--accent);
+  }
+  .range:active::-webkit-slider-thumb {
+    transform: scale(1.18);
+  }
+
+  /* ── Chronicle NOW horizon */
+  .now-line {
+    position: relative;
+    height: 2px;
+    background: var(--cobalt);
+    box-shadow:
+      0 0 0 1px color-mix(in oklab, var(--cobalt) 20%, transparent),
+      0 0 18px 2px color-mix(in oklab, var(--cobalt) 55%, transparent);
+    border-radius: 2px;
+  }
+  .now-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--cobalt);
+    box-shadow: 0 0 0 4px color-mix(in oklab, var(--cobalt) 22%, transparent);
+    animation: now-pulse 2.4s ease-in-out infinite;
+  }
+
+  /* ── Coach orb */
+  .orb {
+    position: relative;
+    width: 58px;
+    height: 58px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    color: var(--on-accent);
+    background:
+      radial-gradient(120% 120% at 28% 22%, color-mix(in oklab, var(--accent) 62%, #fff) 0%, var(--accent) 46%, color-mix(in oklab, var(--accent) 70%, #000) 100%);
+    box-shadow:
+      var(--shadow-pill),
+      inset 0 1px 0 rgb(255 255 255 / 0.35);
+    transition: transform 220ms var(--ease-bounce);
+  }
+  .orb::before {
+    content: "";
+    position: absolute;
+    inset: -7px;
+    border-radius: 50%;
+    border: 1.5px solid color-mix(in oklab, var(--accent) 55%, transparent);
+    animation: orb-pulse 2.8s var(--ease-spring) infinite;
+    pointer-events: none;
+  }
+  /* a small satellite circling the orb: the "alive" cue, calm enough to ignore */
+  .orb-orbit {
+    position: absolute;
+    inset: -5px;
+    border-radius: 50%;
+    animation: ci-spin 7s linear infinite;
+    pointer-events: none;
+  }
+  .orb-orbit > span {
+    position: absolute;
+    top: -3px;
+    left: 50%;
+    width: 7px;
+    height: 7px;
+    margin-left: -3.5px;
+    border-radius: 50%;
+    background: var(--gold);
+    box-shadow: 0 0 0 2px var(--bg);
+  }
+  .orb .ci-anim {
+    animation-play-state: running;
+  }
+  .orb:hover {
+    transform: translateY(-2px) scale(1.05);
+  }
+  .orb:active {
+    transform: scale(0.94);
+  }
+
+  /* ── Entrances: an element animates once, when it first appears */
+  .rise {
+    animation: rise 260ms var(--ease-spring) both;
+  }
+  .pop {
+    animation: pop 320ms var(--ease-bounce) both;
+  }
+  .sheet-in-right {
+    animation: sheet-right 320ms var(--ease-spring) both;
+  }
+  .sheet-in-up {
+    animation: sheet-up 320ms var(--ease-spring) both;
+  }
+  .sheet-side {
+    animation: sheet-up 320ms var(--ease-spring) both;
+  }
+  @media (min-width: 640px) {
+    .sheet-side {
+      animation-name: sheet-right;
+    }
+  }
+  .fade-in {
+    animation: fade 180ms ease-out both;
+  }
+  .draw {
+    stroke-dasharray: var(--len, 1000);
+    stroke-dashoffset: var(--len, 1000);
+    animation: draw 900ms var(--ease-spring) 80ms forwards;
+  }
+  .arc {
+    transition: stroke-dashoffset 800ms var(--ease-spring);
+  }
+
+  /* ── PR celebration: gold shimmer + confetti */
+  .pr-shimmer {
+    background: linear-gradient(
+      100deg,
+      color-mix(in oklab, var(--gold) 70%, #000) 0%,
+      var(--gold) 30%,
+      #fff7d6 48%,
+      var(--gold) 66%,
+      color-mix(in oklab, var(--gold) 70%, #000) 100%
+    );
+    background-size: 220% 100%;
+    color: #1c1503;
+    animation: shimmer 1.8s linear infinite;
+  }
+  .confetti-bit {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 7px;
+    height: 12px;
+    border-radius: 1px;
+    opacity: 0;
+    animation: confetti 1200ms var(--ease-spring) forwards;
+  }
+
+  /* ── Hydration wave */
+  .wave {
+    animation: wave 5s linear infinite;
+  }
+  .wave-slow {
+    animation: wave 8s linear infinite reverse;
+  }
+
+
+  /* ── Bespoke icon motion (CadenceIcons): runs on hover of the nearest control, or always with .ci-live */
+  .ci {
+    flex-shrink: 0;
+    overflow: visible;
+  }
+  .ci-anim {
+    transform-box: view-box;
+    transform-origin: 12px 12px;
+    animation-duration: 2.6s;
+    animation-timing-function: var(--ease-spring);
+    animation-iteration-count: infinite;
+    animation-play-state: paused;
+  }
+  a:hover .ci-anim,
+  button:hover .ci-anim,
+  [role="tab"]:hover .ci-anim,
+  .ci-live .ci-anim,
+  .ci:hover .ci-anim {
+    animation-play-state: running;
+  }
+  .ci-orbit {
+    animation-name: ci-spin;
+    animation-duration: 9s;
+    animation-timing-function: linear;
+  }
+  .ci-breathe {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation-name: ci-breathe;
+  }
+  .ci-rays {
+    animation-name: ci-rays;
+  }
+  .ci-twinkle {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation-name: ci-twinkle;
+    animation-duration: 2.2s;
+  }
+  .ci-sway {
+    transform-box: fill-box;
+    transform-origin: 0% 100%;
+    animation-name: ci-sway;
+    animation-duration: 2.2s;
+  }
+  .ci-beat {
+    transform-box: fill-box;
+    transform-origin: 50% 100%;
+    animation-name: ci-beat;
+    animation-duration: 1.4s;
+  }
+  .ci-blink {
+    animation-name: ci-blink;
+    animation-duration: 1.2s;
+    animation-timing-function: steps(2, jump-none);
+  }
+  .ci-flicker {
+    transform-box: fill-box;
+    transform-origin: 50% 100%;
+    animation-name: ci-flicker;
+    animation-duration: 1.5s;
+  }
+  .ci-steam {
+    animation-name: ci-steam;
+    animation-duration: 2.4s;
+  }
+  .ci-drift {
+    animation-name: ci-drift;
+    animation-duration: 2s;
+    animation-timing-function: ease-in-out;
+  }
+  .ci-rise {
+    animation-name: ci-rise;
+    animation-duration: 1.8s;
+  }
+  .ci-trace {
+    stroke-dasharray: 22;
+    animation-name: ci-trace;
+    animation-duration: 2.4s;
+  }
+
+  /* ── Tactile press: anything interactive gives a little under the finger */
+  .tactile {
+    transition:
+      transform 160ms var(--ease-spring),
+      border-color 160ms ease-out,
+      box-shadow 200ms ease-out;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .tactile:hover {
+    border-color: var(--line-strong);
+  }
+  .tactile:active {
+    transform: scale(0.98);
+  }
+
+  /* ── Celebration burst (Celebrate.tsx) */
+  .burst-ring {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 22px;
+    height: 22px;
+    margin: -11px 0 0 -11px;
+    border-radius: 50%;
+    border: 2px solid var(--gold);
+    opacity: 0;
+    animation: burst-ring 760ms var(--ease-spring) forwards;
+  }
+  .burst-ring-2 {
+    animation-delay: 110ms;
+    border-width: 1px;
+  }
+  .burst-bits {
+    position: absolute;
+    left: 0;
+    top: 0;
+  }
+  .burst-label {
+    position: absolute;
+    left: 0;
+    top: 0;
+    transform: translate(-50%, -50%);
+    padding: 0.32rem 0.8rem;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+    box-shadow: var(--shadow-pill);
+    animation:
+      burst-label 1800ms var(--ease-spring) forwards,
+      shimmer 1.8s linear infinite;
+  }
+
+  /* ── Hydration vessel: liquid that rises with a spring and sloshes when poured into */
+  .vessel-liquid {
+    transition: transform 900ms var(--ease-bounce);
+  }
+  .vessel-slosh {
+    transform-box: view-box;
+    transform-origin: 36px 98px;
+  }
+  .vessel-slosh[data-slosh="true"] {
+    animation: slosh 1100ms var(--ease-spring);
+  }
+  .vessel-drop {
+    animation: drop 520ms cubic-bezier(0.5, 0, 0.9, 0.6) forwards;
+  }
+  .vessel-bubble {
+    animation: bubble 2.8s ease-in infinite;
+  }
+
+  /* ── Barbell plates: spring on, slide off */
+  .plate-in {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: plate-in 420ms var(--ease-bounce) both;
+  }
+  .plate-btn {
+    transition: transform 180ms var(--ease-bounce);
+    -webkit-tap-highlight-color: transparent;
+  }
+  .plate-btn:hover {
+    transform: translateY(-3px);
+  }
+  .plate-btn:active {
+    transform: scale(0.92);
+  }
+
+  /* ── Scrubbable charts: the tooltip follows on a spring */
+  .chart-tip {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 5;
+    pointer-events: none;
+    padding: 0.45rem 0.65rem;
+    border-radius: 10px;
+    background: var(--ink);
+    color: var(--bg);
+    font-size: 11.5px;
+    line-height: 1.4;
+    white-space: nowrap;
+    box-shadow: var(--shadow-pill);
+    transition:
+      transform 220ms var(--ease-spring),
+      opacity 140ms ease-out;
+    will-change: transform;
+  }
+  .chart-tip .num-unknown {
+    color: inherit;
+    border-color: currentColor;
+  }
+  .scrub {
+    cursor: crosshair;
+    touch-action: pan-y;
+  }
+
+  /* ── Muscle map */
+  .muscle {
+    cursor: pointer;
+    transition:
+      fill 200ms ease-out,
+      stroke 160ms ease-out,
+      transform 220ms var(--ease-bounce);
+    transform-box: fill-box;
+    transform-origin: center;
+    outline: none;
+  }
+  .muscle:hover,
+  .muscle:focus-visible {
+    stroke: var(--ink);
+    stroke-width: 1.6;
+    transform: scale(1.035);
+  }
+  .muscle[data-on="true"] {
+    stroke: var(--ink);
+    stroke-width: 2;
+  }
+
+  /* ── Voice bars */
+  .vbar {
+    transition: height 80ms linear, y 80ms linear;
+  }
+  .thinking-dot {
+    animation: thinking 1.1s ease-in-out infinite;
+  }
+}
+
+@keyframes skel {
+  to {
+    background-position: -200% 0;
+  }
+}
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: scale(0.88);
+  }
+}
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes sheet-right {
+  from {
+    transform: translateX(28px);
+    opacity: 0;
+  }
+}
+@keyframes sheet-up {
+  from {
+    transform: translateY(28px);
+    opacity: 0;
+  }
+}
+@keyframes draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes orb-pulse {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.85;
+  }
+  70%,
+  100% {
+    transform: scale(1.28);
+    opacity: 0;
+  }
+}
+@keyframes now-pulse {
+  50% {
+    box-shadow: 0 0 0 9px color-mix(in oklab, var(--cobalt) 0%, transparent);
+  }
+}
+@keyframes shimmer {
+  to {
+    background-position: -220% 0;
+  }
+}
+@keyframes confetti {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) rotate(var(--rot));
+  }
+}
+@keyframes wave {
+  to {
+    transform: translateX(-50%);
+  }
+}
+@keyframes thinking {
+  0%,
+  80%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+@keyframes ring-drain {
+  to {
+    stroke-dashoffset: var(--len);
+  }
+}
+
+
+@keyframes ci-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes ci-breathe {
+  50% {
+    transform: scale(1.16);
+  }
+}
+@keyframes ci-rays {
+  50% {
+    opacity: 0.35;
+    transform: translateY(-1px);
+  }
+}
+@keyframes ci-twinkle {
+  0%,
+  100% {
+    transform: scale(1) rotate(0deg);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(0.55) rotate(45deg);
+    opacity: 0.5;
+  }
+}
+@keyframes ci-sway {
+  50% {
+    transform: rotate(-9deg);
+  }
+}
+@keyframes ci-beat {
+  0%,
+  100% {
+    transform: scaleY(1);
+  }
+  40% {
+    transform: scaleY(0.55);
+  }
+}
+@keyframes ci-blink {
+  50% {
+    opacity: 0.15;
+  }
+}
+@keyframes ci-flicker {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(0.9, 1.12);
+  }
+  70% {
+    transform: scale(1.06, 0.94);
+  }
+}
+@keyframes ci-steam {
+  0% {
+    opacity: 0;
+    transform: translateY(1.5px);
+  }
+  40% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+}
+@keyframes ci-drift {
+  50% {
+    transform: translateX(-1.6px);
+  }
+}
+@keyframes ci-rise {
+  50% {
+    transform: translate(1.5px, -1.5px);
+  }
+}
+@keyframes ci-trace {
+  from {
+    stroke-dashoffset: 22;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes burst-ring {
+  0% {
+    opacity: 0.95;
+    transform: scale(0.4);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(8.5);
+  }
+}
+@keyframes burst-label {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -30%) scale(0.7);
+  }
+  14% {
+    opacity: 1;
+    transform: translate(-50%, -150%) scale(1.06);
+  }
+  22% {
+    transform: translate(-50%, -150%) scale(1);
+  }
+  78% {
+    opacity: 1;
+    transform: translate(-50%, -175%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -215%) scale(0.96);
+  }
+}
+@keyframes slosh {
+  0% {
+    transform: rotate(0deg) scaleY(1);
+  }
+  14% {
+    transform: rotate(-7deg) scaleY(1.05);
+  }
+  34% {
+    transform: rotate(5.5deg) scaleY(0.98);
+  }
+  54% {
+    transform: rotate(-3.5deg) scaleY(1.02);
+  }
+  74% {
+    transform: rotate(2deg);
+  }
+  100% {
+    transform: rotate(0deg) scaleY(1);
+  }
+}
+@keyframes drop {
+  0% {
+    opacity: 0;
+    transform: translateY(-34px) scale(0.6);
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.9;
+    transform: translateY(var(--fall, 60px)) scale(1);
+  }
+}
+@keyframes bubble {
+  0% {
+    opacity: 0;
+    transform: translateY(0) scale(0.6);
+  }
+  20% {
+    opacity: 0.7;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-46px) scale(1.1);
+  }
+}
+@keyframes plate-in {
+  0% {
+    opacity: 0;
+    transform: translateX(34px) scaleY(0.82);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scaleY(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+  .draw {
+    stroke-dashoffset: 0;
+  }
+  .confetti-bit,
+  .burst-ring,
+  .vessel-drop,
+  .vessel-bubble {
+    display: none !important;
+  }
+  .burst-label {
+    animation: none !important;
+    transform: translate(-50%, -160%);
+    opacity: 1;
+  }
+  .ci-anim {
+    animation: none !important;
+  }
+  .orb-orbit {
+    animation: none !important;
+  }
+}
+
+/* Safe areas for the installed PWA */
+.safe-b {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.safe-t {
+  padding-top: env(safe-area-inset-top);
+}

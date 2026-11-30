@@ -1,0 +1,678 @@
+'use client';
+
+import { ArrowLeft, ArrowRight, Copy, Loader2, Pencil, Play, Plus, Trash2, X } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { api, notifyDataChanged, type TrainingOverviewDto } from '../../lib/client/api';
+import { daysBetween, fmt, fmtDate, fmtDuration, fmtTrim, localDate, titleCase } from '../../lib/client/format';
+import { linear, linePath, extent } from '../../lib/client/geometry';
+import { useApi } from '../../lib/client/hooks';
+import { groupsForExercise, MUSCLE_LABEL, MUSCLES, muscleLoad, type Muscle } from '../../lib/client/muscles';
+import { ScrubChart } from '../charts/Scrub';
+import { useCoach } from '../coach/CoachProvider';
+import { IconCoach, PR_LABEL, PrMedal, type PrFlagKind } from '../ui/CadenceIcons';
+import { Num } from '../ui/Num';
+import { useToast } from '../ui/Toast';
+import { cx, EmptyState, Field, InlineError, Sheet } from '../ui/kit';
+import { CycleWheel } from './CycleWheel';
+import { MuscleMap } from './MuscleMap';
+
+type Template = NonNullable<TrainingOverviewDto['template']>;
+type TemplateDay = Template['days'][number];
+
+interface Planned {
+  name: string;
+  sets: number | null;
+  reps: number | null;
+}
+
+function plannedOf(day: TemplateDay): Planned[] {
+  return day.planned_exercises.flatMap((p) => {
+    if (typeof p !== 'object' || p === null) return [];
+    const rec = p as { exercise_slug?: unknown; sets?: unknown; reps?: unknown };
+    if (typeof rec.exercise_slug !== 'string') return [];
+    return [{ name: titleCase(rec.exercise_slug.replace(/-/g, ' ')), sets: typeof rec.sets === 'number' ? rec.sets : null, reps: typeof rec.reps === 'number' ? rec.reps : null }];
+  });
+}
+
+// ─────────────────────────────────────────────────────────────── start
+
+export function StartCard({ overview, onStarted }: { overview: TrainingOverviewDto; onStarted: (sessionId: string) => void }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [overload, setOverload] = useState(2.5);
+  const next = overview.next_planned;
+  const day = overview.template?.days.find((d) => d.id === next?.template_day_id) ?? null;
+  const planned = day ? plannedOf(day) : [];
+  const lastDone = overview.recent_sessions.find((s) => s.status === 'completed') ?? null;
+
+  const start = async (key: string, input: Parameters<typeof api.workouts.start>[0], title: string) => {
+    setBusy(key);
+    try {
+      const res = await api.workouts.start(input);
+      notifyDataChanged();
+      toast.push({ title, detail: 'Rest timer and plate loader are ready', tone: 'ok' });
+      onStarted(res.session.id);
+    } catch (error) {
+      toast.fail("Couldn't start the session", error);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="kinetic overflow-hidden rounded-[28px] border border-line bg-bg text-ink">
+      <div className="grid gap-px bg-line md:grid-cols-12">
+        <div className="bg-bg px-5 py-6 sm:px-7 md:col-span-7">
+          <p className="eyebrow !text-accent">
+            Next up
+            {next ? (
+              <span className="num ml-2 text-ink-3">
+                cycle {next.cycle_number} · session {next.cycle_position}/{next.cycle_length}
+              </span>
+            ) : null}
+          </p>
+          <h2 className="kin mt-1 text-[64px] leading-[0.88] sm:text-[84px]">{next?.day_name ?? 'Open session'}</h2>
+          <p className="mt-2 max-w-[46ch] text-[14px] leading-snug text-ink-2">
+            {next
+              ? `${next.focus ?? 'No focus set'} · ${next.planned_exercise_count} exercise${next.planned_exercise_count === 1 ? '' : 's'}${next.estimated_duration_min ? ` · about ${next.estimated_duration_min} min` : ''}. The rotation moves by sequence — a rest day never skips a session.`
+              : 'No rotation is set up yet. Start an open session, or build a rotation below.'}
+          </p>
+          <div className="mt-5 flex flex-wrap gap-2">
+            {next ? (
+              <button type="button" className="btn btn-primary tactile h-14 px-6 !text-[16px]" disabled={busy !== null} onClick={() => void start('next', { next_planned: true }, `${next.day_name} started`)}>
+                {busy === 'next' ? <Loader2 size={18} className="animate-spin" /> : <Play size={18} fill="currentColor" />} Start {next.day_name}
+              </button>
+            ) : null}
+            <button type="button" className={cx('btn tactile h-14 px-5', !next && 'btn-primary')} disabled={busy !== null} onClick={() => void start('open', { ad_hoc_title: 'Open session' }, 'Open session started')}>
+              {busy === 'open' ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />} Open session
+            </button>
+          </div>
+        </div>
+
+        <div className="bg-bg px-5 py-6 sm:px-7 md:col-span-5">
+          {planned.length > 0 ? (
+            <>
+              <p className="eyebrow">On the plan</p>
+              <ol className="mt-2 space-y-1.5">
+                {planned.map((p, i) => (
+                  <li key={`${p.name}-${i}`} className="flex items-baseline justify-between gap-3 border-b border-line pb-1.5 text-[14px] last:border-b-0">
+                    <span className="min-w-0 truncate">{p.name}</span>
+                    <span className="num shrink-0 text-ink-2">
+                      {p.sets ?? '—'} × {p.reps ?? '—'}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </>
+          ) : (
+            <p className="text-[13px] text-ink-3">No planned exercises for this day — log freely.</p>
+          )}
+          {lastDone ? (
+            <div className="mt-4 rounded-2xl border border-dashed border-line p-3">
+              <p className="eyebrow !text-[10px]">Clone previous session</p>
+              <p className="mt-1 text-[13px] text-ink-2">
+                {lastDone.title ?? 'Session'} · {fmtDate(lastDone.local_date)} · <span className="num">{lastDone.set_count}</span> sets
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {[0, 2.5, 5].map((kg) => (
+                  <button key={kg} type="button" data-on={overload === kg} className="pill num" onClick={() => setOverload(kg)}>
+                    {kg === 0 ? 'same load' : `+${kg} kg`}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="btn btn-sm tactile ml-auto"
+                  disabled={busy !== null}
+                  onClick={() => void start('clone', { clone_session_id: lastDone.id, overload_kg: overload }, `Cloned ${lastDone.title ?? 'session'}${overload ? ` at +${overload} kg` : ''}`)}
+                >
+                  {busy === 'clone' ? <Loader2 size={13} className="animate-spin" /> : <Copy size={13} />} Clone & start
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────── muscle heatmap
+
+interface Freshness {
+  date: string;
+  exercises: string[];
+}
+
+export function MuscleSection({ overview, selected, onSelect }: { overview: TrainingOverviewDto; selected: Muscle | null; onSelect: (m: Muscle | null) => void }) {
+  const coach = useCoach();
+  const load = useMemo(() => muscleLoad(overview.weekly_sets_by_muscle, overview.muscle_volume_7d), [overview.weekly_sets_by_muscle, overview.muscle_volume_7d]);
+  const recentIds = overview.recent_sessions.filter((s) => s.status === 'completed').slice(0, 5).map((s) => s.id);
+  const detail = useApi(recentIds.length > 0 ? `training-recent:${recentIds.join(',')}` : null, () => Promise.all(recentIds.map((id) => api.workouts.get(id))));
+
+  // Name-matched estimate of when each group was last trained, from the last five sessions.
+  const fresh = useMemo(() => {
+    const out = new Map<Muscle, Freshness>();
+    for (const session of [...(detail.data ?? [])].sort((a, b) => b.local_date.localeCompare(a.local_date))) {
+      for (const block of session.blocks) {
+        for (const group of groupsForExercise(block.exercise_name)) {
+          const entry = out.get(group);
+          if (!entry) out.set(group, { date: session.local_date, exercises: [block.exercise_name] });
+          else if (entry.date === session.local_date && !entry.exercises.includes(block.exercise_name)) entry.exercises.push(block.exercise_name);
+        }
+      }
+    }
+    return out;
+  }, [detail.data]);
+
+  const today = localDate();
+  const max = Math.max(1, ...MUSCLES.map((m) => load.sets[m]));
+  const total = MUSCLES.reduce((n, m) => n + load.sets[m], 0);
+  const sel = selected;
+  const f = sel ? fresh.get(sel) : undefined;
+  const daysSince = f ? daysBetween(f.date, today) : null;
+
+  return (
+    <div className="grid gap-6 lg:grid-cols-12">
+      <div className="panel px-4 py-5 lg:col-span-5">
+        <MuscleMap sets={load.sets} selected={selected} onSelect={onSelect} />
+        <p className="mt-3 text-center text-[11.5px] leading-snug text-ink-3">
+          Fill = working sets in the last 7 days. Tap a muscle to inspect it. A dashed outline means nothing was recorded — not that it was skipped.
+        </p>
+      </div>
+
+      <div className="lg:col-span-7">
+        {sel ? (
+          <div className="panel rise px-5 py-5" key={sel}>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="eyebrow">Inspecting</p>
+                <h3 className="display mt-0.5 text-[34px] leading-none">{MUSCLE_LABEL[sel]}</h3>
+              </div>
+              <button type="button" className="btn btn-quiet btn-icon btn-sm" aria-label="Clear the muscle filter" onClick={() => onSelect(null)}>
+                <X size={15} />
+              </button>
+            </div>
+            <dl className="mt-4 grid grid-cols-3 gap-3">
+              <Stat label="Sets · 7 d">
+                <Num value={load.sets[sel]} />
+              </Stat>
+              <Stat label="Tonnage · 7 d">
+                <Num value={load.volume[sel]} unit="kg" unknownTip="The server did not report volume per muscle" />
+              </Stat>
+              <Stat label="Last trained">
+                <Num value={daysSince} unit={daysSince === 1 ? 'day ago' : 'days ago'} estimated why="Estimated by matching exercise names from your last five sessions to this muscle group" unknownTip={detail.loading ? 'Loading recent sessions…' : 'Not found in your last five sessions'} />
+              </Stat>
+            </dl>
+            <p className="mt-3 text-[12.5px] leading-snug text-ink-2">
+              {f ? (
+                <>
+                  {fmtDate(f.date)} · {f.exercises.join(', ')}.{' '}
+                  {daysSince !== null && daysSince <= 1 ? 'Trained very recently — still recovering.' : daysSince !== null && daysSince >= 4 ? 'Four or more days out — fresh.' : 'Two to three days out — likely ready.'}
+                </>
+              ) : detail.error ? (
+                'Recent sessions could not be loaded, so freshness is unknown.'
+              ) : (
+                'No name-matched exercise in the sessions on hand, so freshness is unknown rather than assumed.'
+              )}{' '}
+              Tonnage is attributed by the server to each exercise&apos;s primary movers.
+            </p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <button
+                type="button"
+                className="btn btn-primary tactile"
+                onClick={() =>
+                  coach.ask(
+                    `My ${MUSCLE_LABEL[sel].toLowerCase()} had ${load.sets[sel]} working sets${load.volume[sel] !== null ? ` and ${fmt(load.volume[sel] ?? 0)} kg of volume` : ''} in the last 7 days${daysSince !== null ? `, last trained about ${daysSince} day${daysSince === 1 ? '' : 's'} ago` : ''}. Is that enough, and what should I add next session?`,
+                    'strength',
+                  )
+                }
+              >
+                <IconCoach size={16} /> Ask Coach about {MUSCLE_LABEL[sel].toLowerCase()}
+              </button>
+              <button type="button" className="btn tactile" onClick={() => coach.runInstrument('finisher', sel)}>
+                Build a {MUSCLE_LABEL[sel].toLowerCase()} finisher
+              </button>
+            </div>
+            <p className="mt-3 text-[11.5px] text-ink-3">The trophy shelf below is filtered to {MUSCLE_LABEL[sel].toLowerCase()} while this is selected.</p>
+          </div>
+        ) : (
+          <div>
+            <ul className="space-y-1.5">
+              {[...MUSCLES]
+                .sort((a, b) => load.sets[b] - load.sets[a])
+                .map((m) => (
+                  <li key={m}>
+                    <button type="button" className="tactile flex w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left hover:bg-surface" onClick={() => onSelect(m)}>
+                      <span className="w-[92px] shrink-0 text-[13.5px] font-medium">{MUSCLE_LABEL[m]}</span>
+                      <span className="relative h-2.5 flex-1 overflow-hidden rounded-full bg-sunk">
+                        <span className="absolute inset-y-0 left-0 rounded-full bg-accent transition-[width] duration-500" style={{ width: `${(load.sets[m] / max) * 100}%` }} />
+                      </span>
+                      <span className="num w-[58px] shrink-0 text-right text-[13px] text-ink-2">
+                        {load.sets[m]} <span className="text-[10.5px] text-ink-3">sets</span>
+                      </span>
+                    </button>
+                  </li>
+                ))}
+            </ul>
+            <p className="mt-3 text-[12px] leading-snug text-ink-3">
+              <span className="num">{total}</span> working sets across the map this week
+              {load.other.length > 0 ? ` · also recorded: ${load.other.map(([k, n]) => `${k.replace(/_/g, ' ')} ${n}`).join(', ')}` : ''}.
+            </p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Stat({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <dt className="eyebrow !text-[10px]">{label}</dt>
+      <dd className="mt-1 text-[24px] font-semibold leading-none text-ink">{children}</dd>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────── rotating cycle planner
+
+interface EditDay {
+  name: string;
+  focus: string;
+  source: TemplateDay | null;
+}
+
+export function CyclePlanner({ overview, onStarted }: { overview: TrainingOverviewDto; onStarted: (sessionId: string) => void }) {
+  const toast = useToast();
+  const template = overview.template;
+  const [picked, setPicked] = useState<number | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+
+  const day = template?.days.find((d) => d.cycle_position === (picked ?? template.next_cycle_position)) ?? null;
+  const isNext = day !== null && template !== null && day.cycle_position === template.next_cycle_position;
+
+  const act = async (key: string, fn: () => Promise<unknown>, title: string) => {
+    setBusy(key);
+    try {
+      await fn();
+      notifyDataChanged();
+      toast.push({ title, tone: 'ok' });
+      setPicked(null);
+    } catch (error) {
+      toast.fail('The rotation was not changed', error);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (!template) {
+    return (
+      <>
+        <EmptyState title="No rotation yet">
+          A rotation is a sequence of sessions spread over a span of days — six sessions over fourteen days, for example. It advances when you finish a session, so a missed day never skips one.
+          <span className="mt-3 block">
+            <button type="button" className="btn btn-primary" onClick={() => setEditing(true)}>
+              <Plus size={15} /> Build a rotation
+            </button>
+          </span>
+        </EmptyState>
+        <RotationEditor open={editing} onClose={() => setEditing(false)} template={null} />
+      </>
+    );
+  }
+
+  return (
+    <div className="grid items-start gap-6 md:grid-cols-12">
+      <div className="md:col-span-5">
+        <CycleWheel
+          days={template.days.map((d) => ({ position: d.cycle_position, name: d.name, focus: d.focus }))}
+          next={template.next_cycle_position}
+          picked={picked}
+          onPick={(p) => setPicked(p === picked ? null : p)}
+          size={250}
+          center={
+            <>
+              <span className="num text-[30px] font-semibold leading-none text-ink">
+                {template.cycle_length}
+                <span className="text-ink-3">/{template.cycle_span_days}</span>
+              </span>
+              <span className="mt-1 text-[10.5px] font-bold uppercase tracking-[0.12em] text-ink-3">sessions / days</span>
+            </>
+          }
+        />
+        <p className="mt-2 text-center text-[11.5px] text-ink-3">Tap a segment to inspect or start that day.</p>
+      </div>
+
+      <div className="md:col-span-7">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div>
+            <p className="eyebrow">
+              {template.name} · cycle <span className="num">{template.cycle_number}</span>
+            </p>
+            <h3 className="display mt-0.5 text-[30px] leading-none">
+              {day ? (
+                <>
+                  <span className="num text-ink-3">{day.cycle_position}.</span> {day.name}
+                </>
+              ) : (
+                'Rotation'
+              )}
+            </h3>
+          </div>
+          <button type="button" className="btn btn-quiet btn-sm" onClick={() => setEditing(true)}>
+            <Pencil size={13} /> Edit rotation
+          </button>
+        </div>
+        {day ? (
+          <>
+            <p className="mt-1.5 text-[13.5px] text-ink-2">
+              {day.focus ?? 'No focus set'}
+              {day.estimated_duration_min ? ` · about ${day.estimated_duration_min} min` : ''}
+              {isNext ? ' · next in sequence' : day.cycle_position < template.next_cycle_position ? ' · done this cycle' : ' · later this cycle'}
+            </p>
+            {plannedOf(day).length > 0 ? (
+              <ul className="mt-3 flex flex-wrap gap-1.5">
+                {plannedOf(day).map((p, i) => (
+                  <li key={`${p.name}-${i}`} className="chip !h-auto !py-1">
+                    {p.name}{' '}
+                    <span className="num opacity-70">
+                      {p.sets ?? '—'}×{p.reps ?? '—'}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            <div className="mt-4 flex flex-wrap gap-2">
+              {overview.active_session ? null : (
+                <button
+                  type="button"
+                  className="btn btn-ink tactile"
+                  disabled={busy !== null}
+                  onClick={() =>
+                    void act(
+                      'start',
+                      async () => {
+                        const res = await api.workouts.start(isNext ? { next_planned: true } : { template_day_id: day.id });
+                        onStarted(res.session.id);
+                      },
+                      `${day.name} started`,
+                    )
+                  }
+                >
+                  {busy === 'start' ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} fill="currentColor" />} Start {day.name}
+                </button>
+              )}
+              {!isNext ? (
+                <button type="button" className="btn tactile" disabled={busy !== null} onClick={() => void act('set', () => api.templates.update(template.id, { set_next_cycle_position: day.cycle_position }), `${day.name} is now next`)}>
+                  Make this next
+                </button>
+              ) : null}
+              <button type="button" className="btn btn-quiet" disabled={busy !== null} onClick={() => void act('prev', () => api.templates.update(template.id, { advance: 'previous' }), 'Moved back one session')} title="Repeat the previous session">
+                <ArrowLeft size={14} /> Back one
+              </button>
+              <button type="button" className="btn btn-quiet" disabled={busy !== null} onClick={() => void act('next', () => api.templates.update(template.id, { advance: 'next' }), 'Skipped ahead one session')} title="Skip this session without logging it">
+                Skip one <ArrowRight size={14} />
+              </button>
+            </div>
+          </>
+        ) : null}
+        <p className="mt-4 border-t border-line pt-3 text-[12px] leading-snug text-ink-3">
+          {template.drift_policy === 'sequence_preserving'
+            ? 'Sequence-preserving: the wheel only turns when a session is finished. Travel, illness and rest days stretch the cycle; they never drop a session.'
+            : template.drift_policy === 'calendar_locked'
+              ? 'Calendar-locked: sessions belong to fixed days of the span.'
+              : 'Catch-up window: a missed session can be made up within a few days before the cycle moves on.'}
+        </p>
+      </div>
+      <RotationEditor open={editing} onClose={() => setEditing(false)} template={template} />
+    </div>
+  );
+}
+
+function RotationEditor({ open, onClose, template }: { open: boolean; onClose: () => void; template: Template | null }) {
+  return (
+    <Sheet open={open} onClose={onClose} eyebrow="Rotating cycle planner" title={template ? 'Edit the rotation' : 'Build a rotation'} width={560}>
+      {open ? <RotationForm template={template} onClose={onClose} /> : null}
+    </Sheet>
+  );
+}
+
+const STARTER: [string, string][] = [
+  ['Upper A', 'Horizontal push / pull'],
+  ['Lower A', 'Squat pattern'],
+  ['Push', 'Chest, shoulders, triceps'],
+  ['Pull', 'Back and biceps'],
+  ['Lower B', 'Hinge pattern'],
+  ['Upper B', 'Vertical push / pull'],
+];
+
+function RotationForm({ template, onClose }: { template: Template | null; onClose: () => void }) {
+  const toast = useToast();
+  const [name, setName] = useState(template?.name ?? '6-in-14 rotation');
+  const [span, setSpan] = useState(template?.cycle_span_days ?? 14);
+  const [days, setDays] = useState<EditDay[]>(() => (template ? template.days.map((d) => ({ name: d.name, focus: d.focus ?? '', source: d })) : STARTER.map(([n, f]) => ({ name: n, focus: f, source: null }))));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const valid = name.trim().length > 0 && days.length > 0 && days.length <= span && days.every((d) => d.name.trim().length > 0);
+
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    const payloadDays = days.map((d) => ({
+      name: d.name.trim(),
+      focus: d.focus.trim() || null,
+      // Planned exercises ride along untouched so renaming a day never wipes its plan.
+      ...(d.source ? { planned_exercises: d.source.planned_exercises, estimated_duration_min: d.source.estimated_duration_min, day_offset: d.source.day_offset } : {}),
+    }));
+    try {
+      if (template) await api.templates.update(template.id, { name: name.trim(), days: payloadDays });
+      else await api.templates.create({ name: name.trim(), schedule_mode: 'rotating_cycle', cycle_span_days: span, days: payloadDays });
+      notifyDataChanged();
+      toast.push({ title: template ? 'Rotation updated' : 'Rotation created', detail: `${days.length} sessions over ${span} days`, tone: 'ok' });
+      onClose();
+    } catch (cause) {
+      setError(cause);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-3 gap-3">
+        <div className="col-span-2">
+          <Field label="Name">
+            <input className="input" value={name} maxLength={120} onChange={(e) => setName(e.target.value)} />
+          </Field>
+        </div>
+        <Field label="Span (days)" hint={template ? 'Fixed once created' : undefined}>
+          <input className="input input-num" inputMode="numeric" value={span} disabled={template !== null} onChange={(e) => setSpan(Math.max(1, Math.min(56, Number(e.target.value.replace(/\D/g, '')) || 1)))} />
+        </Field>
+      </div>
+
+      <div>
+        <div className="mb-2 flex items-center justify-between">
+          <span className="label !mb-0">
+            Sessions, in order · <span className="num">{days.length}</span> over <span className="num">{span}</span> days
+          </span>
+          <button type="button" className="btn btn-quiet btn-sm" disabled={days.length >= Math.min(28, span)} onClick={() => setDays((list) => [...list, { name: `Session ${list.length + 1}`, focus: '', source: null }])}>
+            <Plus size={13} /> Add session
+          </button>
+        </div>
+        <ol className="space-y-2">
+          {days.map((d, i) => (
+            <li key={i} className="flex items-center gap-2">
+              <span className="num w-5 shrink-0 text-[12px] text-ink-3">{i + 1}</span>
+              <input className="input input-sm !w-[34%]" aria-label={`Session ${i + 1} name`} value={d.name} maxLength={80} onChange={(e) => setDays((list) => list.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
+              <input className="input input-sm min-w-0 flex-1" aria-label={`Session ${i + 1} focus`} placeholder="Focus" value={d.focus} maxLength={120} onChange={(e) => setDays((list) => list.map((x, j) => (j === i ? { ...x, focus: e.target.value } : x)))} />
+              <button type="button" className="btn btn-quiet btn-icon btn-sm shrink-0" aria-label={`Remove session ${i + 1}`} disabled={days.length <= 1} onClick={() => setDays((list) => list.filter((_, j) => j !== i))}>
+                <Trash2 size={13} />
+              </button>
+            </li>
+          ))}
+        </ol>
+        {days.length > span ? <p className="mt-2 text-[12px] text-attn">A rotation cannot hold more sessions than days in its span.</p> : null}
+      </div>
+      {error ? <InlineError error={error} /> : null}
+      <button type="button" className="btn btn-primary btn-lg w-full" disabled={!valid || busy} onClick={() => void save()}>
+        {busy ? <Loader2 size={16} className="animate-spin" /> : null} {template ? 'Save rotation' : 'Create rotation'}
+      </button>
+      <p className="text-[12px] leading-snug text-ink-3">Planned exercises on existing sessions are kept. The rotation advances when a session is finished, never by the calendar.</p>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────── PR trophy shelf
+
+const FLAG_ORDER: PrFlagKind[] = ['e1rm', 'load', 'reps_at_load', 'volume'];
+
+export function TrophyShelf({ overview, filter }: { overview: TrainingOverviewDto; filter: Muscle | null }) {
+  const groups = useMemo(() => {
+    const byExercise = new Map<string, { id: string; name: string; records: TrainingOverviewDto['personal_records']; latest: string }>();
+    for (const pr of overview.personal_records) {
+      const entry = byExercise.get(pr.exercise_id) ?? { id: pr.exercise_id, name: pr.exercise_name, records: [], latest: pr.achieved_on };
+      entry.records.push(pr);
+      if (pr.achieved_on > entry.latest) entry.latest = pr.achieved_on;
+      byExercise.set(pr.exercise_id, entry);
+    }
+    for (const trend of overview.e1rm_trends ?? []) {
+      if (!byExercise.has(trend.exercise_id)) byExercise.set(trend.exercise_id, { id: trend.exercise_id, name: trend.exercise_name, records: [], latest: trend.points[trend.points.length - 1]?.date ?? '' });
+    }
+    return [...byExercise.values()].sort((a, b) => b.latest.localeCompare(a.latest));
+  }, [overview.personal_records, overview.e1rm_trends]);
+
+  const shown = filter ? groups.filter((g) => groupsForExercise(g.name).includes(filter)) : groups;
+  if (groups.length === 0) return <EmptyState title="The shelf is empty — for now">Personal records appear here the moment a set beats your best e1RM, load, reps at a load, or volume.</EmptyState>;
+  if (shown.length === 0) return <EmptyState title={`No records matched to ${filter ? MUSCLE_LABEL[filter].toLowerCase() : 'this filter'}`}>Matching is by exercise name. Clear the muscle selection to see every trophy.</EmptyState>;
+
+  return (
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      {shown.map((g) => {
+        const trend = overview.e1rm_trends?.find((t) => t.exercise_id === g.id)?.points ?? [];
+        const best = g.records.find((r) => r.flag === 'e1rm') ?? g.records[0];
+        return (
+          <article key={g.id} className="panel tactile px-4 py-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h4 className="truncate text-[14.5px] font-semibold text-ink">{g.name}</h4>
+                <p className="text-[11.5px] text-ink-3">{g.latest ? `Latest ${fmtDate(g.latest)}` : 'No record yet'}</p>
+              </div>
+              <div className="flex shrink-0 -space-x-1">
+                {FLAG_ORDER.filter((flag) => g.records.some((r) => r.flag === flag)).map((flag) => (
+                  <span key={flag} title={PR_LABEL[flag]}>
+                    <PrMedal flag={flag} size={24} live />
+                  </span>
+                ))}
+              </div>
+            </div>
+            {best ? (
+              <p className="mt-2 text-[26px] font-semibold leading-none text-ink">
+                <Num value={best.value} decimals={best.unit === 'reps' ? 0 : 1} unit={best.unit} estimated={best.flag === 'e1rm'} why="Estimated one-rep max (Epley) from the best set" />
+                <span className="ml-2 text-[11px] font-medium uppercase tracking-[0.1em] text-ink-3">{PR_LABEL[best.flag]}</span>
+              </p>
+            ) : null}
+            <E1rmSpark points={trend} name={g.name} />
+            {g.records.length > 1 ? (
+              <ul className="mt-2 flex flex-wrap gap-1.5">
+                {g.records
+                  .filter((r) => r !== best)
+                  .map((r) => (
+                    <li key={`${r.flag}-${r.set_id}`} className="chip chip-gold num">
+                      {PR_LABEL[r.flag]} {fmtTrim(r.value, 1)} {r.unit}
+                    </li>
+                  ))}
+              </ul>
+            ) : null}
+          </article>
+        );
+      })}
+    </div>
+  );
+}
+
+function E1rmSpark({ points, name }: { points: readonly { date: string; e1rm_kg: number }[]; name: string }) {
+  const W = 240;
+  const H = 54;
+  if (points.length < 2) {
+    return <p className="mt-3 border-t border-dashed border-line pt-2 text-[11.5px] text-ink-3">{points.length === 1 ? 'One data point so far — a trend needs two sessions.' : 'No e1RM history yet.'}</p>;
+  }
+  const [lo, hi] = extent(points.map((p) => p.e1rm_kg), 0.18, 1);
+  const x = linear([0, points.length - 1], [6, W - 6]);
+  const y = linear([lo, hi], [H - 7, 7]);
+  const pts = points.map((p, i) => ({ x: x(i), y: y(p.e1rm_kg) }));
+  const first = points[0];
+  const last = points[points.length - 1];
+  return (
+    <div className="mt-3">
+      <ScrubChart
+        width={W}
+        height={H}
+        xs={pts.map((p) => p.x)}
+        label={`${name} estimated one-rep max over ${points.length} sessions`}
+        tipY={-34}
+        tip={(i) => {
+          const p = points[i];
+          return p ? (
+            <>
+              <span className="opacity-70">{fmtDate(p.date)}</span> · <span className="num font-semibold">~{fmtTrim(p.e1rm_kg, 1)} kg</span>
+            </>
+          ) : null;
+        }}
+      >
+        {(active) => (
+          <>
+            <path d={linePath(pts)} fill="none" stroke="var(--gold)" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+            {pts.map((p, i) => (
+              <circle key={i} cx={p.x} cy={p.y} r={active === i ? 4.4 : 2.6} fill={active === i ? 'var(--gold)' : 'var(--bg)'} stroke="var(--gold)" strokeWidth={1.5} style={{ transition: 'r 160ms var(--ease-bounce)' }} />
+            ))}
+            {active !== null && pts[active] ? <line x1={pts[active].x} x2={pts[active].x} y1={2} y2={H - 2} stroke="var(--ink-3)" strokeWidth={0.8} strokeDasharray="2 3" /> : null}
+          </>
+        )}
+      </ScrubChart>
+      {first && last ? (
+        <p className="mt-1 flex justify-between text-[10.5px] text-ink-3">
+          <span>{fmtDate(first.date)}</span>
+          <span className="num">
+            {last.e1rm_kg >= first.e1rm_kg ? '+' : '−'}
+            {fmtTrim(Math.abs(last.e1rm_kg - first.e1rm_kg), 1)} kg e1RM
+          </span>
+          <span>{fmtDate(last.date)}</span>
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────── recent sessions
+
+export function RecentSessions({ overview }: { overview: TrainingOverviewDto }) {
+  if (overview.recent_sessions.length === 0) return <EmptyState title="No sessions yet">Finished sessions land here with their sets, volume and records.</EmptyState>;
+  return (
+    <ul className="divide-y divide-line border-y border-line">
+      {overview.recent_sessions.map((s) => (
+        <li key={s.id} className="flex flex-wrap items-center gap-x-5 gap-y-1 py-2.5">
+          <span className="num w-[88px] shrink-0 text-[12.5px] text-ink-3">{fmtDate(s.local_date)}</span>
+          <span className="min-w-0 flex-1 truncate text-[14.5px] font-semibold text-ink">
+            {s.title ?? 'Session'}
+            {s.status !== 'completed' ? <span className="chip chip-dashed ml-2 align-middle">{s.status.replace(/_/g, ' ')}</span> : null}
+          </span>
+          <span className="num text-[13px] text-ink-2">
+            {s.set_count} <span className="text-[10.5px] text-ink-3">sets</span>
+          </span>
+          <span className="num text-[13px] text-ink-2">
+            {fmt(s.volume_kg)} <span className="text-[10.5px] text-ink-3">kg</span>
+          </span>
+          <span className="num w-[62px] text-right text-[13px] text-ink-2">{s.duration_s ? fmtDuration(s.duration_s) : <Num value={null} unknownTip="No duration recorded" />}</span>
+          {s.pr_count > 0 ? (
+            <span className="chip chip-gold num">
+              <PrMedal flag="e1rm" size={13} /> {s.pr_count}
+            </span>
+          ) : (
+            <span className="w-[46px]" aria-hidden />
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}

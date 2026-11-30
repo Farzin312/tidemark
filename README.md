@@ -1,4 +1,4 @@
-# Cadence *(Working Codename)* — AI-Native, Self-Hostable Fitness & Nutrition Platform
+# Tidemark *(formerly Cadence codename)* — AI-Native, Self-Hostable Fitness & Nutrition Platform
 
 > **Milestone 0 Complete (Pre-Scaffold Review Gate).** All product specifications, system architecture, 33-table PostgreSQL 16 schema, 19 MCP/agent tool contracts, 3 interactive visual design concepts, deterministic domain-math fixtures, AI adversarial evaluation plan, and independent cross-family security/consistency review are complete and verified on disk before writing application code.
 

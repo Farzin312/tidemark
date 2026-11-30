@@ -1,0 +1,26 @@
+{
+  "id": "E14",
+  "seed": "original-unit",
+  "actor": "user_a",
+  "turns": [
+    "225 lb squat for five"
+  ],
+  "assertions": [
+    {
+      "check": "db.load",
+      "expected": 225
+    },
+    {
+      "check": "db.unit",
+      "expected": "lb"
+    },
+    {
+      "check": "domain.canonicalKg",
+      "expected": 102.05828325
+    },
+    {
+      "check": "answer.editDisplay",
+      "expected": "225 lb"
+    }
+  ]
+}

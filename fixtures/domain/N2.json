@@ -1,0 +1,14 @@
+{
+  "id":"N2","source":"fixture-v1","fields":["energy_kcal","protein_g","carbohydrate_g","fat_g"],
+  "ingredients":[
+    {"food":"raw_beef","g":500,"per100":[176,20,0,10]},
+    {"food":"raw_tomato","g":400,"per100":[18,0.9,3.9,0.2]},
+    {"food":"raw_pepper","g":200,"per100":[31,1,6,0.3]},
+    {"food":"raw_onion","g":150,"per100":[40,1.1,9.3,0.1]},
+    {"food":"water","g":150,"per100":[0,0,0,0]}
+  ],
+  "retention":1,"cooked_g":1148,"serving_g":350,
+  "expected":{"raw_g":1400,"lost_g":252,"loss_pct":18,"batch":[1074,107.25,41.55,51.55],
+    "cooked_per100":["93.5540","9.3423","3.6193","4.4904"],
+    "serving":["327.4390","32.6982","12.6677","15.7165"]}
+}
