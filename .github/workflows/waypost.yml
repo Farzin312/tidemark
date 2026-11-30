@@ -59,3 +59,17 @@ jobs:
             BASE=refs/waypost/base
           fi
           "$WP/waypost" verify --mode ci --frozen --offline --allow-bootstrap --base "$BASE" --receipt "$RUNNER_TEMP/receipt.v1.json"
+      - name: Print failing check output
+        if: failure()
+        run: |
+          if [ -f "$RUNNER_TEMP/receipt.v1.json" ]; then
+            node -e '
+              const r = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+              for (const c of r.checks ?? []) {
+                if (c.status === "FAIL") {
+                  console.log(`=== FAIL: ${c.id} (exit ${c.exit_code}, ${c.duration_ms}ms) ===`);
+                  console.log(c.output_excerpt || c.reason || "(no output)");
+                }
+              }
+            ' "$RUNNER_TEMP/receipt.v1.json"
+          fi
