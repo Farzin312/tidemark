@@ -1,5 +1,10 @@
 node_modules/
 .next/
+dist/
+coverage/
 .env
 .env.local
 .DS_Store
+*.tsbuildinfo
+.waypost/
+reports/

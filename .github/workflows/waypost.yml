@@ -1,0 +1,39 @@
+name: Waypost
+on:
+  pull_request:
+    branches: ["main"]
+  push:
+    branches: ["main"]
+permissions: { contents: read }
+concurrency:
+  group: ${{ github.event_name == 'push' && github.run_id || github.workflow_ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: { fetch-depth: 0, persist-credentials: false }
+      - name: Validate committed Waypost policy
+        run: |
+          WP="$(mktemp -d)"; trap 'rm -rf "$WP"' EXIT
+          GOBIN="$WP" CGO_ENABLED=0 GOENV=off GOWORK=off GOTOOLCHAIN=auto go install github.com/Farzin312/waypost/cmd/waypost@v0.3.0
+          "$WP/waypost" sync --check --offline --ref HEAD
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: { node-version: "22" }
+      - run: npm ci
+      - name: Verify Waypost policy
+        env:
+          EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          unset WAYPOST_CI_BASE
+          WP="$(mktemp -d)"; trap 'rm -rf "$WP"' EXIT
+          GOBIN="$WP" CGO_ENABLED=0 GOENV=off GOWORK=off GOTOOLCHAIN=auto go install github.com/Farzin312/waypost/cmd/waypost@v0.3.0
+          [[ "$EVENT_BASE" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
+          BASE="$EVENT_BASE"
+          if [[ ! "$BASE" =~ ^(0{40}|0{64})$ ]]; then
+            BASE="$(git rev-parse --verify --end-of-options "$BASE^{commit}")"
+            git update-ref refs/waypost/base "$BASE"
+            BASE=refs/waypost/base
+          fi
+          "$WP/waypost" verify --mode ci --frozen --offline --allow-bootstrap --base "$BASE" --receipt "$RUNNER_TEMP/receipt.v1.json"

@@ -1,0 +1,39 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: cadence-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-cadence}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cadence_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-cadence}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - cadence_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cadence} -d ${POSTGRES_DB:-cadence}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: ["app"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-cadence}:${POSTGRES_PASSWORD:-cadence_dev}@db:5432/${POSTGRES_DB:-cadence}
+      CADENCE_MODE: ${CADENCE_MODE:-single_user}
+      CADENCE_PUBLIC_URL: ${CADENCE_PUBLIC_URL:-http://localhost:3000}
+      CADENCE_MASTER_KEY: ${CADENCE_MASTER_KEY}
+      CADENCE_SESSION_SECRET: ${CADENCE_SESSION_SECRET}
+      CADENCE_SETUP_TOKEN: ${CADENCE_SETUP_TOKEN:-dev-setup-token-cadence}
+    ports:
+      - "3000:3000"
+
+volumes:
+  cadence_pgdata:

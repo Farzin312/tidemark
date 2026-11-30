@@ -1,0 +1,29 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "resolveJsonModule": true,
+    "allowJs": false,
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": false,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "isolatedModules": true,
+    "baseUrl": ".",
+    "paths": {
+      "@cadence/domain": ["packages/domain/src/index.ts"],
+      "@cadence/contracts": ["packages/contracts/src/index.ts"],
+      "@cadence/crypto": ["packages/crypto/src/index.ts"],
+      "@cadence/db": ["packages/db/src/index.ts"],
+      "@cadence/food-sources": ["packages/food-sources/src/index.ts"],
+      "@cadence/agent": ["packages/agent/src/index.ts"],
+      "@cadence/mcp": ["packages/mcp/src/index.ts"],
+      "@cadence/app": ["packages/app/src/index.ts"]
+    }
+  }
+}

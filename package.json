@@ -1,0 +1,53 @@
+{
+  "name": "cadence-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm --workspace @cadence/web run dev",
+    "build": "npm --workspace @cadence/web run build",
+    "start": "npm --workspace @cadence/web run start",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "npm --workspace @cadence/web run lint",
+    "test": "vitest run --exclude \"**/*.db.spec.ts\"",
+    "test:db": "vitest run \"packages/**/*.db.spec.ts\"",
+    "db:migrate": "tsx packages/db/src/migrate.ts",
+    "db:seed": "tsx packages/db/src/seed.ts",
+    "eval:ai": "tsx scripts/eval-ai.ts",
+    "check:secrets": "node scripts/check-bundle-secrets.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "@node-rs/argon2": "^2.0.2",
+    "drizzle-orm": "^0.44.0",
+    "jose": "^6.0.10",
+    "lucide-react": "^0.511.0",
+    "next": "^15.3.3",
+    "pg": "^8.15.6",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "uuid": "^11.1.0",
+    "zod": "^3.25.23"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.1.7",
+    "@types/node": "^22.15.18",
+    "@types/pg": "^8.15.2",
+    "@types/react": "^19.1.4",
+    "@types/react-dom": "^19.1.4",
+    "@types/uuid": "^10.0.0",
+    "eslint": "^9.26.0",
+    "eslint-config-next": "^15.3.3",
+    "tailwindcss": "^4.1.7",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.3"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

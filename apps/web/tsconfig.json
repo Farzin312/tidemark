@@ -1,0 +1,21 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "preserve",
+    "incremental": true,
+    "plugins": [{ "name": "next" }],
+    "paths": {
+      "@cadence/domain": ["../../packages/domain/src/index.ts"],
+      "@cadence/contracts": ["../../packages/contracts/src/index.ts"],
+      "@cadence/crypto": ["../../packages/crypto/src/index.ts"],
+      "@cadence/db": ["../../packages/db/src/index.ts"],
+      "@cadence/food-sources": ["../../packages/food-sources/src/index.ts"],
+      "@cadence/agent": ["../../packages/agent/src/index.ts"],
+      "@cadence/mcp": ["../../packages/mcp/src/index.ts"],
+      "@cadence/app": ["../../packages/app/src/index.ts"],
+      "@/*": ["./src/*"]
+    }
+  },
+  "include": ["next-env.d.ts", "src/**/*.ts", "src/**/*.tsx", ".next/types/**/*.ts"],
+  "exclude": ["node_modules"]
+}

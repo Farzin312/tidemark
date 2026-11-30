@@ -1,0 +1,301 @@
+# Waypost v1 repository contract. See https://github.com/Farzin312/waypost
+schema_version: "1"
+name: cadence
+extends: builtin:app-ts@1.1.0
+description: Open-source, self-hostable, AI-native fitness, nutrition, and training instrument.
+
+policy:
+  fail_closed_on_unmapped: true
+  require_frozen_lock_in_ci: true
+  enforce_base_floor_in_ci: true
+  trust_paths:
+    - ".waypost.yaml"
+    - ".waypost.lock"
+    - "AGENTS.md"
+    - "CLAUDE.md"
+    - ".github/workflows/**"
+    - "package.json"
+    - "package-lock.json"
+    - "tsconfig*.json"
+    - "vitest.config.ts"
+    - "docker-compose.yml"
+    - ".env.example"
+    - "packages/crypto/**"
+    - "packages/db/migrations/**"
+    - "packages/mcp/**"
+    - "packages/food-sources/src/egress.ts"
+    - "scripts/check-bundle-secrets.mjs"
+
+boundaries:
+  enabled: true
+  mode: enforce
+  no_cycles: true
+  enforce_declared_deps: true
+  ignore_paths:
+    - "node_modules/**"
+    - "apps/web/.next/**"
+    - "**/.next/**"
+    - "coverage/**"
+    - "dist/**"
+    - "reports/**"
+    - "next-env.d.ts"
+  rules:
+    - id: domain-remains-pure
+      from: cadence-domain
+      deny_depends_on:
+        - cadence-db
+        - cadence-crypto
+        - cadence-food-sources
+        - cadence-agent
+        - cadence-mcp
+        - cadence-app
+        - cadence-web
+      reason: Deterministic domain calculations must stay pure TypeScript with zero I/O or DB imports.
+    - id: no-db-or-crypto-in-agent
+      from: cadence-agent
+      deny_depends_on:
+        - cadence-db
+        - cadence-crypto
+      reason: Agent gateway never touches SQL or secret decryption directly; it invokes application services.
+    - id: no-db-or-crypto-in-mcp
+      from: cadence-mcp
+      deny_depends_on:
+        - cadence-db
+        - cadence-crypto
+      reason: MCP protocol layer executes scoped tools via injected application-service ports with zero direct DB access.
+    - id: no-db-or-crypto-in-web
+      from: cadence-web
+      deny_depends_on:
+        - cadence-db
+        - cadence-crypto
+      reason: Next.js routes and UI invoke @cadence/app application services and never import DB or crypto internals.
+    - id: contracts-public-entrypoint
+      target: cadence-contracts
+      public_entrypoints:
+        - packages/contracts/src/index.ts
+      reason: All cross-package contracts must pass through the canonical barrel export.
+    - id: crypto-public-entrypoint
+      target: cadence-crypto
+      public_entrypoints:
+        - packages/crypto/src/index.ts
+      reason: Cryptographic helpers must only be imported through the server-only @cadence/crypto barrel.
+
+components:
+  - id: cadence-domain
+    root: packages/domain
+    kind: package
+    language: typescript
+    description: "@cadence/domain — Pure deterministic nutrition, body/TDEE, training, and offline grammar math"
+    entrypoints:
+      - packages/domain/src/index.ts
+    depends_on: []
+    paths:
+      - packages/domain/**
+  - id: cadence-contracts
+    root: packages/contracts
+    kind: package
+    language: typescript
+    description: "@cadence/contracts — Shared Zod schemas, 19 MCP/agent tool contracts, tier policy, and REST DTOs"
+    entrypoints:
+      - packages/contracts/src/index.ts
+    depends_on: [cadence-domain]
+    paths:
+      - packages/contracts/**
+  - id: cadence-crypto
+    root: packages/crypto
+    kind: package
+    language: typescript
+    description: "@cadence/crypto — Server-only AES-256-GCM envelope encryption, Argon2id, and JWE cookies"
+    entrypoints:
+      - packages/crypto/src/index.ts
+    depends_on: []
+    paths:
+      - packages/crypto/**
+  - id: cadence-food-sources
+    root: packages/food-sources
+    kind: package
+    language: typescript
+    description: "@cadence/food-sources — USDA CC0 / OFF ODbL adapters, sanitization, and two-profile SSRF egress guard"
+    entrypoints:
+      - packages/food-sources/src/index.ts
+    depends_on: [cadence-domain]
+    paths:
+      - packages/food-sources/**
+  - id: cadence-db
+    root: packages/db
+    kind: package
+    language: typescript
+    description: "@cadence/db — PostgreSQL 16 migrations (33 baseline tables), ScopedDb, and seeds"
+    entrypoints:
+      - packages/db/src/index.ts
+    depends_on: [cadence-domain]
+    paths:
+      - packages/db/**
+  - id: cadence-agent
+    root: packages/agent
+    kind: package
+    language: typescript
+    description: "@cadence/agent — BYOM gateway (OpenAI-compatible / Anthropic), taint-aware planner, STT/TTS adapters"
+    entrypoints:
+      - packages/agent/src/index.ts
+    depends_on: [cadence-domain, cadence-contracts]
+    paths:
+      - packages/agent/**
+  - id: cadence-mcp
+    root: packages/mcp
+    kind: package
+    language: typescript
+    description: "@cadence/mcp — Streamable HTTP MCP server, OAuth 2.1 AS/RS (PKCE S256, RFC 9728/8707/8252), stdio CLI"
+    entrypoints:
+      - packages/mcp/src/index.ts
+    depends_on: [cadence-domain, cadence-contracts]
+    paths:
+      - packages/mcp/**
+  - id: cadence-app
+    root: packages/app
+    kind: package
+    language: typescript
+    description: "@cadence/app — Authenticated application services, idempotency, rate limit, audit, export"
+    entrypoints:
+      - packages/app/src/index.ts
+    depends_on:
+      - cadence-domain
+      - cadence-contracts
+      - cadence-crypto
+      - cadence-db
+      - cadence-food-sources
+      - cadence-agent
+      - cadence-mcp
+    paths:
+      - packages/app/**
+  - id: cadence-web
+    root: apps/web
+    kind: package
+    language: typescript
+    description: "@cadence/web — Next.js App Router PWA, SVG visualizations, API/MCP/OAuth HTTP routes"
+    depends_on:
+      - cadence-domain
+      - cadence-contracts
+      - cadence-app
+      - cadence-agent
+      - cadence-mcp
+    paths:
+      - apps/web/**
+  - id: tooling
+    root: scripts
+    kind: tooling
+    description: Verification scripts, secret scanners, and AI compatibility evaluation runner
+    paths:
+      - scripts/**
+      - fixtures/**
+  - id: docs
+    root: docs
+    kind: docs
+    description: Master blueprint, ADRs, schema spec, design concepts, and independent review log
+    paths:
+      - docs/**
+      - README.md
+  - id: cadence-monorepo
+    root: .
+    kind: config
+    description: Root workspace manifests, Docker Compose, Waypost policy, and CI workflows
+    paths:
+      - package.json
+      - package-lock.json
+      - tsconfig*.json
+      - vitest.config.ts
+      - docker-compose.yml
+      - .env.example
+      - .gitignore
+      - AGENTS.md
+      - CLAUDE.md
+      - .waypost.yaml
+      - .waypost.lock
+      - .github/**
+
+rules:
+  - id: deterministic-domain-math
+    kind: invariant
+    summary: Nutrition scaling, yield math, Kalman/EWMA trends, adaptive TDEE, training load modes, and cardio pace are strictly deterministic.
+    verified_by:
+      checks: [ts-test]
+  - id: no-db-in-agent-or-mcp-or-web
+    kind: invariant
+    summary: Agent, MCP, and Next.js web layers never import @cadence/db or @cadence/crypto internals directly.
+    verified_by:
+      checks: [ts-typecheck, web-build-and-secrets]
+  - id: secret-envelope-and-bundle-isolation
+    kind: invariant
+    summary: BYOM secrets use AES-256-GCM envelope encryption with versioned DEK wrapping, and zero secret markers appear in client static bundles.
+    verified_by:
+      checks: [ts-test, web-build-and-secrets]
+  - id: tenant-and-schema-invariants
+    kind: invariant
+    summary: PostgreSQL 16 schema enforces all 33 baseline tables, composite owner FKs, append-only history, immutable snapshots, and tenant isolation.
+    verified_by:
+      checks: [db-integration]
+  - id: mcp-oauth-and-tier-policy
+    kind: invariant
+    summary: OAuth 2.1 enforces PKCE S256, RFC 8707 audience binding, refresh reuse detection, and taint-safe effectiveTier confirmation gates.
+    verified_by:
+      checks: [ts-test, ai-eval-mock]
+
+checks:
+  - id: ts-typecheck
+    command: npm run typecheck
+    serial: false
+    required: true
+    timeout_seconds: 180
+    requires_bin: npm
+    paths: ["**/*.ts", "**/*.tsx", "tsconfig*.json", "package.json"]
+  - id: ts-typecheck-2
+    command: npm run typecheck
+    workdir: apps/web
+    serial: false
+    required: true
+    timeout_seconds: 180
+    requires_bin: npm
+    paths: ["apps/web/**/*.ts", "apps/web/**/*.tsx", "apps/web/tsconfig*.json", "apps/web/package.json"]
+  - id: lint
+    command: npm run lint
+    serial: false
+    required: true
+    timeout_seconds: 180
+    requires_bin: npm
+    paths: ["apps/web/**", "package.json"]
+  - id: lint-2
+    command: npm run lint
+    workdir: apps/web
+    serial: false
+    required: true
+    timeout_seconds: 180
+    requires_bin: npm
+    paths: ["apps/web/**", "apps/web/package.json"]
+  - id: ts-test
+    command: npm test
+    serial: false
+    required: true
+    timeout_seconds: 300
+    requires_bin: npm
+    paths: ["packages/**", "vitest.config.ts", "package.json"]
+  - id: db-integration
+    command: npm run test:db
+    serial: true
+    required: true
+    timeout_seconds: 300
+    requires_bin: npm
+    paths: ["packages/db/**", "packages/app/**", "docker-compose.yml", "package.json"]
+  - id: ai-eval-mock
+    command: npm run eval:ai
+    serial: false
+    required: true
+    timeout_seconds: 180
+    requires_bin: npm
+    paths: ["packages/domain/**", "packages/contracts/**", "packages/agent/**", "fixtures/agent-evals/**", "scripts/eval-ai.ts"]
+  - id: web-build-and-secrets
+    command: "npm run build && npm run check:secrets"
+    serial: true
+    required: true
+    timeout_seconds: 300
+    requires_bin: npm
+    paths: ["apps/web/**", "packages/**", "scripts/check-bundle-secrets.mjs", "package.json"]
