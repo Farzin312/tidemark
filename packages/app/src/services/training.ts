@@ -1272,16 +1272,48 @@ export async function resolveOrCreateExerciseForPlan(tx: UserTx, ctx: ActorConte
   throw Errors.validation(`Unknown exercise ${spec.exercise_id ?? spec.exercise_slug ?? ''}`, 'planned_exercises');
 }
 
+async function resolvePlanVariant(tx: UserTx, exerciseId: string, plan: PlanExerciseInput) {
+  type PlanVariant = Pick<VariantRow, 'id' | 'name' | 'load_mode_override'>;
+  const visible = 'exercise_id = $1 AND (user_id IS NULL OR user_id = $2) AND archived_at IS NULL';
+  if (plan.variant_id) {
+    const { rows } = await tx.query<PlanVariant>(
+      `SELECT id, name, load_mode_override FROM exercise_variants WHERE ${visible} AND id = $3`,
+      [exerciseId, tx.userId, plan.variant_id],
+    );
+    return rows[0];
+  }
+  if (plan.variant_name) {
+    const { rows } = await tx.query<PlanVariant>(
+      `SELECT id, name, load_mode_override
+         FROM (SELECT id, name, load_mode_override, user_id,
+                      CASE WHEN lower(name) = lower($3) THEN 3
+                           WHEN lower(slug) = lower($4) THEN 2
+                           ELSE GREATEST(similarity(name, $3), similarity(slug, $4)) END AS score
+                 FROM exercise_variants WHERE ${visible}) candidates
+        WHERE score >= 0.55
+        ORDER BY score DESC, user_id NULLS LAST, id LIMIT 1`,
+      [exerciseId, tx.userId, plan.variant_name, normalizeExerciseText(plan.variant_name).replaceAll(' ', '-')],
+    );
+    return rows[0];
+  }
+  return undefined;
+}
+
 async function resolvePlanned(tx: UserTx, ctx: ActorContext, list: PlanExerciseInput[]): Promise<PlannedExerciseDto[]> {
   const out: PlannedExerciseDto[] = [];
-  for (const p of list) {
+  for (const [index, p] of list.entries()) {
     const ex = await resolveOrCreateExerciseForPlan(tx, ctx, p);
+    const variant = await resolvePlanVariant(tx, ex.id, p);
+    if (p.variant_id && !variant) {
+      throw Errors.validation('variant_id does not belong to the exercise or is unavailable', `planned_exercises.${index}.variant_id`);
+    }
     out.push({
       exercise_id: ex.id,
       exercise_slug: ex.slug,
       exercise_name: ex.name,
       primary_muscles: ex.primary_muscles,
-      variant_id: p.variant_id ?? null,
+      variant_id: variant?.id ?? null,
+      variant_name: variant?.name ?? p.variant_name ?? null,
       sets: p.sets,
       reps: p.reps ?? null,
       reps_min: p.reps_min ?? null,
@@ -1293,7 +1325,7 @@ async function resolvePlanned(tx: UserTx, ctx: ActorContext, list: PlanExerciseI
       notes: p.notes ?? null,
       ...(p.tempo !== undefined ? { tempo: p.tempo } : {}),
       ...(p.alternatives !== undefined ? { alternatives: p.alternatives } : {}),
-      load_mode: p.load_mode ?? ex.default_load_mode,
+      load_mode: p.load_mode ?? variant?.load_mode_override ?? ex.default_load_mode,
     });
   }
   return out;
@@ -1543,15 +1575,32 @@ export async function undoTemplateChange(tx: UserTx, ctx: ActorContext, now: Dat
 }
 
 async function hydratePlannedExercises(tx: UserTx, plans: PlannedExerciseDto[][]): Promise<PlannedExerciseDto[][]> {
-  const legacy = plans.flat().filter((p) => p && !p.exercise_name);
-  if (!legacy.length) return plans;
+  const exercises = plans.flat();
+  const legacy = exercises.filter((p) => p && !p.exercise_name);
+  const variantIds = [...new Set(exercises.flatMap((p) =>
+    p?.variant_id && !p.variant_name && Uuid.safeParse(p.variant_id).success ? [p.variant_id] : [],
+  ))];
+  if (!legacy.length && !variantIds.length) return plans;
   const byId = await loadExercises(tx, legacy.flatMap((p) => typeof p.exercise_id === 'string' && Uuid.safeParse(p.exercise_id).success ? [p.exercise_id] : []));
   const bySlug = await loadPlanExercisesBySlug(tx, legacy.flatMap((p) => typeof p.exercise_slug === 'string' ? [p.exercise_slug] : []), true);
+  const variants = new Map<string, Pick<VariantRow, 'name' | 'exercise_id'>>();
+  if (variantIds.length) {
+    const { rows } = await tx.query<Pick<VariantRow, 'id' | 'name' | 'exercise_id'>>(
+      `SELECT id, name, exercise_id FROM exercise_variants
+        WHERE id = ANY($1::uuid[]) AND (user_id IS NULL OR user_id = $2)`,
+      [variantIds, tx.userId],
+    );
+    for (const row of rows) variants.set(row.id, row);
+  }
   return plans.map((plan) => plan.map((p) => {
-    if (!p || p.exercise_name) return p;
+    if (!p) return p;
     const ex = (p.exercise_id ? byId.get(p.exercise_id) : undefined) ?? (p.exercise_slug ? bySlug.get(p.exercise_slug) : undefined);
+    const exerciseId = ex?.id ?? p.exercise_id;
+    const variant = p.variant_id && !p.variant_name ? variants.get(p.variant_id) : undefined;
+    const withVariant = variant && (!exerciseId || variant.exercise_id === exerciseId) ? { ...p, variant_name: variant.name } : p;
+    if (p.exercise_name) return withVariant;
     const name = ex?.name ?? p.exercise_slug?.split('-').filter(Boolean).map((word) => word[0]!.toUpperCase() + word.slice(1)).join(' ');
-    return { ...p, ...(name ? { exercise_name: name } : {}), primary_muscles: ex?.primary_muscles ?? p.primary_muscles ?? [] };
+    return { ...withVariant, ...(name ? { exercise_name: name } : {}), primary_muscles: ex?.primary_muscles ?? p.primary_muscles ?? [] };
   }));
 }
 

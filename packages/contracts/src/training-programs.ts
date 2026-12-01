@@ -9,6 +9,7 @@ const plannedExerciseFields = {
   exercise_slug: z.string().max(80).optional(),
   exercise_name: z.string().trim().min(1).max(120).optional(),
   variant_id: Uuid.nullable().optional(),
+  variant_name: z.string().trim().min(1).max(120).nullable().optional(),
   sets: z.number().int().min(1).max(20).default(3),
   reps: z.number().int().min(1).max(100).nullable().optional(),
   reps_min: z.number().int().min(1).max(100).nullable().optional(),

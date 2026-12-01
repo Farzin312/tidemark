@@ -5,7 +5,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { LoadMode, WorkoutSessionDto } from '@cadence/contracts';
 import { api, isQueued, notifyDataChanged, type ExerciseSearchResult, type PlannedExerciseDto, type SetInput, type WorkoutFinishedDto } from '../../lib/client/api';
 import { fmt, fmtClock, fmtDate, fmtTrim, titleCase, toNumber, uuid } from '../../lib/client/format';
-import { BODYWEIGHT_EQUIPMENT, CUSTOM_EQUIPMENT, CUSTOM_MUSCLES, plannedExercisesOf, plannedName, prescriptionExtras, setsRepsText } from '../../lib/client/programs';
+import { alternativesText, BODYWEIGHT_EQUIPMENT, CUSTOM_EQUIPMENT, CUSTOM_MUSCLES, plannedExercisesOf, plannedName, prescriptionExtras, setsRepsText } from '../../lib/client/programs';
 import { useApi, useDebounced, useLocalState, useMounted, useNow } from '../../lib/client/hooks';
 import type { QuickAction } from '../../lib/client/quicklog';
 import {
@@ -60,6 +60,9 @@ interface Picked {
   last: { date: string | null; kg: number | null; reps: number | null } | null;
   /** Catalogue equipment when known (search / custom create); `null` when picked from a logged block. */
   equipment?: string[] | null;
+  /** The planned variant (e.g. Weighted Pull-Up), carried onto every set logged while it is picked. */
+  variant_id?: string | null;
+  variant_name?: string | null;
 }
 
 const WAKE_LOCK_KEY = 'cadence.wake-lock.v1';
@@ -313,18 +316,22 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
   /** Pick a planned exercise and pre-fill its prescription: reps (or the range floor), RPE from target RIR, rest length. */
   const pickPlanned = (item: PlanItem) => {
     const p = item.plan;
+    const variant = p.variant_id ? { variant_id: p.variant_id, variant_name: p.variant_name ?? null } : {};
     const apply = () => {
+      // The plan's load mode (e.g. `weighted_bodyweight` for Weighted Pull-Up) wins over the exercise default.
+      const planMode = isLoadMode(p.load_mode) ? p.load_mode : null;
       setDraft((d) => {
         const reps = p.reps ?? p.reps_min ?? null;
         const rpe = p.target_rir != null ? Math.min(10, Math.max(6, 10 - p.target_rir)) : null;
-        return { ...d, set_type: 'working', ...(reps !== null && reps >= 1 ? { reps } : {}), ...(rpe !== null ? { rpe } : {}) };
+        return { ...d, set_type: 'working', ...(planMode ? { load_mode: planMode } : {}), ...(reps !== null && reps >= 1 ? { reps } : {}), ...(rpe !== null ? { rpe } : {}) };
       });
+      if (p.variant_id) setPicked((cur) => (cur ? { ...cur, ...variant } : cur));
       if (p.rest_s != null && (REST_PRESETS as readonly number[]).includes(p.rest_s) && rest.endsAt === null) setPreset(p.rest_s);
     };
     const block = data?.blocks.find((b) => (p.exercise_id ? b.exercise_id === p.exercise_id : false) || b.exercise_name.toLowerCase() === item.name.toLowerCase());
     const id = p.exercise_id ?? block?.exercise_id;
     if (id) {
-      pick({ id, name: block?.exercise_name ?? item.name, mode: p.load_mode ?? block?.load_mode ?? 'external', last: null, equipment: null });
+      pick({ id, name: block?.exercise_name ?? item.name, mode: p.load_mode ?? block?.load_mode ?? 'external', last: null, equipment: null, ...variant });
       apply();
       return;
     }
@@ -338,6 +345,7 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
       return {
         client_set_id: uuid(),
         exercise_id: exercise.id,
+        ...(exercise.variant_id ? { variant_id: exercise.variant_id } : {}),
         set_type: d.set_type,
         load_mode: d.load_mode,
         ...(d.load_mode === 'bodyweight_only' ? {} : { load: { value: d.load, unit: d.unit } }),
@@ -401,6 +409,7 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
             {
               client_set_id: uuid(),
               exercise_id: redo.exercise.id,
+              ...(redo.exercise.variant_id ? { variant_id: redo.exercise.variant_id } : {}),
               set_type: redo.draft.set_type,
               load_mode: redo.draft.load_mode,
               ...(redo.draft.load_mode === 'bodyweight_only' ? {} : { load: { value: redo.draft.load, unit: redo.draft.unit } }),
@@ -529,6 +538,7 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
                   const complete = it.done >= it.plan.sets;
                   const active = picked !== null && ((it.plan.exercise_id ? picked.id === it.plan.exercise_id : false) || picked.name.toLowerCase() === it.name.toLowerCase());
                   const extras = prescriptionExtras(it.plan);
+                  const alt = alternativesText(it.plan);
                   return (
                     <li key={`${it.plan.exercise_id ?? it.name}-${i}`} className="shrink-0">
                       <button
@@ -538,13 +548,14 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
                           'tactile flex min-h-[44px] flex-col items-start justify-center rounded-[3px] border px-2.5 py-1 text-left transition-colors',
                           active ? 'border-accent bg-surface' : complete ? 'border-line text-ink-3' : 'border-dashed border-line-strong hover:border-ink-3',
                         )}
-                        title={[it.plan.notes, complete ? 'All planned sets logged' : 'Tap to log this exercise'].filter(Boolean).join(' · ')}
+                        title={[it.plan.notes, alt, complete ? 'All planned sets logged' : 'Tap to log this exercise'].filter(Boolean).join(' · ')}
                         onClick={() => pickPlanned(it)}
                       >
                         <span className="flex items-center gap-1.5 whitespace-nowrap text-[13px] font-semibold">
                           {complete ? <Check size={13} className="text-ok" aria-hidden /> : null}
                           {it.plan.superset_group ? <span className="num text-[10.5px] text-accent">{it.plan.superset_group}</span> : null}
                           {it.name}
+                          {it.plan.variant_name && it.plan.variant_name.toLowerCase() !== it.name.toLowerCase() ? <span className="font-medium text-ink-2">· {it.plan.variant_name}</span> : null}
                           <span className={cx('num text-[11.5px] font-medium', complete ? 'text-ok' : it.done > 0 ? 'text-accent' : 'text-ink-3')}>
                             {it.done}/{it.plan.sets}
                           </span>
@@ -1292,7 +1303,10 @@ function ExercisePicker({ picked, onPick, onClear }: { picked: Picked | null; on
       <div className="flex items-center gap-2 rounded-[4px] border border-accent/60 bg-surface px-3.5 py-2.5">
         <div className="min-w-0 flex-1">
           <p className="eyebrow !text-[10px] !text-accent">Exercise</p>
-          <p className="truncate text-[17px] font-semibold">{picked.name}</p>
+          <p className="truncate text-[17px] font-semibold">
+            {picked.name}
+            {picked.variant_name && picked.variant_name.toLowerCase() !== picked.name.toLowerCase() ? <span className="font-medium text-ink-2"> · {picked.variant_name}</span> : null}
+          </p>
         </div>
         <button type="button" className="btn btn-quiet btn-sm min-h-[44px] shrink-0 lg:min-h-[38px]" onClick={onClear}>
           Change <ChevronDown size={13} />

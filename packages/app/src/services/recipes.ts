@@ -40,7 +40,12 @@ interface ResolvedIngredient {
   note: string | null;
 }
 
-async function resolveIngredients(tx: UserTx, list: RecipeInput['ingredients']): Promise<ResolvedIngredient[]> {
+async function lockRecipeGraph(tx: UserTx): Promise<void> {
+  // A parent and child may be edited in separate requests. Serialize graph changes for their owner.
+  await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`recipe_graph:${tx.userId}`]);
+}
+
+async function resolveIngredients(tx: UserTx, list: RecipeInput['ingredients'], excludeRecipeId?: string): Promise<ResolvedIngredient[]> {
   const ids = list.flatMap((i) => (i.food_id ? [i.food_id] : []));
   const foods = await loadFoods(tx, ids);
   const out: ResolvedIngredient[] = [];
@@ -58,10 +63,34 @@ async function resolveIngredients(tx: UserTx, list: RecipeInput['ingredients']):
       food = r.food;
     }
     if (!food) throw Errors.notFound(`Food ${ing.food_id ?? ing.text ?? ''}`);
-    if (food.kind === 'recipe') throw Errors.validation('Recipes cannot contain other recipes', `ingredients.${index}`);
+    if (excludeRecipeId && food.recipeId === excludeRecipeId) {
+      throw Errors.validation('A recipe cannot contain itself', `ingredients.${index}`);
+    }
     const portions = (await loadPortions(tx, [food.id])).get(food.id) ?? [];
     const { grams, portionId } = gramsFor(food, portions, ing.quantity, ing.unit);
     out.push({ food, grams, quantity: ing.quantity, unit: ing.unit, portionId, note: ing.note ?? null });
+  }
+  const subRecipes = out.flatMap(({ food }) => food.recipeId ? [food.recipeId] : []);
+  if (subRecipes.length) {
+    const { rows } = await tx.query<{ recipe_id: string }>(
+      `SELECT ri.recipe_id FROM recipe_ingredients ri JOIN foods f ON f.id = ri.food_id
+        WHERE ri.recipe_id = ANY($1::uuid[]) AND ri.user_id = $2 AND f.kind = 'recipe' LIMIT 1`,
+      [subRecipes, tx.userId],
+    );
+    if (rows[0]) {
+      const index = out.findIndex(({ food }) => food.recipeId === rows[0]!.recipe_id);
+      throw Errors.validation('Nested presets are limited to one level so nutrition stays unambiguous', `ingredients.${index}`);
+    }
+    if (excludeRecipeId) {
+      const parent = await tx.query(
+        `SELECT 1 FROM recipe_ingredients ri JOIN recipes r ON r.food_id = ri.food_id AND r.user_id = ri.user_id
+          WHERE r.id = $1 AND ri.user_id = $2 LIMIT 1`,
+        [excludeRecipeId, tx.userId],
+      );
+      if (parent.rows.length) {
+        throw Errors.validation('Cannot add a preset inside a preset that is already used inside another meal preset', 'ingredients');
+      }
+    }
   }
   return out;
 }
@@ -160,6 +189,7 @@ async function writeIngredients(tx: UserTx, recipeId: string, ings: readonly Res
 }
 
 export async function createRecipe(tx: UserTx, ctx: ActorContext, input: RecipeInput): Promise<RecipeDto> {
+  await lockRecipeGraph(tx);
   const ings = await resolveIngredients(tx, input.ingredients);
   const cooked = input.total_cooked_weight_g ?? null;
   const c = computeRecipe(ings, cooked);
@@ -185,6 +215,7 @@ export async function createRecipe(tx: UserTx, ctx: ActorContext, input: RecipeI
 }
 
 export async function updateRecipe(tx: UserTx, ctx: ActorContext, recipeId: string, patch: RecipePatchInput): Promise<RecipeDto> {
+  await lockRecipeGraph(tx);
   const { rows } = await tx.query<{ id: string; name: string; description: string | null; servings: string; total_cooked_weight_g: string | null; food_id: string | null; version: number }>(
     `SELECT id, name, description, servings, total_cooked_weight_g, food_id, version FROM recipes WHERE id = $1 AND user_id = $2 AND archived_at IS NULL FOR UPDATE`,
     [recipeId, tx.userId],
@@ -198,7 +229,7 @@ export async function updateRecipe(tx: UserTx, ctx: ActorContext, recipeId: stri
   const ingredients =
     patch.ingredients ??
     current.ingredients.map((i) => ({ food_id: i.food_id, quantity: i.quantity_original, unit: i.unit_original, note: i.note }));
-  const ings = await resolveIngredients(tx, ingredients as RecipeInput['ingredients']);
+  const ings = await resolveIngredients(tx, ingredients, recipeId);
   const cooked = patch.total_cooked_weight_g === undefined ? toNum(r.total_cooked_weight_g) : patch.total_cooked_weight_g;
   const servings = patch.servings ?? Number(r.servings);
   const name = patch.name ?? r.name;

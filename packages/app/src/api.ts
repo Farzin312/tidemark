@@ -49,7 +49,7 @@ import { CommandInput, confirmCommand, ConfirmInput, runCommand } from './servic
 import { CORE_CODES } from './services/food-core';
 import {
   archiveCustomFood, createCustomFood, CustomFoodInput, CustomFoodPatchInput, deleteFoodAlias, foodDetail,
-  FoodAliasInput, FoodSearchQuery, listFoodAliases, recentFoods, RecentFoodsQuery, searchFoods, updateCustomFood, upsertFoodAlias,
+  CustomFoodsQuery, FoodAliasInput, FoodSearchQuery, listCustomFoods, listFoodAliases, recentFoods, RecentFoodsQuery, searchFoods, updateCustomFood, upsertFoodAlias,
 } from './services/foods';
 import { getHydrationDay, HydrationInput, logHydration, type HydrationDay } from './services/hydration';
 import { createGoal, decideGoal, GoalCreateInput, GoalDecisionInput, getGoalOverview } from './services/goals';
@@ -393,6 +393,11 @@ export class CadenceApi {
   recentFoods(userId: string, q: QueryInput) {
     const { limit } = parseInput(RecentFoodsQuery, { limit: one(q, 'limit') });
     return this.tx(userId, (tx) => recentFoods(tx, limit), true);
+  }
+
+  listCustomFoods(userId: string, q: QueryInput = {}) {
+    const { limit } = parseInput(CustomFoodsQuery, { limit: one(q, 'limit') });
+    return this.tx(userId, (tx) => listCustomFoods(tx, limit), true);
   }
 
   foodDetail(userId: string, id: string) {

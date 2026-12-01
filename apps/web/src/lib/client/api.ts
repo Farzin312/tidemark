@@ -168,6 +168,8 @@ export interface SetInput {
   /** Exactly one of `exercise_id` / `exercise` (a name the server resolves). */
   exercise_id?: string;
   exercise?: string;
+  /** The exercise variant performed (e.g. Weighted Pull-Up), when picked from the plan. */
+  variant_id?: string | null;
   set_type?: SetType;
   load_mode?: LoadMode;
   load?: { value: number; unit: 'kg' | 'lb' };
@@ -316,7 +318,8 @@ export interface HydrationUpdateInput {
  */
 export interface CustomFoodInput {
   name: string;
-  brand?: string;
+  /** `null` clears it on an update. */
+  brand?: string | null;
   barcode_gtin?: string;
   barcode?: string | null;
   preparation_state: PrepState;
@@ -360,6 +363,9 @@ export interface RecipeInput {
   servings: number;
   yield_basis: 'measured_cooked_weight' | 'sum_of_ingredients' | 'servings_only';
   total_cooked_weight_g?: number;
+  /** Shortcut phrase saved alongside, pointing at the recipe ("usual breakfast"). */
+  alias?: string;
+  /** A food, or another saved recipe's `food_id` (one level deep: a preset of recipes). */
   ingredients: { food_id: string; quantity: number; unit: string; preparation_state?: PrepState }[];
 }
 
@@ -384,6 +390,8 @@ export interface PlannedExerciseDto {
   exercise_name?: string;
   primary_muscles?: string[];
   variant_id?: string | null;
+  /** Display name of the chosen variant ("Weighted Pull-Up"). */
+  variant_name?: string | null;
   sets: number;
   reps?: number | null;
   reps_min?: number | null;
@@ -394,6 +402,10 @@ export interface PlannedExerciseDto {
   superset_group?: string | null;
   notes?: string | null;
   load_mode?: LoadMode;
+  /** Eccentric-pause-concentric-pause seconds, e.g. "3-1-1-0". */
+  tempo?: string | null;
+  /** Fallback exercises when the prescribed one is unavailable (max 5). */
+  alternatives?: string[];
 }
 
 export interface WorkoutTemplateDayInput {
@@ -1159,6 +1171,8 @@ export const api = {
     ) => asList<FoodSearchResult>(await request<unknown>('GET', '/foods', { query: params, signal })),
     /** Foods this user logged most recently, newest first. */
     recent: async (limit = 20, signal?: AbortSignal) => asList<FoodSearchResult>(await request<unknown>('GET', '/foods/recent', { query: { limit }, signal })),
+    /** This user's own custom and estimated foods (not archived). */
+    listCustom: async (signal?: AbortSignal) => asList<FoodSearchResult>(await request<unknown>('GET', '/foods/custom', { signal }), 'foods'),
     get: (id: string) => request<FoodDetailDto>('GET', `/foods/${encodeURIComponent(id)}`),
     create: (food: CustomFoodInput) => request<FoodDetailDto>('POST', '/foods', { body: food }),
     /** Edit one of this user's custom foods. */

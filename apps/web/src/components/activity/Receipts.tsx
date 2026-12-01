@@ -126,7 +126,18 @@ const CATEGORY_LABEL: Record<InboxItemDto['category'], string> = {
 };
 
 /** Inbox item with quiet rationale metadata and Accept / Snooze / Dismiss actions. */
-export function InboxRow({ item, onActed, compact = false }: { item: InboxItemDto; onActed?: (id: string, action: 'accept' | 'snooze' | 'dismiss') => void; compact?: boolean }) {
+export function InboxRow({
+  item,
+  onActed,
+  compact = false,
+  highlighted = false,
+}: {
+  item: InboxItemDto;
+  onActed?: (id: string, action: 'accept' | 'snooze' | 'dismiss') => void;
+  compact?: boolean;
+  /** Deep-linked target (`/activity?item=…`): a quiet accent rule on the left. */
+  highlighted?: boolean;
+}) {
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
   const [gone, setGone] = useState<string | null>(null);
@@ -149,14 +160,14 @@ export function InboxRow({ item, onActed, compact = false }: { item: InboxItemDt
 
   if (gone) {
     return (
-      <li className="hair flex items-center gap-2 py-3 text-[12.5px] text-ink-3">
+      <li data-inbox-id={item.id} className={cx('hair flex items-center gap-2 py-3 text-[12.5px] text-ink-3', highlighted && 'border-l-2 border-accent pl-3')}>
         <Check size={14} className="shrink-0 text-ok" aria-hidden /> <span className="truncate">{item.title}</span> — {gone === 'accept' ? 'accepted' : gone === 'snooze' ? 'snoozed' : 'dismissed'}
       </li>
     );
   }
 
   return (
-    <li className={cx('hair', compact ? 'py-3' : 'py-4')}>
+    <li data-inbox-id={item.id} aria-current={highlighted ? 'true' : undefined} className={cx('hair', compact ? 'py-3' : 'py-4', highlighted && 'border-l-2 border-accent pl-3')}>
       <div className="flex flex-wrap items-center gap-2">
         <span className={cx('chip', item.category === 'proposal_pending' ? 'chip-accent' : item.category === 'sync_conflict' ? 'chip-attn' : '')}>{CATEGORY_LABEL[item.category]}</span>
         <p className="min-w-0 flex-1 break-words text-[14px] font-semibold text-ink">{item.title}</p>

@@ -1,15 +1,15 @@
 'use client';
 
-import { ArrowRight, Check, CopyPlus, Loader2, Trash2, X } from 'lucide-react';
+import { ArrowRight, BookmarkPlus, Check, CopyPlus, Loader2, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
 import type { MealEntryDto, MealItemDto, MealReviseChange, UndoRef } from '@cadence/contracts';
-import { api, notifyDataChanged, type FoodSearchResult } from '../../lib/client/api';
+import { api, notifyDataChanged, type FoodAliasDto, type FoodSearchResult, type RecipeInput } from '../../lib/client/api';
 import { ESTIMATED_TIP, isEstimatedItem } from '../../lib/client/foods';
 import { fmt, fmtTime, SLOT_LABEL, toNumber } from '../../lib/client/format';
 import { mealsFromEntries } from '../../lib/client/repeat';
 import { macrosFor, type MacroLine } from '../../lib/client/staging';
 import { ChannelBadge } from '../activity/Receipts';
-import { Delta, Num, TotalNum } from '../ui/Num';
+import { Delta, Num, TotalNum, totalsState } from '../ui/Num';
 import { cx } from '../ui/kit';
 import { useToast } from '../ui/Toast';
 import { PrepToggle, SourceChip } from './StagingList';
@@ -28,11 +28,42 @@ function undoFrom(res: unknown): UndoRef | null {
  *
  * Pass the day on screen (`date`) and the server's `today`: on any other day the header offers
  * "Copy to today", which re-logs the meal today with a fresh nutrient snapshot.
+ *
+ * "Save preset" turns the meal into a 1-serving recipe (optionally with a shortcut phrase). Pass the user's
+ * shortcuts (`aliases`, fetched once by the page) and a grams correction on an item a shortcut points at
+ * offers to update that shortcut's default — never silently.
  */
-export function MealCard({ entry, date, today }: { entry: MealEntryDto; date?: string; today?: string }) {
+export function MealCard({ entry, date, today, aliases }: { entry: MealEntryDto; date?: string; today?: string; aliases?: readonly FoodAliasDto[] | null }) {
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
+  const [presetOpen, setPresetOpen] = useState(false);
+  const [learn, setLearn] = useState<{ alias: FoodAliasDto; grams: number } | null>(null);
   const canCopy = date !== undefined && today !== undefined && date !== today && entry.items.length > 0;
+  const canPreset = entry.items.some((i) => i.food_id !== null && i.grams > 0);
+  const mealName = entry.title ?? SLOT_LABEL[entry.meal_slot] ?? 'Meal';
+
+  /** A grams correction on an item a shortcut points at: offer to make the new weight its default. */
+  const onCorrected = (item: MealItemDto, grams: number) => {
+    if (!aliases || !item.food_id) return;
+    const alias = aliases.find((a) => a.food_id === item.food_id && (a.default_grams === null || Math.abs(a.default_grams - grams) >= 0.5));
+    if (alias) setLearn({ alias, grams });
+  };
+
+  const applyLearn = async () => {
+    if (!learn) return;
+    const { alias, grams } = learn;
+    setBusy('learn');
+    try {
+      await api.foods.aliases.upsert({ alias: alias.alias_text, food_id: alias.food_id, default_grams: grams, default_preparation_state: alias.default_preparation_state });
+      notifyDataChanged();
+      toast.push({ title: `“${alias.alias_text}” now defaults to ${fmt(grams)} g`, detail: 'Next time the shortcut logs this weight', tone: 'ok' });
+      setLearn(null);
+    } catch (error) {
+      toast.fail("Shortcut wasn't updated", error);
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const copyToToday = async () => {
     if (!today) return;
@@ -59,6 +90,7 @@ export function MealCard({ entry, date, today }: { entry: MealEntryDto; date?: s
     setBusy(key);
     try {
       const res = await api.meals.revise(entry.id, entry.revision_number, changes);
+      setLearn(null);
       const ref = undoFrom(res);
       const nextRev = entry.revision_number + 1;
       notifyDataChanged();
@@ -132,6 +164,19 @@ export function MealCard({ entry, date, today }: { entry: MealEntryDto; date?: s
             F <TotalNum totals={entry.totals} code="fat_g" decimals={0} />
           </span>
         </p>
+        {canPreset ? (
+          <button
+            type="button"
+            className={cx('btn btn-quiet btn-icon !h-11 !min-h-11 !w-11 shrink-0 sm:!h-9 sm:!min-h-9 sm:!w-9', presetOpen && '!text-accent-ink')}
+            aria-label="Save this meal as a preset"
+            aria-expanded={presetOpen}
+            title="Save preset"
+            disabled={busy !== null}
+            onClick={() => setPresetOpen((v) => !v)}
+          >
+            <BookmarkPlus size={15} aria-hidden />
+          </button>
+        ) : null}
         {canCopy ? (
           <button type="button" className="btn btn-quiet btn-sm min-h-[44px] min-w-[44px] shrink-0 !px-2 sm:min-h-[32px] sm:min-w-0" aria-label="Copy this meal to today" title="Copy to today" disabled={busy !== null} onClick={() => void copyToToday()}>
             {busy === 'copy' ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <CopyPlus size={14} aria-hidden />}
@@ -142,12 +187,102 @@ export function MealCard({ entry, date, today }: { entry: MealEntryDto; date?: s
           {busy === 'entry' ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <Trash2 size={15} aria-hidden />}
         </button>
       </header>
+      {presetOpen ? <SavePreset entry={entry} defaultName={mealName} onDone={() => setPresetOpen(false)} /> : null}
       <ul className="divide-y divide-line/70">
         {entry.items.map((item) => (
-          <ItemRow key={item.id} item={item} busy={busy} nextRevision={entry.revision_number + 1} onRevise={revise} single={entry.items.length === 1} />
+          <ItemRow key={item.id} item={item} busy={busy} nextRevision={entry.revision_number + 1} onRevise={revise} onCorrected={onCorrected} single={entry.items.length === 1} />
         ))}
       </ul>
+      {learn ? (
+        <div role="status" className="animate-enter flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line/70 py-2.5 pl-4 pr-2 sm:pl-5 sm:pr-3">
+          <p className="min-w-0 flex-1 basis-[220px] text-[12.5px] text-ink-2">
+            Update shortcut <span className="font-semibold text-ink">“{learn.alias.alias_text}”</span> default to <span className="num font-semibold text-ink">{fmt(learn.grams)} g</span>?
+            {learn.alias.default_grams !== null ? (
+              <span className="text-ink-3">
+                {' '}
+                (now <span className="num">{fmt(learn.alias.default_grams)} g</span>)
+              </span>
+            ) : null}
+          </p>
+          <span className="flex shrink-0 gap-1.5">
+            <button type="button" className="btn btn-quiet btn-sm min-h-[44px] sm:min-h-[32px]" onClick={() => setLearn(null)} disabled={busy === 'learn'}>
+              Dismiss
+            </button>
+            <button type="button" className="btn btn-primary btn-sm min-h-[44px] sm:min-h-[32px]" onClick={() => void applyLearn()} disabled={busy !== null}>
+              {busy === 'learn' ? <Loader2 size={13} className="animate-spin" aria-hidden /> : <Check size={13} aria-hidden />} Update default
+            </button>
+          </span>
+        </div>
+      ) : null}
     </article>
+  );
+}
+
+/** Inline "Save preset" row: the meal becomes a 1-serving recipe, optionally with a shortcut phrase. */
+function SavePreset({ entry, defaultName, onDone }: { entry: MealEntryDto; defaultName: string; onDone: () => void }) {
+  const toast = useToast();
+  const [name, setName] = useState(defaultName);
+  const [alias, setAlias] = useState('');
+  const [busy, setBusy] = useState(false);
+  const ingredients = entry.items
+    .filter((i): i is MealItemDto & { food_id: string } => i.food_id !== null && i.grams > 0)
+    .map((i) => ({ food_id: i.food_id, quantity: i.grams, unit: 'g', ...(i.preparation_state !== 'unspecified' ? { preparation_state: i.preparation_state } : {}) }));
+  const skipped = entry.items.length - ingredients.length;
+  const ready = name.trim() !== '' && ingredients.length > 0;
+
+  const save = async () => {
+    if (!ready) return;
+    setBusy(true);
+    const phrase = alias.trim();
+    const input: RecipeInput = { name: name.trim(), servings: 1, yield_basis: 'sum_of_ingredients', ...(phrase ? { alias: phrase } : {}), ingredients };
+    try {
+      await api.recipes.create(input);
+      notifyDataChanged();
+      toast.push({
+        title: `Preset “${input.name}” saved`,
+        detail: phrase ? `Say “${phrase}” to log it` : `${ingredients.length} item${ingredients.length === 1 ? '' : 's'} · Recipes & Shortcuts`,
+        tone: 'ok',
+      });
+      onDone();
+    } catch (error) {
+      toast.fail("Preset wasn't saved", error);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form
+      className="animate-enter flex flex-wrap items-end gap-x-3 gap-y-2 border-b border-line/70 py-3 pl-4 pr-2 sm:pl-5 sm:pr-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+    >
+      <div className="flex min-w-0 flex-1 basis-full flex-wrap items-end gap-x-3 gap-y-2 border-l-2 border-accent pl-3 sm:basis-auto">
+        <label className="min-w-0 flex-1 basis-[160px]">
+          <span className="label">Preset name</span>
+          <input className="input input-sm min-h-[44px] sm:min-h-[34px]" value={name} onChange={(e) => setName(e.target.value)} autoFocus maxLength={120} aria-invalid={name.trim() === ''} />
+        </label>
+        <label className="min-w-0 flex-1 basis-[160px]">
+          <span className="label">Shortcut phrase · optional</span>
+          <input className="input input-sm min-h-[44px] sm:min-h-[34px]" value={alias} onChange={(e) => setAlias(e.target.value)} placeholder="usual breakfast" maxLength={80} />
+        </label>
+        <span className="flex shrink-0 gap-1.5">
+          <button type="button" className="btn btn-quiet btn-sm min-h-[44px] sm:min-h-[34px]" onClick={onDone} disabled={busy}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-primary btn-sm min-h-[44px] sm:min-h-[34px]" disabled={busy || !ready}>
+            {busy ? <Loader2 size={13} className="animate-spin" aria-hidden /> : <Check size={13} aria-hidden />} Save preset
+          </button>
+        </span>
+        {skipped > 0 ? (
+          <p className="basis-full text-[11.5px] text-ink-3">
+            {skipped} item{skipped === 1 ? '' : 's'} without a saved food {skipped === 1 ? 'is' : 'are'} left out.
+          </p>
+        ) : null}
+      </div>
+    </form>
   );
 }
 
@@ -156,12 +291,14 @@ function ItemRow({
   busy,
   nextRevision,
   onRevise,
+  onCorrected,
   single,
 }: {
   item: MealItemDto;
   busy: string | null;
   nextRevision: number;
   onRevise: (key: string, changes: MealReviseChange[], title: string) => Promise<boolean>;
+  onCorrected?: (item: MealItemDto, grams: number) => void;
   single: boolean;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
@@ -173,6 +310,8 @@ function ItemRow({
   const prep = item.preparation_state === 'cooked' || item.preparation_state === 'raw' ? item.preparation_state : null;
   const rowBusy = busy === item.id;
   const estimated = isEstimatedItem(item);
+  // Verified + estimated energy, so scaling an estimated item previews a real number instead of "—".
+  const energy = totalsState(item.nutrients, 'energy_kcal');
 
   const save = async () => {
     if (!dirty || grams === null) {
@@ -180,7 +319,10 @@ function ItemRow({
       return;
     }
     const ok = await onRevise(item.id, [{ op: 'set_quantity', item_id: item.id, quantity: grams, unit: 'g' }], `${item.food_name}: ${fmt(item.grams)} g → ${fmt(grams)} g`);
-    if (ok) setDraft(null);
+    if (ok) {
+      setDraft(null);
+      onCorrected?.(item, grams);
+    }
   };
 
   const startSwap = async (target: 'cooked' | 'raw') => {
@@ -212,16 +354,16 @@ function ItemRow({
           </p>
           <p className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[12px] text-ink-3">
             <span>
-              <Num value={item.nutrients.energy_kcal} unit="kcal" />
+              <TotalNum totals={item.nutrients} code="energy_kcal" unit="kcal" />
             </span>
             <span>
-              P <Num value={item.nutrients.protein_g} decimals={1} />
+              P <TotalNum totals={item.nutrients} code="protein_g" decimals={1} />
             </span>
             <span>
-              C <Num value={item.nutrients.carbohydrate_g} decimals={1} />
+              C <TotalNum totals={item.nutrients} code="carbohydrate_g" decimals={1} />
             </span>
             <span>
-              F <Num value={item.nutrients.fat_g} decimals={1} />
+              F <TotalNum totals={item.nutrients} code="fat_g" decimals={1} />
             </span>
             {item.completeness_core_pct !== null && item.completeness_core_pct < 100 ? (
               <span className="num-frac !ml-0" data-tip="Share of core nutrients reported" data-tip-align="left" tabIndex={0}>
@@ -271,8 +413,8 @@ function ItemRow({
             <span className="num font-semibold text-ink">{fmt(grams)} g</span>
           </span>
           <span className="text-[12.5px] text-ink-2">
-            <Num value={scaled(item.nutrients.energy_kcal)} unit="kcal" estimated why="Preview — recomputed on save" /> (
-            <Delta value={item.nutrients.energy_kcal === null ? null : (scaled(item.nutrients.energy_kcal) ?? 0) - item.nutrients.energy_kcal} />)
+            <Num value={scaled(energy.value)} unit="kcal" estimated why="Preview — recomputed on save" /> (
+            <Delta value={energy.value === null ? null : (scaled(energy.value) ?? 0) - energy.value} />)
           </span>
           <span className="ml-auto flex gap-1.5">
             <button type="button" className="btn btn-quiet btn-sm min-h-[44px] sm:min-h-[32px]" onClick={() => setDraft(null)}>
@@ -306,7 +448,7 @@ function ItemRow({
             <ul className="mt-1.5 divide-y divide-line/70">
               {swap.options.map((opt) => {
                 const m = macrosFor(opt.per_100g as MacroLine, item.grams);
-                const delta = m.energy_kcal === null || item.nutrients.energy_kcal === null ? null : m.energy_kcal - item.nutrients.energy_kcal;
+                const delta = m.energy_kcal === null || energy.value === null ? null : m.energy_kcal - energy.value;
                 return (
                   <li key={opt.food_id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2">
                     <span className="min-w-0 flex-1 basis-[160px] truncate text-[13px] text-ink">{opt.name}</span>

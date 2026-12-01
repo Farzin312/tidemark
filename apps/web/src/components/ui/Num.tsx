@@ -37,13 +37,20 @@ export function Num({ value, decimals = 0, unit, estimated = false, partial = nu
 
   if (estimated) {
     const tip = why ?? ESTIMATE_TIP;
+    // Estimated and partial can both hold (some items guessed, some unknown): keep the "~" and add the
+    // known/total fraction so the lower bound stays visible.
     return (
-      <span className={`num num-est ${className}`} data-tip={tip} aria-label={`about ${body}${unit ? ` ${unit}` : ''}, estimated`} tabIndex={0}>
+      <span className={`num num-est ${className}`} data-tip={tip} aria-label={`about ${isPartial ? 'at least ' : ''}${body}${unit ? ` ${unit}` : ''}, estimated`} tabIndex={0}>
         <span className="tilde" aria-hidden>
           ~
         </span>
         {body}
         {unitEl}
+        {isPartial && partial ? (
+          <span className="num-frac" data-tip={partialTip(partial.known, partial.total)} aria-hidden>
+            {partial.known}/{partial.total}
+          </span>
+        ) : null}
       </span>
     );
   }
@@ -72,28 +79,42 @@ export function Num({ value, decimals = 0, unit, estimated = false, partial = nu
 
 export type CoreCode = 'energy_kcal' | 'protein_g' | 'carbohydrate_g' | 'fat_g' | 'fiber_g';
 
-/** Reads the three-state algebra off a `NutrientTotals` payload for one core nutrient. */
+/** Reads the three-state algebra off a `NutrientTotals` payload for one core nutrient.
+ *
+ * `totals[code]` is the verified (known) sum only — `null` when every contributing item is an estimate —
+ * and `estimated_totals[code]` carries what the estimated items add. The displayed value is their sum, so a
+ * 306 kcal estimated croissant reads `~306 kcal` (never `—`) and 110 verified + 306 estimated reads `~416`.
+ */
 export function totalsState(totals: NutrientTotals | null | undefined, code: CoreCode): {
   value: number | null;
   partial: { known: number; total: number } | null;
   estimated: boolean;
+  /** Verified vs estimated split, for the tooltip. Present only when part of the value is an estimate. */
+  why?: string;
+  /** The verified-only part of `value`. */
+  known: number | null;
 } {
-  if (!totals) return { value: null, partial: null, estimated: false };
-  const value = totals[code];
+  if (!totals) return { value: null, partial: null, estimated: false, known: null };
+  const known = totals[code];
+  const rawEst = totals.estimated_totals?.[code];
+  const est = typeof rawEst === 'number' && Number.isFinite(rawEst) && rawEst > 0 ? rawEst : null;
+  const value = est !== null ? (known ?? 0) + est : known;
   const cov = totals.coverage?.[code];
   const flagged = totals.unknown.includes(code);
   let partial: { known: number; total: number } | null = null;
   if (cov && cov.total_count > 0 && cov.known_count + cov.estimated_count < cov.total_count) {
     partial = { known: cov.known_count + cov.estimated_count, total: cov.total_count };
-  } else if (flagged && value !== null) {
+  } else if (flagged && value !== null && !(cov && cov.total_count > 0)) {
     // Coverage counts not supplied: still mark the total as a lower bound.
     partial = { known: 0, total: 0 };
   }
-  const est = totals.estimated_totals?.[code];
-  return { value, partial, estimated: typeof est === 'number' && est > 0 };
+  if (est === null) return { value, partial, estimated: false, known };
+  const d = code === 'energy_kcal' ? 0 : 1;
+  const why = known !== null && known > 0 ? `${fmt(known, d)} verified + ~${fmt(est, d)} estimated` : 'Estimated values — not lab-verified';
+  return { value, partial, estimated: true, why, known };
 }
 
-/** `<Num>` bound to a `NutrientTotals` field, with ≥ when any contributing item is unknown. */
+/** `<Num>` bound to a `NutrientTotals` field: `~` when any part is estimated, `≥` when any contributing item is unknown. */
 export function TotalNum({
   totals,
   code,
@@ -109,7 +130,7 @@ export function TotalNum({
 }) {
   const state = totalsState(totals, code);
   const d = decimals ?? (code === 'energy_kcal' ? 0 : 1);
-  if (state.partial && state.partial.total === 0 && state.value !== null) {
+  if (state.partial && state.partial.total === 0 && state.value !== null && !state.estimated) {
     return (
       <span className={`num ${className ?? ''}`}>
         <span className="num-gte" data-tip={partialTip(0, 0)} tabIndex={0}>
@@ -120,7 +141,8 @@ export function TotalNum({
       </span>
     );
   }
-  return <Num value={state.value} decimals={d} unit={unit} partial={state.partial} estimated={state.estimated && !state.partial} className={className} />;
+  const partial = state.partial && state.partial.total > 0 ? state.partial : null;
+  return <Num value={state.value} decimals={d} unit={unit} partial={partial} estimated={state.estimated} why={state.why} className={className} />;
 }
 
 /** Signed delta with a real minus sign; null renders the unknown glyph. */

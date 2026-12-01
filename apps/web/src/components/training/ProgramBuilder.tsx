@@ -1,7 +1,7 @@
 'use client';
 
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, ChevronUp, Copy, Loader2, Minus, Plus, Search, Trash2, X } from 'lucide-react';
-import { useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { LoadMode } from '@cadence/contracts';
 import {
   api,
@@ -23,6 +23,7 @@ import {
   DRIFT_LABEL,
   plannedExercisesOf,
   plannedName,
+  plannedTitle,
   prescriptionText,
   SCHEDULE_LABEL,
   WEEKDAYS,
@@ -90,6 +91,7 @@ const FRESH: ProgramSeed = {
 // ─────────────────────────────────────────────────────────────── editor state
 
 type RepMode = 'range' | 'fixed' | 'timed';
+type ExerciseVariant = NonNullable<ExerciseSearchResult['variants']>[number];
 
 interface EditExercise {
   key: string;
@@ -98,6 +100,11 @@ interface EditExercise {
   exercise_name: string;
   primary_muscles: string[];
   variant_id: string | null;
+  variant_name: string | null;
+  /** The catalogue's variants for this exercise; `undefined` until looked up (existing routines load on expand). */
+  variants?: ExerciseVariant[];
+  /** The exercise's own load mode, restored when "Standard" is picked again. */
+  default_load_mode?: LoadMode;
   load_mode?: LoadMode;
   sets: number;
   repMode: RepMode;
@@ -109,7 +116,18 @@ interface EditExercise {
   rest_s: number | null;
   superset_group: string | null;
   notes: string;
+  tempo: string;
+  /** Comma-separated fallbacks as typed; split on save. */
+  alternatives: string;
 }
+
+const MAX_ALTERNATIVES = 5;
+const splitAlternatives = (text: string) =>
+  text
+    .split(',')
+    .map((a) => a.trim().slice(0, 120))
+    .filter(Boolean)
+    .slice(0, MAX_ALTERNATIVES);
 
 interface EditDay {
   key: string;
@@ -145,6 +163,7 @@ function toEditExercise(p: PlannedExerciseDto): EditExercise {
     exercise_name: plannedName(p),
     primary_muscles: p.primary_muscles ?? [],
     variant_id: p.variant_id ?? null,
+    variant_name: p.variant_name ?? null,
     load_mode: p.load_mode,
     sets: clamp(p.sets, 1, 20),
     repMode,
@@ -156,6 +175,8 @@ function toEditExercise(p: PlannedExerciseDto): EditExercise {
     rest_s: p.rest_s ?? null,
     superset_group: p.superset_group ?? null,
     notes: p.notes ?? '',
+    tempo: p.tempo ?? '',
+    alternatives: (p.alternatives ?? []).join(', '),
   };
 }
 
@@ -178,6 +199,7 @@ function toPlanned(e: EditExercise): PlannedExerciseDto {
     exercise_name: e.exercise_name,
     ...(e.primary_muscles.length > 0 ? { primary_muscles: e.primary_muscles } : {}),
     variant_id: e.variant_id,
+    ...(e.variant_id && e.variant_name ? { variant_name: e.variant_name } : {}),
     ...(e.load_mode ? { load_mode: e.load_mode } : {}),
     sets: e.sets,
     reps: e.repMode === 'fixed' ? e.reps : null,
@@ -188,16 +210,21 @@ function toPlanned(e: EditExercise): PlannedExerciseDto {
     rest_s: e.rest_s,
     superset_group: e.superset_group,
     notes: e.notes.trim() || null,
+    tempo: e.tempo.trim().slice(0, 24) || null,
+    ...(splitAlternatives(e.alternatives).length > 0 ? { alternatives: splitAlternatives(e.alternatives) } : {}),
   };
 }
 
-function newExercise(base: { id?: string; name: string; muscles?: string[]; load_mode?: LoadMode }): EditExercise {
+function newExercise(base: { id?: string; name: string; muscles?: string[]; load_mode?: LoadMode; variants?: ExerciseVariant[] }): EditExercise {
   return {
     key: uuid(),
     exercise_id: base.id,
     exercise_name: base.name,
     primary_muscles: base.muscles ?? [],
     variant_id: null,
+    variant_name: null,
+    variants: base.variants,
+    default_load_mode: base.load_mode,
     load_mode: base.load_mode,
     sets: 3,
     repMode: 'range',
@@ -209,6 +236,8 @@ function newExercise(base: { id?: string; name: string; muscles?: string[]; load
     rest_s: 90,
     superset_group: null,
     notes: '',
+    tempo: '',
+    alternatives: '',
   };
 }
 
@@ -721,7 +750,7 @@ function ExerciseList({
               <button type="button" className="flex min-h-[44px] min-w-0 flex-1 flex-col items-start justify-center rounded-md px-1 text-left hover:bg-surface/60" aria-expanded={open} onClick={() => onToggleRow(e.key)}>
                 <span className="flex w-full min-w-0 items-center gap-1.5">
                   {e.superset_group ? <span className="chip chip-accent num !h-5 shrink-0 !px-1.5 !text-[10.5px]">{e.superset_group}</span> : null}
-                  <span className="truncate text-[14px] font-semibold">{e.exercise_name}</span>
+                  <span className="truncate text-[14px] font-semibold">{plannedTitle(toPlanned(e))}</span>
                   {muscle ? <span className="chip hidden shrink-0 !h-5 !text-[10.5px] min-[420px]:inline-flex">{titleCase(muscle)}</span> : null}
                 </span>
                 <span className="num truncate text-[12px] text-ink-3">{prescriptionText(toPlanned(e))}</span>
@@ -748,8 +777,79 @@ function ExerciseList({
 }
 
 function PrescriptionEditor({ e, onPatch }: { e: EditExercise; onPatch: (change: Partial<EditExercise>) => void }) {
+  const patchRef = useRef(onPatch);
+  useEffect(() => {
+    patchRef.current = onPatch;
+  });
+  // Saved routines carry no variant list: look the exercise up once when its row opens.
+  const needsVariants = e.variants === undefined;
+  const lookupName = e.exercise_name;
+  const lookupId = e.exercise_id;
+  useEffect(() => {
+    if (!needsVariants || lookupName.trim().length < 2) return;
+    const controller = new AbortController();
+    api.exercises
+      .search(lookupName, controller.signal)
+      .then((results) => {
+        if (controller.signal.aborted) return;
+        const match = results.find((r) => (lookupId ? r.exercise_id === lookupId : r.name.toLowerCase() === lookupName.toLowerCase())) ?? null;
+        patchRef.current({ variants: match?.variants ?? [], ...(match ? { default_load_mode: match.default_load_mode } : {}) });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) patchRef.current({ variants: [] });
+      });
+    return () => controller.abort();
+  }, [needsVariants, lookupName, lookupId]);
+
+  const variants = e.variants ?? [];
+  const pickVariant = (v: ExerciseVariant | null) => {
+    if (!v) onPatch({ variant_id: null, variant_name: null, ...(e.default_load_mode ? { load_mode: e.default_load_mode } : {}) });
+    else onPatch({ variant_id: v.variant_id, variant_name: v.name, ...(v.load_mode_override ? { load_mode: v.load_mode_override } : {}) });
+  };
+
   return (
     <div className="animate-enter mt-2 space-y-3 border-l-2 border-accent/60 pb-1 pl-3 sm:ml-6">
+      {variants.length > 0 || (e.variant_id && e.variant_name) ? (
+        <div className="min-w-0">
+          <span className="label">Variant</span>
+          <div role="radiogroup" aria-label="Variant" className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-0.5">
+            <button type="button" role="radio" aria-checked={e.variant_id === null} data-on={e.variant_id === null} className="pill min-h-[44px] shrink-0 sm:min-h-[34px]" onClick={() => pickVariant(null)}>
+              Standard
+            </button>
+            {variants.map((v) => (
+              <button
+                key={v.variant_id}
+                type="button"
+                role="radio"
+                aria-checked={e.variant_id === v.variant_id}
+                data-on={e.variant_id === v.variant_id}
+                className="pill min-h-[44px] shrink-0 sm:min-h-[34px]"
+                title={v.load_mode_override ? `Load: ${LOAD_MODE_LABEL[v.load_mode_override]}` : undefined}
+                onClick={() => pickVariant(v)}
+              >
+                {v.name}
+              </button>
+            ))}
+            {e.variant_id && e.variant_name && !variants.some((v) => v.variant_id === e.variant_id) ? (
+              <button type="button" role="radio" aria-checked data-on className="pill min-h-[44px] shrink-0 sm:min-h-[34px]">
+                {e.variant_name}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : needsVariants && lookupName.trim().length >= 2 ? (
+        <p className="text-[11.5px] text-ink-3">Looking up variants…</p>
+      ) : null}
+      <div className="min-w-0">
+        <span className="label">Load mode</span>
+        <div role="radiogroup" aria-label="Load mode" className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-0.5">
+          {LOAD_MODES.map((m) => (
+            <button key={m.value} type="button" role="radio" aria-checked={e.load_mode === m.value} data-on={e.load_mode === m.value} className="pill min-h-[44px] shrink-0 sm:min-h-[34px]" onClick={() => onPatch({ load_mode: m.value })}>
+              {m.label}
+            </button>
+          ))}
+        </div>
+      </div>
       <div className="flex flex-wrap items-end gap-3">
         <NumberStepper label="Sets" value={e.sets} min={1} max={20} onChange={(sets) => onPatch({ sets })} />
         <OptionPills<RepMode>
@@ -780,7 +880,19 @@ function PrescriptionEditor({ e, onPatch }: { e: EditExercise; onPatch: (change:
         <OptionPills<string | null> label="Superset" value={e.superset_group} options={SUPERSETS} render={(v) => v ?? 'None'} onChange={(superset_group) => onPatch({ superset_group })} />
         <label className="block min-w-0">
           <span className="label">Notes</span>
-          <input className="input min-h-[44px] sm:min-h-[36px]" value={e.notes} maxLength={200} placeholder="Pause at the bottom, 3-1-1 tempo…" onChange={(ev) => onPatch({ notes: ev.target.value })} />
+          <input className="input min-h-[44px] sm:min-h-[36px]" value={e.notes} maxLength={200} placeholder="Pause at the bottom, elbows tucked…" onChange={(ev) => onPatch({ notes: ev.target.value })} />
+        </label>
+      </div>
+      <div className="grid grid-cols-1 gap-3 min-[520px]:grid-cols-[140px_minmax(0,1fr)]">
+        <label className="block min-w-0">
+          <span className="label">Tempo</span>
+          <input className="input input-num min-h-[44px] sm:min-h-[36px]" value={e.tempo} maxLength={24} placeholder="e.g. 3-1-1-0" onChange={(ev) => onPatch({ tempo: ev.target.value })} />
+        </label>
+        <label className="block min-w-0">
+          <span className="label">
+            Alternatives <span className="ml-1 font-normal normal-case tracking-normal text-ink-3">· comma-separated fallbacks, up to {MAX_ALTERNATIVES}</span>
+          </span>
+          <input className="input min-h-[44px] sm:min-h-[36px]" value={e.alternatives} maxLength={600} placeholder="Lat pulldown, Assisted pull-up" onChange={(ev) => onPatch({ alternatives: ev.target.value })} />
         </label>
       </div>
     </div>
@@ -797,7 +909,7 @@ function ExerciseAdder({ onAdd }: { onAdd: (e: EditExercise) => void }) {
   const inputRef = useRef<HTMLInputElement>(null);
 
   const add = (r: ExerciseSearchResult) => {
-    onAdd(newExercise({ id: r.exercise_id, name: r.name, muscles: r.primary_muscles, load_mode: r.default_load_mode }));
+    onAdd(newExercise({ id: r.exercise_id, name: r.name, muscles: r.primary_muscles, load_mode: r.default_load_mode, variants: r.variants ?? [] }));
     setQuery('');
     inputRef.current?.focus();
   };
@@ -881,7 +993,7 @@ function CreateCustomExercise({ initialName, onCreated, onCancel }: { initialNam
       const lm = LOAD_MODES.find((m) => m.value === ex.load_mode)?.value ?? mode;
       toast.push({ title: `${ex.name} created`, detail: 'Custom exercise · added to this day', tone: 'ok' });
       notifyDataChanged();
-      onCreated(newExercise({ id: ex.id, name: ex.name, muscles: [ex.primary_muscle || muscle], load_mode: lm }));
+      onCreated(newExercise({ id: ex.id, name: ex.name, muscles: [ex.primary_muscle || muscle], load_mode: lm, variants: [] }));
     } catch (cause) {
       setError(cause);
     } finally {

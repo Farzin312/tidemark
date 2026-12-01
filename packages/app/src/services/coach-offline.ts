@@ -111,18 +111,22 @@ export function parseMealDump(text: string): { slot: MealSlot | null; parts: Par
     body = body.slice(0, suffix.index);
   }
   body = body.replace(/^(i\s+(?:had|ate)|had|ate|log(?:ged)?|just\s+(?:had|ate))\s+/i, '');
+  // A percentage describes the food, and a bare plus can belong to the product name.
+  const portion = String.raw`(?:(?!\d+(?:\.\d+)?\s*%)\d|a\b|an\b|one\b|two\b|three\b|four\b|five\b|six\b|half\b)`;
+  const plus = String.raw`\s+\+\s+(?!(?<=\bhalf\s+\+\s+)half\b)(?=${portion})`;
+  const withPortion = String.raw`\s+with\s+(?=${portion}|some\b)`;
   const segments = body
-    .split(/\s*(?:,|;|\n|\+|\band\b|\bwith\b)\s*/i)
+    .split(new RegExp(String.raw`[,;\n]|\band\b|${plus}|${withPortion}`, 'i'))
     .map((s) => s.trim().replace(/\.$/, ''))
     .filter(Boolean);
   const parts: ParsedFoodPart[] = [];
-  const re = new RegExp(`^(\\d+(?:\\.\\d+)?|a|an|one|two|three|four|five|six|half)?\\s*${UNIT_RE}?\\b\\.?\\s*(?:of\\s+)?(.+)$`, 'i');
+  const re = new RegExp(`^(\\d+(?:\\.\\d+)?|a|an|one|two|three|four|five|six|half(?!\\s*\\+\\s*half\\b))?\\s*${UNIT_RE}?\\b\\.?\\s*(?:of\\s+)?(.+)$`, 'i');
   for (const seg of segments) {
     const compact = seg.replace(/^(\d+(?:\.\d+)?)(g|kg|ml|oz|lbs?)\b/i, '$1 $2');
     const m = compact.match(re);
     const qty = parseNum(m?.[1]);
     let unit = m?.[2]?.toLowerCase() ?? null;
-    let name = (m?.[3] ?? seg).trim();
+    let name = (m?.[3] ?? seg).replace(/^some\s+/i, '').trim();
     if (unit && ['large', 'medium', 'small'].includes(unit)) {
       name = `${unit} ${name}`;
       unit = 'piece';
@@ -919,10 +923,12 @@ async function offlineMeal(tx: UserTx, ctx: ActorContext, profile: ProfileInfo, 
   }
   const when = await resolveWhen(tx, profile, now, { meal_slot: slot });
   const r = await createMealFromPrepared(tx, ctx, profile, now, when, prepared.items, {});
-  const label = `${slot} ${fmtKcal(r.entry.totals.energy_kcal)} (${r.entry.items.length} item${r.entry.items.length === 1 ? '' : 's'})`;
+  const { energy_kcal, protein_g } = r.entry.totals;
+  const label = `${slot} (${fmtKcal(energy_kcal)}${protein_g == null ? '' : `, ${n1(protein_g)} g protein`})`;
+  const data = { meal_entry_id: r.entry.id, revision_number: r.revision_number, totals: r.entry.totals };
   return {
-    receipt: receipt(index, c, 'committed', label, [r.undo], { data: { meal_entry_id: r.entry.id, revision_number: r.revision_number, totals: r.entry.totals } }),
-    card: { kind: 'meal', title: `${slot} logged`, lines, data: { meal_entry_id: r.entry.id, revision_number: r.revision_number, totals: r.entry.totals, day_totals: r.day_totals } },
+    receipt: receipt(index, c, 'committed', label, [r.undo], { data }),
+    card: { kind: 'meal', title: `${slot} logged`, lines, data: { ...data, day_totals: r.day_totals } },
     toolCall: call('meals_commit_log', 'committed', 1, label),
     warnings: [...warnings, ...r.warnings],
   };

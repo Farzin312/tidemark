@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { CustomFoodInput, normalizeCustomFood } from '../index';
+import { getToolDescriptor } from '@cadence/mcp';
+import { CustomFoodInput, normalizeCustomFood, parseMealDump } from '../index';
 import { isNonConsumptionStatement } from '../services/coach-offline';
 import { hasExerciseModifierConflict, normalizeExerciseText } from '../services/training';
 
@@ -29,6 +30,38 @@ describe('exercise modifier guard', () => {
     ['Leg Curl', 'Seated Leg Curl'],
   ])('allows %s and %s to be compared', (query, candidate) => {
     expect(hasExerciseModifierConflict(normalizeExerciseText(query), candidate)).toBe(false);
+  });
+});
+
+describe('conversational meal delimiters', () => {
+  it.each([
+    ['I had my usual coffee and a Light + Fit yogurt', ['my usual coffee', 'Light + Fit yogurt']],
+    ['PB + J, Half + Half; Dannon Light + Fit Greek yogurt', ['PB + J', 'Half + Half', 'Dannon Light + Fit Greek yogurt']],
+    ['coffee with 2% milk', ['coffee with 2% milk']],
+    ['coffee with 1.5% milk', ['coffee with 1.5% milk']],
+    ['coffee with milk\ntea and toast', ['coffee with milk', 'tea', 'toast']],
+  ])('preserves food phrases in %s', (text, names) => {
+    expect(parseMealDump(text).parts.map((part) => part.text)).toEqual(names);
+  });
+
+  it('splits explicitly portioned foods on with or plus', () => {
+    expect(parseMealDump('Lunch: 200g chicken with 150g rice + an egg with some salsa')).toMatchObject({
+      slot: 'lunch',
+      parts: [
+        { text: 'chicken', quantity: 200, unit: 'g' },
+        { text: 'rice', quantity: 150, unit: 'g' },
+        { text: 'egg', quantity: 1, unit: 'piece' },
+        { text: 'salsa', quantity: 1, unit: 'serving', assumed: true },
+      ],
+    });
+  });
+});
+
+it('publishes the optional nullable variant name in the MCP workout plan schema', () => {
+  expect(getToolDescriptor('training_program_manage')?.inputSchema).toMatchObject({
+    properties: { days: { items: { properties: { planned_exercises: { items: { properties: {
+      variant_name: { anyOf: [{ type: 'string', minLength: 1, maxLength: 120 }, { type: 'null' }] },
+    } } } } } } },
   });
 });
 

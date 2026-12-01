@@ -66,29 +66,35 @@ interface ScoredRow {
   kind: string;
 }
 
+const FALLBACK_STOP_WORDS = new Set(['and', 'are', 'for', 'from', 'my', 'pct', 'plus', 'some', 'the', 'usual', 'with']);
+
+type RankedFoodMethod = 'fulltext' | 'trigram' | 'token_overlap';
+
 /** Candidate foods for free text, best first. `score` ∈ [0,1]. */
 export async function rankFoods(
   tx: UserTx,
   text: string,
   opts: { limit?: number; prepState?: PrepState | null; sources?: readonly ('user' | 'usda' | 'open_food_facts')[] } = {},
-): Promise<{ food: FoodRecord; score: number; method: 'fulltext' | 'trigram' }[]> {
+): Promise<{ food: FoodRecord; score: number; method: RankedFoodMethod }[]> {
   const q = normalizeFoodText(text);
   if (!q) return [];
   const limit = opts.limit ?? 10;
+  const sources = opts.sources ?? null;
+  const visibleFoods = `FROM foods f
+       JOIN food_nutrients fn ON fn.food_id = f.id AND fn.is_current
+       JOIN food_sources fs ON fs.id = fn.food_source_id
+      WHERE (f.user_id IS NULL OR f.user_id = $1) AND f.archived_at IS NULL AND f.merged_into_food_id IS NULL
+        AND ($3::text[] IS NULL OR (CASE WHEN fs.source_type LIKE 'usda%' THEN 'usda' WHEN fs.source_type = 'open_food_facts' THEN 'open_food_facts' ELSE 'user' END) = ANY($3::text[]))`;
   const { rows } = await tx.query<ScoredRow>(
     `SELECT f.id, f.preparation_state, f.kind,
             GREATEST(similarity(f.search_text, $2), word_similarity($2, f.search_text))::float8 AS score,
             (f.search_tsv @@ plainto_tsquery('simple', $2)) AS ts,
             (SELECT count(*)::int FROM meal_entry_items mi WHERE mi.user_id = $1 AND mi.food_id = f.id) AS uses
-       FROM foods f
-       JOIN food_nutrients fn ON fn.food_id = f.id AND fn.is_current
-       JOIN food_sources fs ON fs.id = fn.food_source_id
-      WHERE (f.user_id IS NULL OR f.user_id = $1) AND f.archived_at IS NULL AND f.merged_into_food_id IS NULL
+       ${visibleFoods}
         AND (f.search_tsv @@ plainto_tsquery('simple', $2) OR f.search_text ILIKE '%' || $2 || '%' OR word_similarity($2, f.search_text) > 0.45)
-        AND ($4::text[] IS NULL OR (CASE WHEN fs.source_type LIKE 'usda%' THEN 'usda' WHEN fs.source_type = 'open_food_facts' THEN 'open_food_facts' ELSE 'user' END) = ANY($4::text[]))
-      ORDER BY ts DESC, score DESC, length(f.name) ASC
-      LIMIT $3`,
-    [tx.userId, q, Math.max(limit * 3, 15), opts.sources ? [...opts.sources] : null],
+      ORDER BY ts DESC, score DESC, length(f.name) ASC, f.id
+      LIMIT $4`,
+    [tx.userId, q, sources, Math.max(limit * 3, 15)],
   );
   const wanted = opts.prepState ?? null;
   const scored = rows.map((r) => {
@@ -99,14 +105,33 @@ export async function rankFoods(
       s += match ? 0.15 : -0.2;
     }
     if (r.kind === 'recipe' || r.kind === 'user_custom') s += 0.03;
-    return { id: r.id, score: Math.max(0, Math.min(1, s)), ts: r.ts };
+    return { id: r.id, score: Math.max(0, Math.min(1, s)), method: r.ts ? ('fulltext' as const) : ('trigram' as const) };
   });
   scored.sort((a, b) => b.score - a.score);
-  const top = scored.slice(0, limit);
+  const top: { id: string; score: number; method: RankedFoodMethod }[] = scored.slice(0, limit);
+  const tokens = [...new Set(q.split(' ').filter((token) => token.length >= 3 && !FALLBACK_STOP_WORDS.has(token)))];
+  if (rows.length < 3 && top.length < limit && tokens.length >= 2) {
+    const fallback = await tx.query<{ id: string; similarity: number; token_matches: number }>(
+      `SELECT f.id, similarity(f.search_text, $2)::float8 AS similarity,
+              (SELECT count(*)::int FROM unnest($4::text[]) AS t(token)
+                WHERE t.token = ANY(tsvector_to_array(f.search_tsv))) AS token_matches
+         ${visibleFoods}
+          AND f.search_tsv @@ to_tsquery('simple', $5) AND NOT (f.id = ANY($6::uuid[]))
+        ORDER BY token_matches DESC, similarity DESC, length(f.name) ASC, f.id
+        LIMIT $7`,
+      [tx.userId, q, sources, tokens, tokens.join(' | '), top.map((hit) => hit.id), limit - top.length],
+    );
+    // Shared tokens are useful suggestions, but must stay below the automatic resolution threshold.
+    const ceiling = Math.min(0.44, top.at(-1)?.score ?? 1);
+    for (const row of fallback.rows) {
+      const score = ceiling * (row.token_matches + row.similarity) / (tokens.length + 1);
+      top.push({ id: row.id, score, method: 'token_overlap' });
+    }
+  }
   const foods = await loadFoods(tx, top.map((t) => t.id));
   return top.flatMap((t) => {
     const food = foods.get(t.id);
-    return food ? [{ food, score: round(t.score, 3), method: t.ts ? ('fulltext' as const) : ('trigram' as const) }] : [];
+    return food ? [{ food, score: round(t.score, 3), method: t.method }] : [];
   });
 }
 
@@ -119,6 +144,17 @@ export interface ResolvedText {
   ambiguous: boolean;
 }
 
+function aliasPhraseCandidates(normalized: string): string[] {
+  const candidates = new Set([normalized]);
+  for (const phrase of candidates) {
+    const leading = phrase.replace(/^(?:my|the|a|an|usual|regular|normal|daily|everyday)\b\s*/, '');
+    const trailing = phrase.replace(/\s+(?:my|usual)$/, '');
+    if (leading) candidates.add(leading);
+    if (trailing) candidates.add(trailing);
+  }
+  return [...candidates].sort((a, b) => b.length - a.length);
+}
+
 /** Alias → search resolution for a free-text food phrase (quantity already removed). */
 export async function resolveFoodText(tx: UserTx, text: string, prepState?: PrepState | null): Promise<ResolvedText | null> {
   const normalized = normalizeFoodText(text);
@@ -126,8 +162,10 @@ export async function resolveFoodText(tx: UserTx, text: string, prepState?: Prep
   const alias = await tx.query<{ food_id: string; default_grams: string | null; default_preparation_state: PrepState | null; id: string }>(
     `SELECT a.id, a.food_id, a.default_grams, a.default_preparation_state
        FROM user_food_aliases a JOIN foods f ON f.id = a.food_id AND f.archived_at IS NULL
-      WHERE a.user_id = $1 AND a.alias_normalized = $2 AND (f.user_id IS NULL OR f.user_id = $1)`,
-    [tx.userId, normalized],
+      WHERE a.user_id = $1 AND a.alias_normalized = ANY($2::text[]) AND (f.user_id IS NULL OR f.user_id = $1)
+      ORDER BY length(a.alias_normalized) DESC, array_position($2::text[], a.alias_normalized)
+      LIMIT 1`,
+    [tx.userId, aliasPhraseCandidates(normalized)],
   );
   const a = alias.rows[0];
   if (a) {
@@ -143,9 +181,12 @@ export async function resolveFoodText(tx: UserTx, text: string, prepState?: Prep
   }
   const state = prepState ?? detectPrepState(text);
   let ranked = await rankFoods(tx, text, { limit: 5, prepState: state });
-  if (!ranked.length) {
+  if (!ranked.length || ranked[0]?.method === 'token_overlap') {
     const stripped = stripPrepWords(text);
-    if (stripped && stripped !== normalized) ranked = await rankFoods(tx, stripped, { limit: 5, prepState: state });
+    if (stripped && stripped !== normalized) {
+      const strippedRanked = await rankFoods(tx, stripped, { limit: 5, prepState: state });
+      if (strippedRanked.length) ranked = strippedRanked;
+    }
   }
   const best = ranked[0];
   if (!best) return null;
@@ -256,7 +297,7 @@ async function searchLocal(tx: UserTx, q: FoodSearchQuery): Promise<FoodSearchHi
   for (const r of ranked) {
     if (seen.has(r.food.id)) continue;
     seen.add(r.food.id);
-    hits.push(toSearchHit(r.food, r.score, r.method, tx.userId, defaultOf(r.food.id)));
+    hits.push(toSearchHit(r.food, r.score, r.method === 'token_overlap' ? 'fulltext' : r.method, tx.userId, defaultOf(r.food.id)));
   }
   return hits.slice(0, q.limit);
 }
@@ -552,9 +593,11 @@ export async function createCustomFood(tx: UserTx, ctx: ActorContext, input: Cus
   return foodDetail(tx, foodId);
 }
 
+export const CustomFoodsQuery = RecentFoodsQuery.extend({ limit: RecentFoodsQuery.shape.limit.default(50) });
+
 export async function listCustomFoods(tx: UserTx, limit = 50): Promise<FoodSearchResponse> {
   const { rows } = await tx.query<{ id: string }>(
-    `SELECT id FROM foods WHERE user_id = $1 AND kind = 'user_custom' AND archived_at IS NULL ORDER BY updated_at DESC, id DESC LIMIT $2`,
+    `SELECT id FROM foods WHERE user_id = $1 AND kind = 'user_custom' AND archived_at IS NULL AND merged_into_food_id IS NULL ORDER BY updated_at DESC, id DESC LIMIT $2`,
     [tx.userId, limit],
   );
   const ids = rows.map((row) => row.id);

@@ -1,19 +1,21 @@
 'use client';
 
-import { ArrowRight, Layers, Plus, ScanLine } from 'lucide-react';
+import { ArrowRight, Layers, Loader2, Plus, Repeat, ScanLine } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import type { MealEntryDto, MealSlot } from '@cadence/contracts';
 import { api, notifyDataChanged } from '../../../lib/client/api';
 import { useDayRoute } from '../../../lib/client/calendar';
-import { fmtDate, SLOT_LABEL, slotForHour } from '../../../lib/client/format';
+import { addDays, fmt, fmtDate, SLOT_LABEL, slotForHour } from '../../../lib/client/format';
 import { useApi } from '../../../lib/client/hooks';
+import { mealsFromEntries } from '../../../lib/client/repeat';
 import { useCoach } from '../../../components/coach/CoachProvider';
 import { QuickLogBar } from '../../../components/coach/QuickLogBar';
 import { AddFoodSheet } from '../../../components/nutrition/AddFoodSheet';
 import { AliasManager } from '../../../components/nutrition/AliasManager';
 import { BarcodeModal, type ScanTab } from '../../../components/nutrition/BarcodeModal';
 import { BulkStudio } from '../../../components/nutrition/BulkStudio';
+import { CustomFoodsManager } from '../../../components/nutrition/CustomFoodsManager';
 import { MealCard } from '../../../components/nutrition/MealCard';
 import { MicroPanel } from '../../../components/nutrition/MicroPanel';
 import { RecipeLibrary } from '../../../components/nutrition/RecipeBuilder';
@@ -54,6 +56,7 @@ export default function NutritionPage() {
   const [adding, setAdding] = useState<MealSlot | null>(null);
   const [savingState, setSavingState] = useState<Completeness | null>(null);
   const [tab, setTab] = useState<NutritionView>('log');
+  const [repeating, setRepeating] = useState<MealSlot | null>(null);
   const coach = useCoach();
   const toast = useToast();
 
@@ -70,6 +73,11 @@ export default function NutritionPage() {
   const day = useApi(date ? `nutrition:${date}` : null, (s) => api.nutrition.day(date ?? '', s));
   const hydration = useApi(date ? `hydration:${date}` : null, (s) => api.hydration.get(date ?? '', s));
   const view = day.data && day.data.date === date ? day.data : null;
+  // "Repeat yesterday" is offered on today only, and only as an explicit tap — never auto-logged.
+  const yesterdayDate = date && today && date === today ? addDays(today, -1) : null;
+  const yesterday = useApi(yesterdayDate ? `nutrition:${yesterdayDate}` : null, (s) => api.nutrition.day(yesterdayDate ?? '', s));
+  // Shortcuts, fetched once here so every MealCard can offer "update the shortcut's default" without its own request.
+  const aliases = useApi('foods:aliases', (s) => api.foods.aliases.list(s));
 
   if (!date || !today) {
     return (
@@ -105,6 +113,32 @@ export default function NutritionPage() {
   const energyTarget = view?.targets?.energy_kcal ?? null;
   const energy = totalsState(view?.totals, 'energy_kcal');
   const energyLeft = energyTarget !== null && energy.value !== null ? energyTarget - energy.value : null;
+  const energyEst = view?.totals.estimated_totals?.energy_kcal ?? null;
+  const energyKnown = view?.totals.energy_kcal ?? null;
+  const yesterdayEntries = yesterdayDate && yesterday.data && yesterday.data.date === yesterdayDate ? yesterday.data.entries.filter((e) => e.status === 'active' && e.items.length > 0) : [];
+  const repeatable = view ? empty.filter((slot) => yesterdayEntries.some((e) => e.meal_slot === slot)) : [];
+
+  const repeatYesterday = async (slot: MealSlot) => {
+    if (!yesterdayDate) return;
+    const meals = mealsFromEntries(yesterdayEntries, today, slot);
+    if (meals.length === 0) return;
+    setRepeating(slot);
+    try {
+      const res = await api.meals.bulk(meals);
+      notifyDataChanged();
+      const items = meals.reduce((n, m) => n + m.items.length, 0);
+      toast.push({
+        title: `${SLOT_LABEL[slot]} repeated from yesterday`,
+        detail: `${items} item${items === 1 ? '' : 's'} · fresh nutrient snapshot`,
+        tone: res.unresolved.length > 0 ? 'attn' : 'ok',
+        undo: res.undo,
+      });
+    } catch (error) {
+      toast.fail("Yesterday's meal wasn't repeated", error);
+    } finally {
+      setRepeating(null);
+    }
+  };
 
   return (
     <div className="@container/nutrition">
@@ -156,6 +190,11 @@ export default function NutritionPage() {
                   <div className="mt-2.5">
                     <Meter value={energy.value} max={energyTarget} tone="accent" label="Energy toward target" />
                   </div>
+                  {energyEst !== null && energyEst > 0 && energyKnown !== null && energyKnown > 0 ? (
+                    <p className="mt-1.5 text-[11.5px] text-ink-3">
+                      <span className="num">{fmt(energyKnown, 0)}</span> verified + <span className="num">~{fmt(energyEst, 0)}</span> est.
+                    </p>
+                  ) : null}
                 </div>
                 <dl className="grid min-w-0 grid-cols-4 gap-x-2.5 sm:gap-x-4 @3xl/nutrition:gap-x-6">
                   {MACROS.map((m) => {
@@ -220,8 +259,10 @@ export default function NutritionPage() {
               <>
                 {filled.map((slot) => {
                   const entries = bySlot.get(slot) ?? [];
-                  const unknown = entries.filter((e) => e.totals.energy_kcal === null).length;
-                  const kcal = entries.reduce((sum, e) => sum + (e.totals.energy_kcal ?? 0), 0);
+                  const states = entries.map((e) => totalsState(e.totals, 'energy_kcal'));
+                  const unknown = states.filter((st) => st.value === null).length;
+                  const kcal = states.reduce((sum, st) => sum + (st.value ?? 0), 0);
+                  const slotEstimated = states.some((st) => st.estimated);
                   return (
                     <section key={slot} aria-label={SLOT_LABEL[slot]} className="border-b border-line">
                       <div className="flex min-h-[52px] items-center justify-between gap-3">
@@ -231,7 +272,14 @@ export default function NutritionPage() {
                         </h3>
                         <span className="flex shrink-0 items-center gap-2">
                           <span className="text-[13px] text-ink-2">
-                            <Num value={kcal === 0 && unknown > 0 ? null : kcal} unit="kcal" partial={unknown > 0 ? { known: entries.length - unknown, total: entries.length } : null} unknownTip="Energy not reported" />
+                            <Num
+                              value={kcal === 0 && unknown > 0 ? null : kcal}
+                              unit="kcal"
+                              estimated={slotEstimated}
+                              why={slotEstimated ? 'Includes estimated values — not lab-verified' : undefined}
+                              partial={unknown > 0 ? { known: entries.length - unknown, total: entries.length } : null}
+                              unknownTip="Energy not reported"
+                            />
                           </span>
                           <button type="button" className="btn btn-quiet btn-sm min-h-[44px] px-3 sm:min-h-[32px] sm:px-2.5" onClick={() => setAdding(slot === 'other' ? nowSlot : slot)} aria-label={`Add to ${SLOT_LABEL[slot]}`}>
                             <Plus size={13} aria-hidden /> Add
@@ -240,7 +288,7 @@ export default function NutritionPage() {
                       </div>
                       <div className="space-y-2.5 pb-4">
                         {entries.map((e) => (
-                          <MealCard key={`${e.id}:${e.revision_number}`} entry={e} date={date} today={today} />
+                          <MealCard key={e.id} entry={e} date={date} today={today} aliases={aliases.data} />
                         ))}
                       </div>
                     </section>
@@ -267,6 +315,42 @@ export default function NutritionPage() {
                         </button>
                       </span>
                     ))}
+                  </div>
+                ) : null}
+
+                {repeatable.length > 0 ? (
+                  <div className="no-scrollbar flex min-h-[52px] items-center gap-x-1 overflow-x-auto border-b border-line" role="group" aria-label="Repeat a meal from yesterday">
+                    <span className="flex shrink-0 items-center gap-1.5 pr-1.5 text-[12.5px] font-medium text-ink-3">
+                      <Repeat size={13} aria-hidden /> Repeat yesterday:
+                    </span>
+                    {repeatable.map((slot, i) => {
+                      const source = yesterdayEntries.filter((e) => e.meal_slot === slot);
+                      const items = source.reduce((n, e) => n + e.items.length, 0);
+                      const st = source.map((e) => totalsState(e.totals, 'energy_kcal'));
+                      const kcal = st.every((x) => x.value === null) ? null : st.reduce((n, x) => n + (x.value ?? 0), 0);
+                      return (
+                        <span key={slot} className="flex shrink-0 items-center gap-x-1">
+                          {i > 0 ? (
+                            <span className="text-ink-3" aria-hidden>
+                              ·
+                            </span>
+                          ) : null}
+                          <button
+                            type="button"
+                            disabled={repeating !== null}
+                            onClick={() => void repeatYesterday(slot)}
+                            aria-label={`Repeat yesterday's ${SLOT_LABEL[slot]}: ${items} item${items === 1 ? '' : 's'}`}
+                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full px-2.5 text-[13.5px] font-semibold text-ink-2 transition-colors duration-150 hover:bg-surface hover:text-ink disabled:opacity-60 sm:min-h-9 sm:px-2"
+                          >
+                            {repeating === slot ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <MealSlotIcon slot={slot} size={16} tone="ink" className="text-ink-3" />}
+                            {SLOT_LABEL[slot]}
+                            <span className="text-[12px] font-normal text-ink-3">
+                              <Num value={kcal} unit="kcal" estimated={st.some((x) => x.estimated)} unknownTip="Energy not reported" />
+                            </span>
+                          </button>
+                        </span>
+                      );
+                    })}
                   </div>
                 ) : null}
 
@@ -373,6 +457,10 @@ export default function NutritionPage() {
           <section aria-label="Food shortcuts" className="mt-8 border-t border-line pt-5">
             <h2 className="eyebrow !text-ink-2">Shortcuts</h2>
             <AliasManager />
+          </section>
+          <section aria-label="Custom and estimated foods" className="mt-8 border-t border-line pt-5">
+            <h2 className="eyebrow !text-ink-2">Custom &amp; estimated foods</h2>
+            <CustomFoodsManager />
           </section>
         </div>
       ) : null}

@@ -6,7 +6,9 @@ import { HydrationDayDto, StreaksSummaryDto, TOOLS, TrainingOverviewDto, Trainin
 import { createPool, resolveDatabaseUrl, runMigrations, seedCatalog, type Pool } from '@cadence/db';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { CadenceApi, createAppContainer, runTool, type AppContainer } from '../index';
+import { CadenceApi, createAppContainer, parseMealDump, runTool, type AppContainer } from '../index';
+import { resolveFoodText } from '../services/foods';
+import { prepareSpecs } from '../services/nutrition';
 import type { ToolResult } from '../services/tools';
 import { resolveExercise } from '../services/training';
 import { defaultChatConnectionId, modelFetch, resolveConnection } from '../services/models';
@@ -451,6 +453,70 @@ it('preserves exercise precision with and without seed entries and duplicates pl
   }
 });
 
+it('resolves named workout variants, validates explicit IDs and hydrates saved plans', async () => {
+  const [user, other] = await Promise.all([account(), account()]);
+  await seedCatalog(pool);
+  const result = await catalogTool(user, 'training_program_manage', {
+    action: 'create', name: 'Six-day routine', schedule_mode: 'rotating_cycle', cycle_span_days: 14,
+    days: [
+      { name: 'Lower A', planned_exercises: [{ exercise_name: 'Reverse Nordic Curl', tempo: '3-1-1', alternatives: ['Sissy Squat'] }] },
+      { name: 'Pull A', planned_exercises: [{ exercise_name: 'Pull-Up', variant_name: 'Weighted Pull-Up', tempo: '2-1-2', alternatives: ['Chin-Up'] }] },
+      { name: 'Lower B', planned_exercises: [{ exercise_name: 'Stiff-Legged Deadlift' }] },
+      { name: 'Pull B', planned_exercises: [{ exercise_name: 'Pull-Up', variant_name: 'weighted', load_mode: 'bodyweight_only' }] },
+      { name: 'Pull C', planned_exercises: [{ exercise_name: 'Pull-Up', variant_name: 'Weighted Pull Ups' }] },
+      { name: 'Pull D', planned_exercises: [{ exercise_name: 'Pull-Up', variant_name: 'Uncatalogued variation' }] },
+    ],
+  });
+  const template = WorkoutTemplateDto.parse(result.data.template);
+  expect(template.cycle_length).toBe(6);
+  const [nordic, pull, deadlift, slug, fuzzy, unknown] = template.days.map((day) => day.planned_exercises[0]!);
+  expect(nordic).toMatchObject({ exercise_slug: 'reverse-nordic-curl', tempo: '3-1-1', alternatives: ['Sissy Squat'] });
+  expect(deadlift).toMatchObject({ exercise_slug: 'stiff-legged-deadlift' });
+  expect(pull).toMatchObject({
+    exercise_slug: 'pull-up', variant_id: expect.any(String), variant_name: 'Weighted Pull-Up', load_mode: 'weighted_bodyweight',
+    tempo: '2-1-2', alternatives: ['Chin-Up'],
+  });
+  expect(slug).toMatchObject({ variant_id: pull!.variant_id, variant_name: pull!.variant_name, load_mode: 'bodyweight_only' });
+  expect(fuzzy).toMatchObject({ variant_id: pull!.variant_id, variant_name: pull!.variant_name, load_mode: 'weighted_bodyweight' });
+  expect(unknown).toMatchObject({ variant_id: null, variant_name: 'Uncatalogued variation', load_mode: 'bodyweight_only' });
+
+  const privateVariant = await api.createExerciseVariant(other, pull!.exercise_id!, { name: 'Private Pull-Up' });
+  const archivedVariant = await api.createExerciseVariant(user, pull!.exercise_id!, { name: 'Archived Pull-Up' });
+  await pool.query('UPDATE exercise_variants SET archived_at = now() WHERE id = $1', [archivedVariant.variant.id]);
+  for (const [exerciseId, variantId] of [
+    [nordic!.exercise_id!, pull!.variant_id!],
+    [pull!.exercise_id!, privateVariant.variant.id],
+    [pull!.exercise_id!, archivedVariant.variant.id],
+  ]) {
+    await expect(api.createTemplate(user, {
+      name: 'Invalid', cycle_span_days: 1, days: [{ name: 'Day 1', planned_exercises: [{ exercise_id: exerciseId, variant_id: variantId }] }],
+    })).rejects.toMatchObject({ status: 422, message: expect.stringContaining('variant_id') });
+  }
+
+  const byId = await api.createTemplate(user, {
+    name: 'By ID', cycle_span_days: 1, days: [{ name: 'Day 1', planned_exercises: [{
+      exercise_id: pull!.exercise_id, variant_id: pull!.variant_id, variant_name: 'Ignored label',
+    }] }],
+  });
+  expect(byId.days[0]?.planned_exercises[0]).toMatchObject({
+    variant_id: pull!.variant_id, variant_name: 'Weighted Pull-Up', load_mode: 'weighted_bodyweight',
+  });
+
+  const { rows } = await pool.query(
+    'SELECT planned_exercises FROM workout_template_days WHERE id = $1',
+    [template.days[1]!.id],
+  );
+  expect(rows[0]?.planned_exercises).toEqual([pull]);
+  await pool.query(
+    `UPDATE workout_template_days
+        SET planned_exercises = jsonb_set(planned_exercises, '{0}', (planned_exercises->0) - 'variant_name')
+      WHERE id = $1`,
+    [template.days[1]!.id],
+  );
+  expect((await api.getTemplate(user, template.id)).days[1]?.planned_exercises).toEqual([pull]);
+  expect((await api.listTemplates(user)).templates.find(({ id }) => id === template.id)?.days[1]?.planned_exercises).toEqual([pull]);
+});
+
 it('manages private exercises and variants, and queries workout sessions and set history', async () => {
   const [user, other] = await Promise.all([account(), account()]);
   const created = await catalogTool(user, 'exercises_manage', {
@@ -616,6 +682,157 @@ it('normalizes per-serving REST foods, manages aliases and respects explicit gra
   expect(await api.listFoodAliases(user)).toMatchObject([{ id: upsert.id, use_count: 3, last_used_at: expect.any(String) }]);
   await expect(api.deleteFoodAlias(user, upsert.id)).resolves.toEqual({ id: upsert.id, deleted: true });
   expect(await api.listFoodAliases(user)).toEqual([]);
+});
+
+it('resolves habitual aliases by specificity and uses the saved serving in an offline meal', async () => {
+  const user = await account();
+  const [coffee, usual] = await Promise.all([
+    api.createFood(user, { name: 'Plain coffee', per_100g: { energy_kcal: 1 } }),
+    api.createFood(user, { name: 'Coffee with 2% milk', per_100g: { energy_kcal: 50, protein_g: 4 } }),
+  ]);
+  const shortAlias = await api.upsertFoodAlias(user, { alias: 'coffee', food_id: coffee.id, default_grams: 240 });
+  const resolve = (text: string) => app.db.withUserTransaction(user, (tx) => resolveFoodText(tx, text));
+  expect(await resolve('my usual coffee')).toMatchObject({
+    food: { id: coffee.id }, method: 'user_alias', aliasDefaultGrams: 240, ambiguous: false,
+  });
+  const longAlias = await api.upsertFoodAlias(user, { alias: 'usual coffee', food_id: usual.id, default_grams: 80 });
+  const [part] = parseMealDump('1 serving of my usual coffee').parts;
+  const prepared = await app.db.withUserTransaction(user, (tx) => prepareSpecs(tx, [{
+    text: part!.text, quantity: part!.quantity, unit: part!.unit,
+  }]));
+  expect(prepared).toMatchObject({
+    items: [{ foodId: usual.id, grams: 80, macros: { energy_kcal: 40 }, method: 'user_alias' }], unresolved: [],
+  });
+  expect(await resolve('a regular coffee usual my')).toMatchObject({ food: { id: coffee.id } });
+
+  await api.upsertFoodAlias(user, { alias: 'coffee with 2% milk', food_id: usual.id, default_grams: 80 });
+  const result = await api.command(user, { text: 'I had coffee with 2% milk for breakfast', offline_only: true });
+  expect(result).toMatchObject({
+    status: 'completed', message: 'Logged breakfast (40 kcal, 3.2 g protein).',
+    receipts: [{ status: 'committed', data: { totals: { energy_kcal: 40, protein_g: 3.2 } } }],
+  });
+  expect(await api.listFoodAliases(user)).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: shortAlias.id, use_count: 2 }),
+    expect.objectContaining({ id: longAlias.id, use_count: 1 }),
+  ]));
+});
+
+it('offers generic candidates for a missing branded food and requires a choice before logging', async () => {
+  const user = await account();
+  await seedCatalog(pool);
+  const query = 'Dannon Light + Fit Greek yogurt';
+  const name = 'Yogurt, Greek, plain, nonfat';
+  const search = await api.searchFoods(user, { q: query });
+  const greekYogurt = search.results.find((hit) => hit.name === name);
+  expect(greekYogurt?.match.score).toBeLessThanOrEqual(0.44);
+  expect(new Set(search.results.map((hit) => hit.food_id)).size).toBe(search.results.length);
+  expect((await catalogTool(user, 'foods_search', { query, sources: ['user'] })).data.results).toEqual([]);
+  expect((await catalogTool(user, 'foods_search', { query, sources: ['usda'] })).data.results).toContainEqual(
+    expect.objectContaining({ food_id: greekYogurt?.food_id, match: greekYogurt?.match }),
+  );
+
+  const resolved = await app.db.withUserTransaction(user, (tx) => resolveFoodText(tx, query));
+  expect(resolved).toMatchObject({
+    ambiguous: true, candidates: expect.arrayContaining([expect.objectContaining({ food: expect.objectContaining({ name }) })]),
+  });
+  const preview = await catalogTool(user, 'meals_preview_log', { items: [{ text: query, quantity: 1, unit: 'serving' }] });
+  expect(preview.data).toMatchObject({
+    status: 'needs_disambiguation',
+    items: [{ resolution: 'ambiguous', candidates: expect.arrayContaining([expect.objectContaining({ name })]) }],
+  });
+  expect(await api.command(user, { text: 'I had a Dannon Light + Fit Greek yogurt for breakfast', offline_only: true }))
+    .toMatchObject({ status: 'awaiting_clarification' });
+  expect((await api.nutritionDay(user, { date: today })).entries).toEqual([]);
+});
+
+it('saves a one-level breakfast preset and carries estimated nutrition across recipe ingredients', async () => {
+  const user = await account();
+  const [milk, croissants, yogurt] = await Promise.all([
+    api.createFood(user, { name: 'Coffee with milk', per_100g: { energy_kcal: 25, protein_g: 2 }, is_estimated: true }),
+    api.createFood(user, { name: 'Chocolate Mini Croissants', per_100g: { energy_kcal: 420 }, is_estimated: true }),
+    api.createFood(user, { name: 'Light + Fit Yogurt', per_100g: { energy_kcal: 60, protein_g: 10 } }),
+  ]);
+  const coffee = await api.createRecipe(user, {
+    name: 'Morning Coffee', alias: 'morning coffee', servings: 2, total_cooked_weight_g: 200,
+    ingredients: [{ food_id: milk.id, quantity: 240, unit: 'g' }],
+  });
+  const snack = await api.createRecipe(user, {
+    name: 'Yogurt Snack', ingredients: [{ food_id: yogurt.id, quantity: 100 }],
+  });
+  const made = await catalogTool(user, 'recipes_manage', {
+    action: 'create', name: 'Usual Breakfast', ingredients: [
+      { text: 'morning coffee', quantity: 1, unit: 'serving' },
+      { food_id: croissants.id, quantity: 50 },
+      { food_id: yogurt.id, quantity: 150 },
+    ],
+  });
+  const breakfast = await api.getRecipe(user, made.data.recipe_id as string);
+  expect(breakfast).toMatchObject({
+    total_raw_weight_g: 300,
+    ingredients: [
+      { food_name: 'Morning Coffee', grams: 100, nutrients: { estimated_totals: { energy_kcal: 30, protein_g: 2.4 } } },
+      { food_name: 'Chocolate Mini Croissants', grams: 50 },
+      { food_name: 'Light + Fit Yogurt', grams: 150 },
+    ],
+    totals: { energy_kcal: 90, estimated_totals: { energy_kcal: 240 } },
+    per_serving: { estimated_totals: { energy_kcal: 330 }, protein_g: null },
+  });
+  expect((await pool.query(
+    'SELECT estimated_core_codes, energy_kcal::float8 AS kcal FROM food_nutrients WHERE food_id = $1 AND is_current',
+    [breakfast.food_id],
+  )).rows).toEqual([{ estimated_core_codes: ['energy_kcal'], kcal: 110 }]);
+
+  const ingredient = (id: string | null) => ({ food_id: id!, quantity: 100, unit: 'g' });
+  await expect(api.createRecipe(user, { name: 'Too deep', ingredients: [ingredient(breakfast.food_id)] }))
+    .rejects.toMatchObject({ status: 422, message: 'Nested presets are limited to one level so nutrition stays unambiguous' });
+  await expect(api.updateRecipe(user, coffee.id, { ingredients: [ingredient(snack.food_id)] }))
+    .rejects.toMatchObject({ status: 422, message: 'Cannot add a preset inside a preset that is already used inside another meal preset' });
+  await expect(api.updateRecipe(user, coffee.id, { ingredients: [{ text: 'my morning coffee', quantity: 1, unit: 'serving' }] }))
+    .rejects.toMatchObject({ status: 422, message: 'A recipe cannot contain itself' });
+  await expect(api.updateRecipe(user, coffee.id, { ingredients: [ingredient(breakfast.food_id)] }))
+    .rejects.toMatchObject({ status: 422 });
+  await expect(api.updateRecipe(user, breakfast.id, { name: 'Updated Breakfast' })).resolves.toMatchObject({
+    version: 2, ingredients: breakfast.ingredients.map(({ id: _id, ...item }) => item),
+  });
+});
+
+it('serializes concurrent recipe edits that would form a cycle', async () => {
+  const user = await account();
+  const food = await api.createFood(user, { name: 'Toast', per_100g: { energy_kcal: 200 } });
+  const [left, right] = await Promise.all(['Left recipe', 'Right recipe'].map((name) =>
+    api.createRecipe(user, { name, ingredients: [{ food_id: food.id, quantity: 100 }] }),
+  ));
+  const results = await Promise.allSettled([
+    api.updateRecipe(user, left!.id, { ingredients: [{ food_id: right!.food_id, quantity: 100 }] }),
+    api.updateRecipe(user, right!.id, { ingredients: [{ food_id: left!.food_id, quantity: 100 }] }),
+  ]);
+  expect(results).toEqual(expect.arrayContaining([
+    expect.objectContaining({ status: 'fulfilled' }),
+    expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({ status: 422 }) }),
+  ]));
+});
+
+it('lists the caller’s custom and estimated foods with search-hit nutrition and portions', async () => {
+  const [user, other] = await Promise.all([account(), account()]);
+  const regular = await api.createFood(user, { name: 'Label food', per_100g: { energy_kcal: 40, protein_g: 4 } });
+  const estimated = await api.createFood(user, {
+    name: 'Market lunch', basis: 'per_serving', nutrients: { energy_kcal: 450 },
+    serving: { label: 'Box', grams: 300, unit_key: 'container' }, is_estimated: true, source_note: 'Menu estimate',
+  });
+  const archived = await api.createFood(user, { name: 'Archived food', per_100g: { energy_kcal: 32 } });
+  await api.archiveFood(user, archived.id);
+  await api.createFood(other, { name: 'Private food', per_100g: { energy_kcal: 75 } });
+  const response = await api.listCustomFoods(user);
+  expect(response).toMatchObject({ offline: false, warnings: [], results: [
+    { food_id: estimated.id, kind: 'user_custom', is_estimated: true, verification: 'unverified', is_owned_by_user: true,
+      per_100g: { energy_kcal: 150, protein_g: null }, source: { source_type: 'user_entry', attribution: expect.stringContaining('Menu estimate') },
+      default_portion: { label: 'Box', gram_weight: 300 }, completeness_core_pct: expect.any(Number) },
+    { food_id: regular.id, kind: 'user_custom', is_estimated: false, verification: 'user',
+      per_100g: { energy_kcal: 40, protein_g: 4 }, default_portion: null },
+  ] });
+  expect((await api.listCustomFoods(user, { limit: '1' })).results).toEqual(response.results.slice(0, 1));
+  expect(() => api.listCustomFoods(user, { limit: '0' })).toThrow('limit');
+  expect((await catalogTool(user, 'foods_manage', { action: 'list_custom' })).data.results).toEqual(response.results);
 });
 
 it('returns a zero-write offline response for hypothetical food, even with a parsed quantity', async () => {

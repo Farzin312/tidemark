@@ -8,7 +8,7 @@ import { daysBetween, fmt, fmtDate, fmtDuration, fmtTrim, localDate, titleCase }
 import { extent, linear, linePath } from '../../lib/client/geometry';
 import { useApi } from '../../lib/client/hooks';
 import { groupsForExercise, MUSCLE_LABEL, MUSCLES, muscleLoad, type Muscle } from '../../lib/client/muscles';
-import { DRIFT_LABEL, plannedExercisesOf, plannedName, prescriptionExtras, SCHEDULE_LABEL, setsRepsText } from '../../lib/client/programs';
+import { alternativesText, DRIFT_LABEL, plannedExercisesOf, plannedName, plannedTitle, prescriptionExtras, SCHEDULE_LABEL, setsRepsText } from '../../lib/client/programs';
 import { describeLoad } from '../../lib/client/training-math';
 import { pathLength, ScrubChart, useContainerWidth } from '../charts/Scrub';
 import { useCoach } from '../coach/CoachProvider';
@@ -26,13 +26,17 @@ export function plannedOf(day: { planned_exercises: unknown[] }): PlannedExercis
   return plannedExercisesOf(day.planned_exercises);
 }
 
-/** The prescription table for one program day: `4 × 6–8 · RIR 2 · 180s rest`, notes and superset badges. */
+/**
+ * The prescription table for one program day: `Pull-Up · Weighted Pull-Up`, `4 × 6–8 · RIR 2 · tempo 3-1-1-0 · 180s rest`,
+ * notes, fallbacks (`Alt: …`) and superset badges.
+ */
 export function PlannedExerciseList({ planned, dense = false }: { planned: PlannedExerciseDto[]; dense?: boolean }) {
   if (planned.length === 0) return <p className="text-[13px] text-ink-3">No planned exercises — log freely.</p>;
   return (
     <ol className="divide-y divide-line">
       {planned.map((p, i) => {
         const extras = prescriptionExtras(p);
+        const alt = alternativesText(p);
         const muscle = p.primary_muscles?.[0];
         return (
           <li key={`${p.exercise_id ?? p.exercise_slug ?? p.exercise_name ?? 'x'}-${i}`} className={cx('grid grid-cols-[18px_minmax(0,1fr)_auto] items-baseline gap-x-2', dense ? 'py-1.5' : 'py-2')}>
@@ -44,10 +48,11 @@ export function PlannedExerciseList({ planned, dense = false }: { planned: Plann
                     {p.superset_group}
                   </span>
                 ) : null}
-                <span className={cx('truncate font-medium', dense ? 'text-[13.5px]' : 'text-[14px]')}>{plannedName(p)}</span>
+                <span className={cx('truncate font-medium', dense ? 'text-[13.5px]' : 'text-[14px]')}>{plannedTitle(p)}</span>
                 {muscle && !dense ? <span className="hidden truncate text-[11px] text-ink-3 sm:inline">{titleCase(muscle)}</span> : null}
               </span>
               {p.notes ? <span className="block truncate text-[11.5px] text-ink-3">{p.notes}</span> : null}
+              {alt ? <span className="block truncate text-[11.5px] text-ink-3">{alt}</span> : null}
             </span>
             <span className="text-right">
               <span className="num block text-[13.5px] text-ink">{setsRepsText(p)}</span>
@@ -216,7 +221,7 @@ export function StartCard({
                     <li key={`${plannedName(p)}-${i}`} className="flex items-baseline justify-between gap-3 border-b border-line pb-1.5 text-[14px] last:border-b-0">
                       <span className="flex min-w-0 items-baseline gap-1.5">
                         {p.superset_group ? <span className="num shrink-0 text-[11px] text-accent">{p.superset_group}</span> : null}
-                        <span className="truncate">{plannedName(p)}</span>
+                        <span className="truncate">{plannedTitle(p)}</span>
                       </span>
                       <span className="num shrink-0 text-right text-ink-2">
                         {setsRepsText(p)}

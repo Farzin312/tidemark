@@ -1,14 +1,14 @@
 'use client';
 
 import { computeRecipeProfile } from '@cadence/domain';
-import { Archive, Flame, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Archive, BookOpen, Flame, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { MealSlot, PrepState, RecipeDto } from '@cadence/contracts';
 import { api, isQueued, notifyDataChanged, type FoodSearchResult, type RecipeInput } from '../../lib/client/api';
 import { clamp, fmt, fmtDate, SLOT_LABEL, slotForHour, toNumber, uuid } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
-import { Num, TotalNum } from '../ui/Num';
-import { EmptyState, Field, InlineError, LoadError, SectionHead, Sheet, SkeletonRows } from '../ui/kit';
+import { Num, TotalNum, totalsState } from '../ui/Num';
+import { cx, EmptyState, Field, InlineError, LoadError, SectionHead, Sheet, SkeletonRows } from '../ui/kit';
 import { useToast } from '../ui/Toast';
 import { FoodSearch } from './FoodSearch';
 
@@ -20,6 +20,8 @@ interface Ingredient {
   /** Unknown nutrients stay null — they are never read as 0. */
   per100g: Record<string, number | null>;
   grams: number | null;
+  /** Set when this ingredient is another saved recipe (a one-level preset). */
+  recipe?: boolean;
 }
 
 const KEYS = ['energy_kcal', 'protein_g', 'carbohydrate_g', 'fat_g'] as const;
@@ -27,6 +29,24 @@ const LOG_SLOTS: MealSlot[] = ['breakfast', 'lunch', 'dinner', 'snack', 'pre_wor
 
 function fromFood(food: FoodSearchResult): Ingredient {
   return { id: uuid(), food_id: food.food_id, name: food.name, prep: food.preparation_state, per100g: { ...food.per_100g }, grams: food.default_portion ? Math.round(food.default_portion.gram_weight) : 100 };
+}
+
+/**
+ * Another saved recipe as an ingredient, one serving by default. Its per-100 g values include any estimated
+ * part, so the live preview matches what the server will compute.
+ */
+function fromRecipe(r: RecipeDto): Ingredient | null {
+  if (!r.food_id) return null;
+  const per = (code: 'energy_kcal' | 'protein_g' | 'carbohydrate_g' | 'fat_g' | 'fiber_g') => totalsState(r.per_100g, code).value;
+  return {
+    id: uuid(),
+    food_id: r.food_id,
+    name: r.name,
+    prep: 'unspecified',
+    per100g: { energy_kcal: per('energy_kcal'), protein_g: per('protein_g'), carbohydrate_g: per('carbohydrate_g'), fat_g: per('fat_g'), fiber_g: per('fiber_g') },
+    grams: r.serving_grams !== null && r.serving_grams > 0 ? Math.round(r.serving_grams) : 100,
+    recipe: true,
+  };
 }
 
 /** A saved ingredient reports its nutrients for its grams; the live preview needs them per 100 g. */
@@ -56,6 +76,15 @@ export function RecipeBuilder({ open, onClose, recipe = null }: { open: boolean;
 function RecipeForm({ recipe, onClose }: { recipe: RecipeDto | null; onClose: () => void }) {
   const toast = useToast();
   const editing = recipe !== null;
+  const library = useApi('recipes', (signal) => api.recipes.list(signal));
+  const [alias, setAlias] = useState('');
+  const [pickRecipe, setPickRecipe] = useState(false);
+  // Presets nest one level only: a recipe that already contains recipes cannot go inside another, and a
+  // recipe that is itself used inside another one cannot take recipes.
+  const recipeFoodIds = new Set((library.data ?? []).map((r) => r.food_id).filter((id): id is string => id !== null));
+  const containsRecipe = (r: RecipeDto) => r.ingredients.some((i) => recipeFoodIds.has(i.food_id));
+  const usedInside = recipe?.food_id ? (library.data ?? []).some((r) => r.id !== recipe.id && r.ingredients.some((i) => i.food_id === recipe.food_id)) : false;
+  const pickable = (library.data ?? []).filter((r) => r.id !== recipe?.id && r.food_id !== null && !containsRecipe(r));
   const [name, setName] = useState(recipe?.name ?? '');
   const [servingsText, setServingsText] = useState(String(recipe?.servings ?? 4));
   const [items, setItems] = useState<Ingredient[]>(() => (recipe ? recipe.ingredients.map(fromSaved) : []));
@@ -100,6 +129,7 @@ function RecipeForm({ recipe, onClose }: { recipe: RecipeDto | null; onClose: ()
       servings,
       yield_basis: basis,
       ...(cookedWeight !== null ? { total_cooked_weight_g: cookedWeight } : {}),
+      ...(!recipe && alias.trim() ? { alias: alias.trim() } : {}),
       ingredients: valid.map((i) => ({
         food_id: i.food_id,
         quantity: i.grams ?? 0,
@@ -108,10 +138,23 @@ function RecipeForm({ recipe, onClose }: { recipe: RecipeDto | null; onClose: ()
       })),
     };
     try {
-      if (recipe) await api.recipes.update(recipe.id, input);
-      else await api.recipes.create(input);
+      const phrase = alias.trim();
+      let aliasNote: string | null = input.alias ? `Say “${input.alias}” to log it` : null;
+      if (recipe) {
+        const saved = await api.recipes.update(recipe.id, input);
+        // Editing: the shortcut goes through the shortcuts endpoint, pointing at the recipe's food row.
+        const foodId = saved?.food_id ?? recipe.food_id;
+        if (phrase && foodId) {
+          try {
+            await api.foods.aliases.upsert({ alias: phrase, food_id: foodId, default_grams: saved?.serving_grams ?? servingG ?? null });
+            aliasNote = `Say “${phrase}” to log it`;
+          } catch (cause) {
+            toast.fail("Shortcut wasn't saved", cause);
+          }
+        }
+      } else await api.recipes.create(input);
       notifyDataChanged();
-      toast.push({ title: `Recipe “${input.name}” ${recipe ? 'updated' : 'saved'}`, detail: servingG ? `${fmt(servingG)} g per serving` : undefined, tone: 'ok' });
+      toast.push({ title: `Recipe “${input.name}” ${recipe ? 'updated' : 'saved'}`, detail: aliasNote ?? (servingG ? `${fmt(servingG)} g per serving` : undefined), tone: 'ok' });
       onClose();
     } catch (cause) {
       setError(cause);
@@ -148,10 +191,48 @@ function RecipeForm({ recipe, onClose }: { recipe: RecipeDto | null; onClose: ()
             <input className="input input-num" inputMode="decimal" value={servingsText} onChange={(e) => setServingsText(e.target.value)} aria-invalid={servings === null || servings <= 0} />
           </Field>
         </div>
+        <Field label="Shortcut phrase · optional" hint="Type or say it in the Quick-Log bar or to the Coach to log one serving.">
+          <input className="input" value={alias} onChange={(e) => setAlias(e.target.value)} placeholder={name.trim() ? name.trim().toLowerCase() : 'usual breakfast'} maxLength={80} />
+        </Field>
 
         <section>
           <SectionHead title="Raw ingredients" />
           <FoodSearch onPick={(food) => setItems((list) => [...list, fromFood(food)])} actionLabel="Add" placeholder="Add ingredient…" />
+          {pickable.length > 0 && !usedInside ? (
+            <div className="mt-2">
+              <button
+                type="button"
+                className={cx('inline-flex min-h-[44px] items-center gap-1.5 text-[12.5px] font-semibold text-ink-2 transition-colors hover:text-ink sm:min-h-8', pickRecipe && 'text-accent-ink')}
+                aria-expanded={pickRecipe}
+                onClick={() => setPickRecipe((v) => !v)}
+              >
+                <BookOpen size={13} aria-hidden /> Add saved recipe
+              </button>
+              {pickRecipe ? (
+                <div className="animate-enter no-scrollbar -mx-1 mt-1 flex gap-1.5 overflow-x-auto border-l-2 border-accent/60 px-1 pl-3" role="group" aria-label="Saved recipes">
+                  {pickable.map((r) => (
+                    <button
+                      key={r.id}
+                      type="button"
+                      className="btn btn-sm min-h-[44px] shrink-0 sm:min-h-[32px]"
+                      onClick={() => {
+                        const ing = fromRecipe(r);
+                        if (ing) setItems((list) => [...list, ing]);
+                        setPickRecipe(false);
+                      }}
+                    >
+                      <Plus size={12} aria-hidden /> {r.name}
+                      <span className="text-[11.5px] font-normal text-ink-3">
+                        <TotalNum totals={r.per_serving} code="energy_kcal" unit="kcal" />
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : usedInside && pickable.length > 0 ? (
+            <p className="mt-2 text-[11.5px] text-ink-3">This recipe is used inside another one, so it can&apos;t contain recipes itself.</p>
+          ) : null}
           {items.length > 0 ? (
             <ul className="mt-4 divide-y divide-line border-y border-line">
               {items.map((i) => (
@@ -159,6 +240,7 @@ function RecipeForm({ recipe, onClose }: { recipe: RecipeDto | null; onClose: ()
                   <p className="min-w-0 flex-1 truncate text-[13.5px] text-ink">
                     {i.name}
                     {i.prep !== 'unspecified' ? <span className="ml-2 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-ink-3">{i.prep.replace('_', ' ')}</span> : null}
+                    {i.recipe || recipeFoodIds.has(i.food_id) ? <span className="ml-2 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-ink-3">recipe</span> : null}
                   </p>
                   <input
                     className="input input-sm input-num !w-[78px]"

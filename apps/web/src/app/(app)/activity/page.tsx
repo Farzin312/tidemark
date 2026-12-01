@@ -1,6 +1,6 @@
 'use client';
 
-import type { ActivityItemDto } from '@cadence/contracts';
+import type { ActivityItemDto, InboxItemDto } from '@cadence/contracts';
 import { Loader2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../../../lib/client/api';
@@ -27,6 +27,15 @@ const PAGE = 60;
 const DAY_LIMIT = 200;
 const CLOSED = new Set(['acted', 'dismissed', 'expired']);
 
+/** Does this inbox item answer a deep link `?item=<id>` (its own id, the entity it is about, or the tool call)? */
+function matchesTarget(item: InboxItemDto, target: string): boolean {
+  if (item.id === target) return true;
+  const related = (item as InboxItemDto & { related_entity_id?: unknown }).related_entity_id;
+  if (typeof related === 'string' && related === target) return true;
+  const action = item.action as { tool_invocation_id?: unknown; entity_id?: unknown } | null;
+  return Boolean(action && (action.tool_invocation_id === target || action.entity_id === target));
+}
+
 /** Local midnight at the end of `date` (i.e. 00:00 of the next local day) as an ISO instant. */
 function endOfLocalDayIso(date: string): string {
   const next = addDays(date, 1);
@@ -43,11 +52,19 @@ export default function ActivityPage() {
   const [channel, setChannel] = useState<Channel>('all');
   const [inboxFilter, setInboxFilter] = useState<InboxFilter>('open');
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  const [target, setTarget] = useState<string | null>(null);
 
-  // Deep link / reload sync: read `?date=YYYY-MM-DD` on mount so the route remains statically renderable.
+  // Deep link / reload sync: read `?date=YYYY-MM-DD`, `?tab=inbox` and `?item=<id>` on mount so the route
+  // remains statically renderable. An `item` (an approval link from Coach or a connected app) opens the Inbox.
   useEffect(() => {
-    const d = new URLSearchParams(window.location.search).get('date');
+    const params = new URLSearchParams(window.location.search);
+    const d = params.get('date');
     if (d && /^\d{4}-\d{2}-\d{2}$/.test(d)) setSelectedDate(d);
+    const item = params.get('item');
+    if (item && /^[\w-]{1,80}$/.test(item)) {
+      setTarget(item);
+      setTab('inbox');
+    } else if (params.get('tab') === 'inbox') setTab('inbox');
   }, []);
 
   const updateDate = useCallback((next: string | null) => {
@@ -112,6 +129,21 @@ export default function ActivityPage() {
       setLoadingMore(false);
     }
   };
+
+  const targetItem = target ? ((inbox.data ?? []).find((i) => matchesTarget(i, target)) ?? null) : null;
+  // A deep-linked item that is already resolved still shows: widen the filter once to All.
+  const targetClosed = targetItem !== null && CLOSED.has(targetItem.status);
+  useEffect(() => {
+    if (targetClosed) setInboxFilter('all');
+  }, [targetClosed]);
+  const targetId = targetItem?.id ?? null;
+  useEffect(() => {
+    if (!targetId || tab !== 'inbox') return;
+    const raf = window.requestAnimationFrame(() => {
+      document.querySelector(`[data-inbox-id="${CSS.escape(targetId)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [targetId, tab, inboxFilter]);
 
   const inboxItems = (inbox.data ?? []).filter((i) => inboxFilter === 'all' || !CLOSED.has(i.status));
   const openCount = (inbox.data ?? []).filter((i) => !CLOSED.has(i.status)).length;
@@ -277,7 +309,7 @@ export default function ActivityPage() {
           ) : (
             <ul>
               {inboxItems.map((item) => (
-                <InboxRow key={item.id} item={item} />
+                <InboxRow key={item.id} item={item} highlighted={item.id === targetId} />
               ))}
             </ul>
           )}

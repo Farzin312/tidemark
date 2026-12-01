@@ -1518,7 +1518,7 @@ export const TOOLS = {
   training_program_manage: defineTool({
     name: 'training_program_manage',
     title: 'Manage workout programs',
-    description: 'List or inspect workout routines and starter presets. Install, create, edit, duplicate, activate, advance or archive a routine. Archiving requires confirmation.',
+    description: 'List or inspect workout routines and starter presets. Install, create, edit, duplicate, activate, advance or archive a routine. Planned exercises can identify variants by ID or name. Archiving requires confirmation.',
     input: TrainingProgramManageInput,
     output: TrainingProgramManageOutput,
     requiredScopes: [],
