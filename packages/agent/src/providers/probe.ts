@@ -25,6 +25,53 @@ export const ECHO_QUANTITY_TOOL: ToolSpec = {
   },
 };
 
+/**
+ * Tiny solid-red 16×16 PNG (79 bytes) used by the vision probe. Large enough that vision models reliably see a colour
+ * (a 1×1 pixel is sometimes reported as "blank"), small enough to cost a handful of input tokens.
+ */
+export const VISION_PROBE_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR42mO4IyJCEmIY1TCqYfhqAAACcQQQFd0BdQAAAABJRU5ErkJggg==';
+
+export interface VisionProbeResult {
+  vision: boolean;
+  /** Set when the provider rejected or failed the image request (never thrown). */
+  error?: string;
+}
+
+/**
+ * Multimodal probe: sends the red PNG and asks for its colour. `vision: true` only when the provider ACCEPTS the
+ * image AND the reply names the colour — text-only servers that silently drop image parts (some OpenAI-compatible
+ * local runtimes) answer something else and are reported as `vision: false`. Provider rejection (400 "image input
+ * not supported", 404, auth, timeouts) is caught and reported as `vision: false`; it never fails the probe.
+ */
+export async function probeVision(provider: ChatProvider, signal?: AbortSignal): Promise<VisionProbeResult> {
+  try {
+    const res = await provider.complete(
+      {
+        messages: [
+          {
+            role: 'user',
+            content: 'What single colour fills this image? Reply with one lowercase word only.',
+            images: [{ mimeType: 'image/png', base64: VISION_PROBE_PNG_BASE64 }],
+          },
+        ],
+        toolChoice: 'none',
+        maxOutputTokens: 16,
+      },
+      signal,
+    );
+    const text = (res.message.content ?? '').toLowerCase();
+    return /\b(red|crimson|scarlet)\b/.test(text) ? { vision: true } : { vision: false, error: 'vision probe: image not recognised' };
+  } catch (e) {
+    return { vision: false, error: `vision probe: ${(e as Error).message}` };
+  }
+}
+
+export interface ProbeOptions {
+  /** Run the multimodal image probe (default true). Skipped when `connection.capabilities.vision` is overridden. */
+  vision?: boolean;
+}
+
 export type DegradedMode = 'native_strict' | 'native' | 'json_mode' | 'read_only';
 
 export interface ProbeChecks {
@@ -66,8 +113,10 @@ function argsComply(args: unknown): boolean {
  * 1. `GET /v1/models` confirms the model exists (non-fatal when the endpoint is missing).
  * 2. Synthetic `echo_quantity` probe: tool selection + argument compliance (strict first, then non-strict).
  * 3. "No tool when not needed" check.
+ * 4. Multimodal image probe (`probeVision`) when the endpoint answered at all; a saved `capabilities.vision`
+ *    override wins and skips the network call. Rejection maps to `vision: false` (not an error).
  */
-export async function probeModelConnection(provider: ChatProvider, signal?: AbortSignal): Promise<ProbeResult> {
+export async function probeModelConnection(provider: ChatProvider, signal?: AbortSignal, opts: ProbeOptions = {}): Promise<ProbeResult> {
   const errors: string[] = [];
   const conn = provider.connection;
   let modelListed: boolean | null = null;
@@ -98,15 +147,19 @@ export async function probeModelConnection(provider: ChatProvider, signal?: Abor
   let toolSelected = false;
   let argsCompliant = false;
   let strictToolSchemas = false;
+  let reachable = false;
   for (const strict of [true, false]) {
     try {
       const res = await provider.complete(echoReq(strict), signal);
+      reachable = true;
       const call = res.message.toolCalls.find((c) => c.name === ECHO_QUANTITY_TOOL.name);
       toolSelected = Boolean(call);
       argsCompliant = call ? argsComply(call.arguments) : false;
       strictToolSchemas = strict && toolSelected;
       break;
     } catch (e) {
+      // A 400 means the endpoint is up but rejected the request shape (strict schemas / tools unsupported).
+      if (e instanceof ProviderError && e.code === 'BAD_REQUEST') reachable = true;
       // A 400 on the strict attempt usually means "strict unsupported"; retry without it.
       if (strict && e instanceof ProviderError && e.code === 'BAD_REQUEST') continue;
       errors.push(`tool probe: ${(e as Error).message}`);
@@ -132,6 +185,14 @@ export async function probeModelConnection(provider: ChatProvider, signal?: Abor
     }
   }
 
+  const override = conn.capabilities?.vision;
+  let vision = false;
+  if (typeof override === 'boolean') vision = override;
+  else if (opts.vision !== false && reachable) {
+    const v = await probeVision(provider, signal);
+    vision = v.vision;
+  }
+
   const tools = toolSelected && argsCompliant;
   const mode: DegradedMode = tools && noToolWhenNotNeeded ? (strictToolSchemas ? 'native_strict' : 'native') : 'read_only';
   const capabilities: Capabilities = {
@@ -142,7 +203,7 @@ export async function probeModelConnection(provider: ChatProvider, signal?: Abor
     parallelToolCalls: false,
     jsonMode: false,
     streaming: false,
-    vision: false,
+    vision,
     ...(maxContextTokens === undefined ? {} : { maxContextTokens }),
     ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
     source: 'probe',

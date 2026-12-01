@@ -196,12 +196,16 @@ export interface WorkoutFinishedDto {
   undo: UndoRef | null;
 }
 
-export type WorkoutStartInput =
+export type WorkoutStartInput = (
   | { next_planned: true }
   | { template_day_id: string }
   | { ad_hoc_title: string }
   /** Clone a past session's sets as a plan, optionally adding load to every weighted set. */
-  | { clone_session_id: string; overload_kg?: number };
+  | { clone_session_id: string; overload_kg?: number }
+) & {
+  /** Backdate the session start (ISO instant); the server defaults to now. */
+  started_at?: string;
+};
 
 export interface MealWriteDto {
   entry: MealEntryDto;
@@ -332,13 +336,52 @@ export interface TemplatePatch {
   days?: TemplateInput['days'];
 }
 
+/** Default model connection per purpose, as `SettingsDto.model_defaults` reports it. */
+export interface ModelDefaults {
+  default_chat_connection_id: string | null;
+  default_stt_connection_id: string | null;
+  default_tts_connection_id: string | null;
+  default_vision_connection_id: string | null;
+}
+
+/** Settings as the client reads them: the published DTO plus fields newer servers add. */
+export type SettingsView = Omit<SettingsDto, 'profile' | 'model_defaults'> & {
+  profile: SettingsDto['profile'] & { onboarding_completed_at?: string | null };
+  model_defaults?: ModelDefaults;
+  /** The connection photos are analysed with (`model_defaults.default_vision_connection_id`); null = none chosen. */
+  defaultVisionConnectionId: string | null;
+};
+
 export interface SettingsPatch {
   display_name?: string | null;
   timezone?: string;
-  profile?: Partial<SettingsDto['profile']>;
+  profile?: Partial<SettingsDto['profile']> & { onboarding_completed_at?: string | null };
+  /** Shorthand for `model_defaults.vision`. */
+  defaultVisionConnectionId?: string | null;
+  /** Default connection per purpose; `null` clears it. */
+  model_defaults?: { chat?: string | null; stt?: string | null; tts?: string | null; vision?: string | null };
   /** Flattened "namespace.key" → value. */
   preferences?: Record<string, unknown>;
   ui?: { shell?: 'atelier' | 'chronicle'; theme?: 'light' | 'dark' | 'system'; units?: 'metric' | 'imperial' };
+}
+
+type RawSettings = Omit<SettingsView, 'defaultVisionConnectionId'> & { defaultVisionConnectionId?: string | null };
+
+function toSettingsView(raw: RawSettings): SettingsView {
+  return { ...raw, defaultVisionConnectionId: raw.model_defaults?.default_vision_connection_id ?? raw.defaultVisionConnectionId ?? null };
+}
+
+function toSettingsBody(patch: SettingsPatch): Record<string, unknown> {
+  const { defaultVisionConnectionId, model_defaults, ...rest } = patch;
+  if (defaultVisionConnectionId === undefined) return model_defaults ? { ...rest, model_defaults } : rest;
+  return { ...rest, model_defaults: { ...model_defaults, vision: defaultVisionConnectionId } };
+}
+
+/** `PATCH /models/:id` — rename, make default for its purpose, or override a probed capability. */
+export interface ModelConnectionPatch {
+  display_name?: string;
+  is_default?: boolean;
+  capabilities_overrides?: { vision?: boolean | null; tools?: boolean | null; strictToolSchemas?: boolean | null; jsonMode?: boolean | null };
 }
 
 export type ExportKind = 'meals' | 'workouts' | 'body' | 'cardio';
@@ -390,6 +433,119 @@ export interface ProbeResultDto {
   capabilities?: Record<string, unknown>;
 }
 
+// ─────────────────────────────────────────────────────────────── calendar, consents, vision
+
+export interface CalendarDayDto {
+  date: string;
+  kcal: number;
+  meals: number;
+  workouts: number;
+  cardio: number;
+  weighed_in: boolean;
+}
+
+/** One month of activity markers. `today` is the server's day for this user (timezone + day boundary applied). */
+export interface CalendarMonthDto {
+  month: string;
+  today: string;
+  days: CalendarDayDto[];
+}
+
+export type ConsentType = 'external_ai_transmission' | 'remote_stt' | 'remote_vision' | 'tts';
+
+export interface ConsentStatusDto {
+  consent_type: ConsentType;
+  decision: 'granted' | 'revoked' | 'none';
+  subject_type: 'none' | 'model_connection' | 'mcp_oauth_client';
+  subject_id: string | null;
+  updated_at: string | null;
+}
+
+export interface ConsentUpdateInput {
+  consent_type: ConsentType;
+  decision: 'granted' | 'revoked';
+  subject_type?: 'none' | 'model_connection';
+  /** Required with `model_connection`, omitted otherwise. */
+  subject_id?: string;
+}
+
+export type VisionKind = 'meal' | 'label' | 'scale' | 'workout';
+export type VisionConfidence = 'high' | 'medium' | 'low';
+
+export interface VisionMealItem {
+  name: string;
+  quantity: number;
+  unit: string;
+  estimated_grams: number | null;
+  kcal: number | null;
+  protein_g: number | null;
+  carbs_g: number | null;
+  fat_g: number | null;
+  fiber_g?: number | null;
+  kcal_range?: [number, number] | null;
+  confidence: VisionConfidence;
+}
+
+export interface VisionLabel {
+  name?: string | null;
+  brand?: string | null;
+  serving_size?: string | null;
+  serving_grams?: number | null;
+  kcal: number | null;
+  protein_g: number | null;
+  carbs_g: number | null;
+  fat_g: number | null;
+  fiber_g?: number | null;
+  sodium_mg?: number | null;
+  saturated_fat_g?: number | null;
+  sugars_g?: number | null;
+}
+
+export interface VisionScale {
+  weight: number;
+  unit: 'kg' | 'lb';
+  body_fat_pct?: number | null;
+  measured_date?: string | null;
+  confidence: VisionConfidence;
+}
+
+export interface VisionWorkout {
+  title?: string | null;
+  exercises: { name: string; sets: { reps?: number | null; weight?: number | null; unit?: string | null; rpe?: number | null }[] }[];
+  notes?: string | null;
+}
+
+/** `POST /vision/analyze`: a model's reading of one photo. Every number in it is an estimate until the user confirms. */
+export interface VisionAnalysisDto {
+  kind: VisionKind;
+  summary: string;
+  confidence: VisionConfidence;
+  caveats: string[];
+  items?: VisionMealItem[];
+  label?: VisionLabel;
+  scale?: VisionScale;
+  workout?: VisionWorkout;
+  model_id: string;
+}
+
+/** A connection purpose as newer servers know it (`vision` joined `chat` / `stt` / `tts`). */
+export type ModelPurpose = 'chat' | 'stt' | 'tts' | 'vision';
+export type ModelConnection = Omit<ModelConnectionDto, 'purpose'> & { purpose: ModelPurpose };
+export type ModelConnectionInput = Omit<ModelConnectionUpsertDto, 'purpose'> & { purpose: ModelPurpose };
+
+export interface PasswordChangeInput {
+  /** Omitted only by accounts that have no password yet (e.g. Google sign-in). */
+  current_password?: string;
+  new_password: string;
+}
+
+export interface AccountUpdateInput {
+  username?: string;
+  email?: string;
+  /** Required by the server when the email changes on a password account. */
+  current_password?: string;
+}
+
 export interface TranscriptDto {
   text: string;
   confidence?: number | null;
@@ -434,6 +590,29 @@ export class ApiError extends Error {
   get unavailable(): boolean {
     return this.code === 'API_UNAVAILABLE';
   }
+}
+
+/** A 403 that one tap can clear: the user has not allowed this kind of remote AI transfer yet. */
+export interface ConsentGate {
+  consent_type: ConsentType;
+  connection_id: string | null;
+}
+
+const CONSENT_TYPES: readonly ConsentType[] = ['external_ai_transmission', 'remote_stt', 'remote_vision', 'tts'];
+
+/** Reads `CONSENT_REQUIRED` off a thrown error; `fallback` names the consent when the server omits `details`. */
+export function consentGate(error: unknown, fallback?: ConsentType): ConsentGate | null {
+  if (!(error instanceof ApiError) || error.code !== 'CONSENT_REQUIRED') return null;
+  const raw = error.details?.consent_type;
+  const type = CONSENT_TYPES.find((t) => t === raw) ?? fallback;
+  if (!type) return null;
+  const connection = error.details?.connection_id;
+  return { consent_type: type, connection_id: typeof connection === 'string' && connection ? connection : null };
+}
+
+/** 422 `NO_VISION_MODEL`: no vision-capable connection exists yet — the fix lives in Settings → Models. */
+export function isNoVisionModel(error: unknown): boolean {
+  return error instanceof ApiError && error.code === 'NO_VISION_MODEL';
 }
 
 export function errorMessage(error: unknown): string {
@@ -523,7 +702,8 @@ async function request<T>(method: Method, path: string, opts: RequestOptions = {
     if (!opts.silentAuth && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(UNAUTH_EVENT));
   };
 
-  if (isRecord(payload) && payload.ok === true) return payload.data as T;
+  // `{ ok: true, data }` is the envelope; a body that is itself `{ ok: true, … }` is returned whole.
+  if (isRecord(payload) && payload.ok === true) return ('data' in payload ? payload.data : payload) as T;
 
   if (isRecord(payload) && isRecord(payload.error)) {
     const e = payload.error;
@@ -661,6 +841,10 @@ export const api = {
       create: (input: { email: string; role: 'admin' | 'member' }) => request<InviteCreatedDto>('POST', '/auth/invites', { body: input }),
       revoke: (id: string) => request<unknown>('DELETE', `/auth/invites/${id}`),
     },
+    /** Self-service: change the signed-in account's password. */
+    changePassword: (input: PasswordChangeInput) => request<unknown>('POST', '/auth/password', { body: input }),
+    /** Self-service: change the signed-in account's username and/or email. */
+    updateAccount: (input: AccountUpdateInput) => request<unknown>('PATCH', '/auth/account', { body: input }),
     /** Owner-only member management. */
     users: {
       list: async (signal?: AbortSignal) => asList<ManagedUserDto>(await request<unknown>('GET', '/auth/users', { signal }), 'users'),
@@ -669,6 +853,33 @@ export const api = {
   },
 
   today: (date: string, signal?: AbortSignal) => request<TodayDashboardDto>('GET', '/today', { query: { date }, signal }),
+
+  calendar: {
+    /** `month` is `YYYY-MM`; omitted, the server answers for the month containing its `today`. */
+    month: (month?: string, signal?: AbortSignal) => request<CalendarMonthDto>('GET', '/calendar', { query: { month }, signal }),
+  },
+
+  consents: {
+    list: async (signal?: AbortSignal) => asList<ConsentStatusDto>(await request<unknown>('GET', '/consents', { signal }), 'consents'),
+    /** Records a decision; resolves to the refreshed list when the server returns one. */
+    update: async (input: ConsentUpdateInput): Promise<ConsentStatusDto[] | null> => {
+      const res = await request<unknown>('POST', '/consents', { body: input });
+      if (Array.isArray(res)) return res as ConsentStatusDto[];
+      if (res && typeof res === 'object' && Array.isArray((res as { consents?: unknown }).consents)) return (res as { consents: ConsentStatusDto[] }).consents;
+      return null;
+    },
+  },
+
+  vision: {
+    /** Send an image prepared with `prepareVisionImage` (JPEG, metadata stripped). `auto` lets the model classify it. */
+    analyze: (file: File, kind: VisionKind | 'auto' = 'auto', note?: string, signal?: AbortSignal) => {
+      const form = new FormData();
+      form.append('image', file, file.name || 'photo.jpg');
+      form.append('kind', kind);
+      if (note && note.trim()) form.append('note', note.trim().slice(0, 500));
+      return request<VisionAnalysisDto>('POST', '/vision/analyze', { form, signal });
+    },
+  },
 
   nutrition: {
     day: (date: string, signal?: AbortSignal) => request<NutritionDayDto>('GET', '/nutrition', { query: { date }, signal }),
@@ -692,6 +903,8 @@ export const api = {
       params: { query?: string; barcode?: string; preparation_state?: PrepState; limit?: number },
       signal?: AbortSignal,
     ) => asList<FoodSearchResult>(await request<unknown>('GET', '/foods', { query: params, signal })),
+    /** Foods this user logged most recently, newest first. */
+    recent: async (limit = 20, signal?: AbortSignal) => asList<FoodSearchResult>(await request<unknown>('GET', '/foods/recent', { query: { limit }, signal })),
     get: (id: string) => request<FoodDetailDto>('GET', `/foods/${id}`),
     create: (food: CustomFoodInput) => request<FoodDetailDto>('POST', '/foods', { body: food }),
   },
@@ -768,6 +981,8 @@ export const api = {
       ),
     void: (measurement_id: string, reason = 'Removed by user') =>
       request<unknown>('DELETE', '/body/measurements', { query: { measurement_id, reason } }),
+    /** Remove one measurement by id (`DELETE /body/measurements/:id`). */
+    remove: (id: string) => request<{ undo?: UndoRef | null } | null>('DELETE', `/body/measurements/${encodeURIComponent(id)}`),
   },
 
   command: {
@@ -800,8 +1015,10 @@ export const api = {
   undo: (ref: UndoRef) => request<unknown>('POST', '/undo', { body: { tool: ref.tool, args: ref.args } }),
 
   settings: {
-    get: (signal?: AbortSignal) => request<SettingsDto>('GET', '/settings', { signal }),
-    patch: (patch: SettingsPatch) => request<SettingsDto>('PATCH', '/settings', { body: patch }),
+    get: async (signal?: AbortSignal) => toSettingsView(await request<RawSettings>('GET', '/settings', { signal })),
+    patch: async (patch: SettingsPatch) => toSettingsView(await request<RawSettings>('PATCH', '/settings', { body: toSettingsBody(patch) })),
+    /** Profile-only patch (`PATCH /settings/profile`), e.g. `{ onboarding_completed_at }`. */
+    patchProfile: async (profile: NonNullable<SettingsPatch['profile']>) => toSettingsView(await request<RawSettings>('PATCH', '/settings/profile', { body: profile })),
   },
 
   /** Same-origin download links; the session cookie authenticates them. */
@@ -811,8 +1028,9 @@ export const api = {
   },
 
   models: {
-    list: async (signal?: AbortSignal) => asList<ModelConnectionDto>(await request<unknown>('GET', '/models', { signal }), 'models', 'connections'),
-    create: (input: ModelConnectionUpsertDto) => request<ModelConnectionDto>('POST', '/models', { body: input }),
+    list: async (signal?: AbortSignal) => asList<ModelConnection>(await request<unknown>('GET', '/models', { signal }), 'models', 'connections'),
+    create: (input: ModelConnectionInput) => request<ModelConnection>('POST', '/models', { body: input }),
+    update: (id: string, patch: ModelConnectionPatch) => request<ModelConnection>('PATCH', `/models/${id}`, { body: patch }),
     remove: (id: string) => request<unknown>('DELETE', '/models', { query: { id } }),
     probe: (id: string) => request<ProbeResultDto>('POST', `/models/${id}/probe`, { body: {} }),
   },

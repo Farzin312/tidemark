@@ -682,3 +682,72 @@ describe('extensions schema privileges & cadence_uuid_v7 search_path (0011)', ()
     }
   });
 });
+
+describe('vision purpose and remote_vision consent (0013)', () => {
+  async function asApp<T>(uid: string, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+    const c = await pool.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(`SELECT set_config('cadence.user_id', $1, true)`, [uid]);
+      await c.query('SET LOCAL ROLE cadence_app');
+      return await fn(c);
+    } finally {
+      await c.query('ROLLBACK').catch(() => {});
+      c.release();
+    }
+  }
+  const insertVisionConn = (c: pg.PoolClient, uid: string) =>
+    c.query<{ id: string }>(
+      `INSERT INTO model_connections (user_id, display_name, purpose, provider_kind, provider_label, base_url, model_id, data_egress, is_default)
+       VALUES ($1, 'Vision', 'vision', 'openai_compatible', 'ollama', 'http://127.0.0.1:11434/v1', 'llava', 'local_network', true) RETURNING id`,
+      [uid],
+    );
+
+  it('accepts purpose=vision (one default per user+purpose) and still rejects unknown purposes', async () => {
+    await asApp(userB, async (c) => {
+      const { rows } = await insertVisionConn(c, userB);
+      expect(rows[0]!.id).toBeTruthy();
+      await c.query('SAVEPOINT s');
+      const dup = await insertVisionConn(c, userB).then(() => null, (e: { constraint?: string }) => e.constraint);
+      expect(dup).toBe('mc_one_default_uq');
+      await c.query('ROLLBACK TO SAVEPOINT s');
+    });
+    const bad = await pgError(
+      `INSERT INTO model_connections (user_id, display_name, purpose, provider_kind, provider_label, base_url, model_id, data_egress)
+       VALUES ($1, 'X', 'image_gen', 'openai_compatible', 'custom', 'https://x.example/v1', 'm', 'remote_third_party')`,
+      [userB],
+    );
+    expect(bad?.constraint).toBe('mc_purpose_chk');
+  });
+
+  it('records remote_vision consents (global and connection-scoped) under RLS, isolated per tenant', async () => {
+    await asApp(userB, async (c) => {
+      const conn = (await insertVisionConn(c, userB)).rows[0]!.id;
+      await c.query(
+        `INSERT INTO consent_records (user_id, consent_type, decision, policy_version, source_channel) VALUES ($1, 'remote_vision', 'granted', 'ai-egress@1', 'ui')`,
+        [userB],
+      );
+      await c.query(
+        `INSERT INTO consent_records (user_id, consent_type, subject_type, subject_id, decision, policy_version, source_channel)
+         VALUES ($1, 'remote_vision', 'model_connection', $2, 'revoked', 'ai-egress@1', 'ui')`,
+        [userB, conn],
+      );
+      const mine = await c.query<{ n: number }>(`SELECT count(*)::int AS n FROM consent_records WHERE consent_type = 'remote_vision'`);
+      expect(mine.rows[0]!.n).toBe(2);
+      // Planting a consent for another tenant is refused by RLS WITH CHECK.
+      await c.query('SAVEPOINT s');
+      const foreign = await c
+        .query(`INSERT INTO consent_records (user_id, consent_type, decision, policy_version, source_channel) VALUES ($1, 'remote_vision', 'granted', 'x', 'ui')`, [userA])
+        .then(() => null, (e: { code?: string }) => e.code);
+      expect(foreign).toBe('42501');
+      await c.query('ROLLBACK TO SAVEPOINT s');
+    });
+    await asApp(userA, async (c) => {
+      const theirs = await c.query<{ n: number }>(`SELECT count(*)::int AS n FROM consent_records WHERE user_id = $1`, [userB]);
+      expect(theirs.rows[0]!.n).toBe(0);
+    });
+    expect((await pgError(`INSERT INTO consent_records (user_id, consent_type, decision, policy_version, source_channel) VALUES ($1, 'remote_telepathy', 'granted', 'x', 'ui')`, [userB]))?.constraint).toBe(
+      'consent_type_chk',
+    );
+  });
+});

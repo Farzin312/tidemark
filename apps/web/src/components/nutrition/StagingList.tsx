@@ -4,8 +4,9 @@ import { Check, ChefHat, Loader2, Plus, RefreshCw, Trash2, Undo2 } from 'lucide-
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MealSlot, PrepState } from '@cadence/contracts';
 import { api, errorMessage, notifyDataChanged, type FoodSearchResult, type UndoAction } from '../../lib/client/api';
-import { SLOT_LABEL, toNumber } from '../../lib/client/format';
-import { gramsFor, macrosFor, rowsToMeals, selectedFood, sumMacros, type MacroLine, type StagedRow } from '../../lib/client/staging';
+import { fmt, SLOT_LABEL, toNumber } from '../../lib/client/format';
+import { estimateFor, gramsFor, macrosFor, rowsToMeals, selectedFood, sumMacros, type MacroLine, type StagedRow } from '../../lib/client/staging';
+import { CONFIDENCE_CHIP, CONFIDENCE_LABEL } from '../../lib/client/vision';
 import { Num } from '../ui/Num';
 import { cx, InlineError } from '../ui/kit';
 
@@ -16,11 +17,15 @@ interface Committed {
   items: number;
   meals: number;
   undo: UndoAction;
+  /** Phrases the server could not match to a food; they were not logged. */
+  unresolved: string[];
 }
 
 /**
  * Editable bulk staging list: food match, grams, cooked/raw, slot, checkbox and a live kcal/P/C/F subtotal,
- * then one atomic commit (`POST /api/v1/meals/bulk`). Used by the Coach's staging card and Bulk add.
+ * then one atomic commit (`POST /api/v1/meals/bulk`). Used by the Coach's staging card, Bulk add and photo
+ * scans. Rows read from a photo carry the model's estimate: shown with `~`, a calorie range and a confidence
+ * badge until a database food is matched, at which point the matched food's values are what gets logged.
  */
 export function StagingList({
   initialRows,
@@ -76,7 +81,11 @@ export function StagingList({
       rows.map((r) => {
         const food = selectedFood(r);
         const g = gramsFor(r.quantity, r.unit, food);
-        return { row: r, food, grams: g, macros: macrosFor(food?.per_100g as MacroLine | undefined, g.grams) };
+        const matched = macrosFor(food?.per_100g as MacroLine | undefined, g.grams);
+        const photo = estimateFor(r, g.grams);
+        // The matched food's numbers are what the server logs; the photo estimate only fills in until then.
+        const fromPhoto = photo !== null && matched.energy_kcal === null;
+        return { row: r, food, grams: g, macros: fromPhoto ? photo.macros : matched, photo, fromPhoto };
       }),
     [rows],
   );
@@ -91,7 +100,8 @@ export function StagingList({
     setError(null);
     try {
       const res = await api.meals.bulk(meals);
-      const summary: Committed = { items: meals.reduce((n, m) => n + m.items.length, 0), meals: meals.length, undo: res?.undo ?? null };
+      const unresolved = (res?.unresolved ?? []).map((u) => u.text ?? 'an item').slice(0, 8);
+      const summary: Committed = { items: Math.max(0, meals.reduce((n, m) => n + m.items.length, 0) - unresolved.length), meals: meals.length, undo: res?.undo ?? null, unresolved };
       setDone(summary);
       notifyDataChanged();
       onCommitted?.(summary);
@@ -115,6 +125,11 @@ export function StagingList({
               <span className="num">{done.meals}</span> meal{done.meals === 1 ? '' : 's'}
             </p>
             <p className="num text-[12px] text-ink-3">{date}</p>
+            {done.unresolved.length > 0 && !undone ? (
+              <p className="mt-1 text-[12px] leading-snug text-attn">
+                Not logged — no food match for {done.unresolved.join(', ')}. Search for {done.unresolved.length === 1 ? 'it' : 'them'} by name.
+              </p>
+            ) : null}
           </div>
           {done.undo && onUndo && !undone ? (
             <button
@@ -136,7 +151,7 @@ export function StagingList({
   return (
     <div>
       <ul className="divide-y divide-line border-y border-line">
-        {computed.map(({ row: r, food, grams, macros }) => (
+        {computed.map(({ row: r, food, grams, macros, photo, fromPhoto }) => (
           <li key={r.id} className={cx('py-3 transition-opacity duration-150', !r.checked && 'opacity-50')}>
             <div className="flex items-start gap-2.5">
               <input
@@ -200,6 +215,11 @@ export function StagingList({
                     <span>Not matched yet</span>
                   )}
                   {food ? <SourceChip food={food} /> : null}
+                  {r.estimate ? (
+                    <span className={cx('chip', CONFIDENCE_CHIP[r.estimate.confidence])} data-tip="How sure the model is about this item in the photo">
+                      {CONFIDENCE_LABEL[r.estimate.confidence]}
+                    </span>
+                  ) : null}
                 </div>
 
                 {/* controls */}
@@ -241,20 +261,25 @@ export function StagingList({
                     <Num value={grams.grams} decimals={0} unit="g" estimated={grams.estimated} why={grams.note ?? undefined} unknownTip={grams.note ?? undefined} />
                   </span>
                   <span className="font-semibold text-ink">
-                    <Num value={macros.energy_kcal} unit="kcal" />
+                    <Num value={macros.energy_kcal} unit="kcal" estimated={fromPhoto} why={fromPhoto ? 'Estimated from the photo — recomputed from the matched food on commit' : undefined} />
                   </span>
                   {!compact ? (
                     <>
                       <span className="text-ink-2">
-                        P <Num value={macros.protein_g} decimals={1} />
+                        P <Num value={macros.protein_g} decimals={1} estimated={fromPhoto} />
                       </span>
                       <span className="text-ink-2">
-                        C <Num value={macros.carbohydrate_g} decimals={1} />
+                        C <Num value={macros.carbohydrate_g} decimals={1} estimated={fromPhoto} />
                       </span>
                       <span className="text-ink-2">
-                        F <Num value={macros.fat_g} decimals={1} />
+                        F <Num value={macros.fat_g} decimals={1} estimated={fromPhoto} />
                       </span>
                     </>
+                  ) : null}
+                  {photo?.kcal_range ? (
+                    <span className="text-ink-3" data-tip="The model's plausible range for this item">
+                      photo <span className="num">~{fmt(photo.kcal_range[0])}–{fmt(photo.kcal_range[1])}</span> kcal
+                    </span>
                   ) : null}
                 </div>
               </div>

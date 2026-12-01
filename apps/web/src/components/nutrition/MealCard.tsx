@@ -1,10 +1,11 @@
 'use client';
 
-import { ArrowRight, Check, Loader2, Trash2, X } from 'lucide-react';
+import { ArrowRight, Check, CopyPlus, Loader2, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
 import type { MealEntryDto, MealItemDto, MealReviseChange, UndoRef } from '@cadence/contracts';
 import { api, notifyDataChanged, type FoodSearchResult } from '../../lib/client/api';
 import { fmt, fmtTime, SLOT_LABEL, toNumber } from '../../lib/client/format';
+import { mealsFromEntries } from '../../lib/client/repeat';
 import { macrosFor, type MacroLine } from '../../lib/client/staging';
 import { ChannelBadge } from '../activity/Receipts';
 import { Delta, Num, TotalNum } from '../ui/Num';
@@ -23,10 +24,35 @@ function undoFrom(res: unknown): UndoRef | null {
 /**
  * Logged meal with inline, reversible edits. Every edit creates a new immutable revision server-side.
  * A quiet tonal block with hairline rows — no shadow, and nothing boxed inside it.
+ *
+ * Pass the day on screen (`date`) and the server's `today`: on any other day the header offers
+ * "Copy to today", which re-logs the meal today with a fresh nutrient snapshot.
  */
-export function MealCard({ entry }: { entry: MealEntryDto }) {
+export function MealCard({ entry, date, today }: { entry: MealEntryDto; date?: string; today?: string }) {
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
+  const canCopy = date !== undefined && today !== undefined && date !== today && entry.items.length > 0;
+
+  const copyToToday = async () => {
+    if (!today) return;
+    const meals = mealsFromEntries([entry], today);
+    if (meals.length === 0) return;
+    setBusy('copy');
+    try {
+      const res = await api.meals.bulk(meals);
+      notifyDataChanged();
+      toast.push({
+        title: `${entry.title ?? SLOT_LABEL[entry.meal_slot] ?? 'Meal'} copied to today`,
+        detail: `${entry.items.length} item${entry.items.length === 1 ? '' : 's'} · fresh nutrient snapshot`,
+        tone: res.unresolved.length > 0 ? 'attn' : 'ok',
+        undo: res.undo,
+      });
+    } catch (error) {
+      toast.fail("Meal wasn't copied", error);
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const revise = async (key: string, changes: MealReviseChange[], title: string) => {
     setBusy(key);
@@ -105,6 +131,12 @@ export function MealCard({ entry }: { entry: MealEntryDto }) {
             F <TotalNum totals={entry.totals} code="fat_g" decimals={0} />
           </span>
         </p>
+        {canCopy ? (
+          <button type="button" className="btn btn-quiet btn-sm shrink-0 !px-2" aria-label="Copy this meal to today" title="Copy to today" disabled={busy !== null} onClick={() => void copyToToday()}>
+            {busy === 'copy' ? <Loader2 size={13} className="animate-spin" aria-hidden /> : <CopyPlus size={13} aria-hidden />}
+            <span className="hidden sm:inline">Copy to today</span>
+          </button>
+        ) : null}
         <button type="button" className="btn btn-quiet btn-icon !h-9 !min-h-9 !w-9 shrink-0 pointer-coarse:!h-10 pointer-coarse:!w-10" aria-label="Delete this meal" disabled={busy !== null} onClick={() => void removeEntry()}>
           {busy === 'entry' ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Trash2 size={14} aria-hidden />}
         </button>

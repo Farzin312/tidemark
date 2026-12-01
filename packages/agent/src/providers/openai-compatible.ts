@@ -110,11 +110,21 @@ export class OpenAICompatibleAdapter implements ChatProvider {
   }
 }
 
-function toOpenAIMessage(m: ChatMessage): Record<string, unknown> {
+export function toOpenAIMessage(m: ChatMessage): Record<string, unknown> {
   switch (m.role) {
     case 'system':
+      return { role: 'system', content: m.content };
     case 'user':
-      return { role: m.role, content: m.content };
+      if (m.images && m.images.length > 0) {
+        return {
+          role: 'user',
+          content: [
+            { type: 'text', text: m.content },
+            ...m.images.map((img) => ({ type: 'image_url', image_url: { url: `data:${img.mimeType};base64,${img.base64}` } })),
+          ],
+        };
+      }
+      return { role: 'user', content: m.content };
     case 'assistant': {
       const out: Record<string, unknown> = { role: 'assistant', content: m.content ?? null };
       if (m.toolCalls && m.toolCalls.length > 0) {

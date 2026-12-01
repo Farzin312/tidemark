@@ -60,6 +60,7 @@ export {
   parseId,
   parseInput,
   toSessionUser,
+  type CadenceApiOptions,
   type HydrationView,
   type SessionUserDto,
   type QueryInput,
@@ -83,3 +84,17 @@ export {
 } from './services/command';
 export { runTool, decideInvocation, type ToolResult, type ToolRunOptions } from './services/tools';
 export { ODBL_NOTICE } from './services/activity-settings-export';
+export { hasGrantedConsent, listConsents, updateConsent, USER_MANAGED_CONSENTS } from './services/consents';
+export { calendarMonth } from './services/calendar';
+export {
+  analyzeVision,
+  extractJsonObject,
+  NO_VISION_MODEL_MESSAGE,
+  normalizeVisionOutput,
+  sniffImageMime,
+  validateImage,
+  VISION_MAX_BYTES,
+  VisionAnalyzeInput,
+  visionSystemPrompt,
+  type VisionProviderFactory,
+} from './services/vision';

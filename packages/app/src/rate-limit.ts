@@ -33,6 +33,10 @@ export const RATE_LIMITS = {
   'ai:command': { limit: 30, windowS: 60 },
   'ai:probe': { limit: 10, windowS: 60 },
   'ai:voice': { limit: 10, windowS: 60 },
+  /** Photo analysis (meal / label / scale / workout) — each call ships up to 5 MB to a model. */
+  'ai:vision': { limit: 6, windowS: 60 },
+  /** Password change / account email+username change, per user (each attempt runs Argon2id verification). */
+  'auth:account': { limit: 10, windowS: 15 * 60 },
   'write:bulk': { limit: 60, windowS: 60 },
   export: { limit: 10, windowS: 10 * 60 },
   /** Baseline for every other cookie-authenticated write. */

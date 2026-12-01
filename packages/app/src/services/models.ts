@@ -3,8 +3,16 @@
  * SSRF-checked egress for provider calls, capability probing, and in-process resolution for the planner.
  * DTOs carry only `has_secret` + `secret_last4` — never plaintext or ciphertext.
  */
-import type { ModelConnectionDto, ModelConnectionUpsertDto } from '@cadence/contracts';
-import { createChatProvider, probeModelConnection, type FetchFn, type PricingTable, type ProbeResult, type ResolvedConnection } from '@cadence/agent';
+import type { ModelConnectionDto, ModelConnectionPatchDto, ModelConnectionUpsertDto, ModelDefaultsDto, ModelPurpose } from '@cadence/contracts';
+import {
+  createChatProvider,
+  probeModelConnection,
+  type Capabilities,
+  type FetchFn,
+  type PricingTable,
+  type ProbeResult,
+  type ResolvedConnection,
+} from '@cadence/agent';
 import { decryptSecret, encryptSecret, type Keyring } from '@cadence/crypto';
 import type { UserTx } from '@cadence/db';
 import { checkUrl, EgressError, resolveAndCheck, safeFetch, type SafeResponse } from '@cadence/food-sources';
@@ -25,6 +33,7 @@ interface ConnRow {
   data_egress: ModelConnectionDto['data_egress'];
   secret_last4: string | null;
   capabilities_json: Record<string, unknown>;
+  capabilities_overrides_json: Record<string, unknown> | null;
   compatibility_tier: ModelConnectionDto['compatibility_tier'];
   pricing_json: Record<string, unknown> | null;
   timeout_ms: number;
@@ -38,7 +47,29 @@ interface ConnRow {
 }
 
 const PUBLIC_COLS = `id, user_id, display_name, purpose, provider_kind, provider_label, base_url, model_id, data_egress, secret_last4, capabilities_json,
-  compatibility_tier, pricing_json, timeout_ms, max_retries, is_default, status, last_error_code, last_verified_at, created_at, request_options_json`;
+  capabilities_overrides_json, compatibility_tier, pricing_json, timeout_ms, max_retries, is_default, status, last_error_code, last_verified_at, created_at, request_options_json`;
+
+const CAPABILITY_FLAGS = ['tools', 'strictToolSchemas', 'forcedToolChoice', 'parallelToolCalls', 'jsonMode', 'streaming', 'vision'] as const;
+
+/** Saved manual overrides (`capabilities_overrides_json`), keeping only known keys with the right types. */
+export function capabilityOverrides(json: Record<string, unknown> | null | undefined): Partial<Capabilities> {
+  const out: Partial<Capabilities> = {};
+  if (!json || typeof json !== 'object') return out;
+  for (const k of CAPABILITY_FLAGS) if (typeof json[k] === 'boolean') out[k] = json[k];
+  for (const k of ['maxContextTokens', 'maxOutputTokens'] as const) {
+    const v = json[k];
+    if (typeof v === 'number' && Number.isInteger(v) && v > 0) out[k] = v;
+  }
+  return out;
+}
+
+/** Probed capabilities with manual overrides merged on top (overrides always win). */
+export function effectiveCapabilities(r: Pick<ConnRow, 'capabilities_json' | 'capabilities_overrides_json'>): Record<string, unknown> {
+  const overrides = capabilityOverrides(r.capabilities_overrides_json);
+  const merged: Record<string, unknown> = { ...(r.capabilities_json ?? {}), ...overrides };
+  if (Object.keys(overrides).length > 0) merged.source = 'manual_override';
+  return merged;
+}
 
 export function toModelConnectionDto(r: ConnRow): ModelConnectionDto {
   return {
@@ -53,7 +84,7 @@ export function toModelConnectionDto(r: ConnRow): ModelConnectionDto {
     data_egress: r.data_egress,
     has_secret: r.secret_last4 !== null,
     secret_last4: r.secret_last4,
-    capabilities: r.capabilities_json ?? {},
+    capabilities: effectiveCapabilities(r),
     compatibility_tier: r.compatibility_tier,
     pricing: r.pricing_json,
     timeout_ms: r.timeout_ms,
@@ -104,6 +135,8 @@ export async function callerRole(tx: UserTx): Promise<ModelCallerRole> {
 }
 
 const PROFILE_OF = new WeakMap<object, ModelEgressProfile>();
+/** Manual overrides only (not probe results) — what `runProbe` must honour without freezing stale probe output. */
+const OVERRIDES_OF = new WeakMap<object, Partial<Capabilities>>();
 
 /** The egress profile `resolveConnection` resolved for this caller (null for connections built elsewhere). */
 export function connectionEgressProfile(conn: ResolvedConnection): ModelEgressProfile | null {
@@ -285,6 +318,36 @@ export async function createModelConnection(tx: UserTx, ctx: ActorContext, confi
   return toModelConnectionDto(await loadRow(tx, id));
 }
 
+export async function updateModelConnection(tx: UserTx, ctx: ActorContext, id: string, input: ModelConnectionPatchDto): Promise<ModelConnectionDto> {
+  const { rows } = await tx.query<{ purpose: ModelPurpose; capabilities_overrides_json: Record<string, unknown> | null }>(
+    `SELECT purpose, capabilities_overrides_json FROM model_connections WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+    [id, tx.userId],
+  );
+  const row = rows[0];
+  if (!row) throw Errors.notFound('Model connection');
+  const changed: string[] = [];
+  if (input.display_name !== undefined) {
+    await tx.query(`UPDATE model_connections SET display_name = $3 WHERE id = $1 AND user_id = $2`, [id, tx.userId, input.display_name]);
+    changed.push('display_name');
+  }
+  if (input.capabilities_overrides) {
+    const next: Record<string, unknown> = { ...capabilityOverrides(row.capabilities_overrides_json) };
+    for (const [k, v] of Object.entries(input.capabilities_overrides)) {
+      if (v === null) delete next[k];
+      else if (typeof v === 'boolean') next[k] = v;
+    }
+    await tx.query(`UPDATE model_connections SET capabilities_overrides_json = $3::jsonb WHERE id = $1 AND user_id = $2`, [id, tx.userId, JSON.stringify(next)]);
+    changed.push('capabilities_overrides');
+  }
+  if (input.is_default !== undefined) {
+    if (input.is_default) await setDefaultConnection(tx, ctx, row.purpose, id);
+    else await tx.query(`UPDATE model_connections SET is_default = false WHERE id = $1 AND user_id = $2`, [id, tx.userId]);
+    changed.push('is_default');
+  }
+  await audit(tx, ctx, { action: 'model_connection.update', entityType: 'model_connection', entityId: id, metadata: { fields: changed } });
+  return toModelConnectionDto(await loadRow(tx, id));
+}
+
 export async function deleteModelConnection(tx: UserTx, ctx: ActorContext, id: string): Promise<{ id: string; deleted: true }> {
   const res = await tx.query(`DELETE FROM model_connections WHERE id = $1 AND user_id = $2`, [id, tx.userId]);
   if (!res.rowCount) throw Errors.notFound('Model connection');
@@ -335,26 +398,54 @@ export async function resolveConnection(tx: UserTx, keyring: Keyring | null, id:
     timeoutMs: r.timeout_ms,
     extraHeaders: r.request_options_json ?? {},
     pricing: pricingFrom(r.pricing_json),
+    capabilities: effectiveCapabilities(r) as Partial<Capabilities>,
   };
+  OVERRIDES_OF.set(resolved, capabilityOverrides(r.capabilities_overrides_json));
   if (config) PROFILE_OF.set(resolved, modelEgressProfile(config, role));
   else if (role === 'member') PROFILE_OF.set(resolved, 'strict_public');
   return resolved;
 }
 
-export async function defaultChatConnectionId(tx: UserTx): Promise<string | null> {
+/** The caller's default active connection for a purpose (own rows before instance-wide, then `is_default`, then oldest). */
+export async function defaultConnectionId(tx: UserTx, purpose: ModelPurpose): Promise<string | null> {
   const { rows } = await tx.query<{ id: string }>(
-    `SELECT id FROM model_connections WHERE (user_id = $1 OR user_id IS NULL) AND purpose = 'chat' AND status = 'active' ORDER BY (user_id IS NULL), is_default DESC, created_at LIMIT 1`,
-    [tx.userId],
+    `SELECT id FROM model_connections WHERE (user_id = $1 OR user_id IS NULL) AND purpose = $2 AND status = 'active' ORDER BY (user_id IS NULL), is_default DESC, created_at LIMIT 1`,
+    [tx.userId, purpose],
   );
   return rows[0]?.id ?? null;
 }
 
-export async function defaultSttConnectionId(tx: UserTx): Promise<string | null> {
-  const { rows } = await tx.query<{ id: string }>(
-    `SELECT id FROM model_connections WHERE (user_id = $1 OR user_id IS NULL) AND purpose = 'stt' AND status = 'active' ORDER BY (user_id IS NULL), is_default DESC, created_at LIMIT 1`,
-    [tx.userId],
-  );
-  return rows[0]?.id ?? null;
+export function defaultChatConnectionId(tx: UserTx): Promise<string | null> {
+  return defaultConnectionId(tx, 'chat');
+}
+
+export function defaultSttConnectionId(tx: UserTx): Promise<string | null> {
+  return defaultConnectionId(tx, 'stt');
+}
+
+export function defaultVisionConnectionId(tx: UserTx): Promise<string | null> {
+  return defaultConnectionId(tx, 'vision');
+}
+
+export async function getModelDefaults(tx: UserTx): Promise<ModelDefaultsDto> {
+  const [chat, stt, tts, vision] = await Promise.all((['chat', 'stt', 'tts', 'vision'] as const).map((p) => defaultConnectionId(tx, p)));
+  return { default_chat_connection_id: chat ?? null, default_stt_connection_id: stt ?? null, default_tts_connection_id: tts ?? null, default_vision_connection_id: vision ?? null };
+}
+
+/**
+ * Make one of the caller's own connections the default for its purpose (`null` clears the user's default for that
+ * purpose). The connection's purpose must match; instance-wide rows cannot be re-flagged by members.
+ */
+export async function setDefaultConnection(tx: UserTx, ctx: ActorContext, purpose: ModelPurpose, id: string | null): Promise<void> {
+  if (id !== null) {
+    const { rows } = await tx.query<{ purpose: string }>(`SELECT purpose FROM model_connections WHERE id = $1 AND user_id = $2`, [id, tx.userId]);
+    const row = rows[0];
+    if (!row) throw Errors.notFound('Model connection');
+    if (row.purpose !== purpose) throw Errors.validation(`That connection is a '${row.purpose}' model, not '${purpose}'`, `model_defaults.${purpose}`);
+  }
+  await tx.query(`UPDATE model_connections SET is_default = false WHERE user_id = $1 AND purpose = $2 AND is_default`, [tx.userId, purpose]);
+  if (id !== null) await tx.query(`UPDATE model_connections SET is_default = true WHERE id = $1 AND user_id = $2`, [id, tx.userId]);
+  await audit(tx, ctx, { action: 'model_connection.set_default', entityType: 'model_connection', entityId: id, metadata: { purpose } });
 }
 
 export interface ProbeOutcome {
@@ -363,11 +454,14 @@ export interface ProbeOutcome {
 }
 
 /** Probe outside any DB transaction (network I/O); callers pass the resolved connection and persist the result after. */
-export async function runProbe(config: AppConfig, conn: ResolvedConnection, role?: ModelCallerRole | null): Promise<ProbeResult> {
+export async function runProbe(config: AppConfig, conn: ResolvedConnection, role?: ModelCallerRole | null, opts: { vision?: boolean } = {}): Promise<ProbeResult> {
   const profile = role !== undefined ? modelEgressProfile(config, role) : connectionEgressProfile(conn) ?? modelEgressProfile(config);
   await assertHostForProfile(config, conn.baseUrl, profile);
-  const provider = createChatProvider({ connection: conn, fetchFn: modelFetch(config, profile), retries: 0 });
-  return probeModelConnection(provider, AbortSignal.timeout(Math.min(conn.timeoutMs ?? 60_000, 60_000)));
+  // Probe with manual overrides only — merged probe output must not freeze into "overrides" on re-probe.
+  const overrides = OVERRIDES_OF.get(conn) ?? {};
+  const probeConn: ResolvedConnection = { ...conn, capabilities: overrides };
+  const provider = createChatProvider({ connection: probeConn, fetchFn: modelFetch(config, profile), retries: 0 });
+  return probeModelConnection(provider, AbortSignal.timeout(Math.min(conn.timeoutMs ?? 60_000, 60_000)), { vision: opts.vision ?? true });
 }
 
 export async function recordProbe(tx: UserTx, ctx: ActorContext, id: string, result: ProbeResult): Promise<ProbeOutcome> {

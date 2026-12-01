@@ -1,26 +1,21 @@
 'use client';
 
 import { Plus } from 'lucide-react';
-import { useId, useState, type KeyboardEvent } from 'react';
+import { useState } from 'react';
 import { api, type ProgressOverviewDto } from '../../../lib/client/api';
 import { fmt, fmtDate, titleCase } from '../../../lib/client/format';
 import { useApi } from '../../../lib/client/hooks';
 import { QuickLogBar } from '../../../components/coach/QuickLogBar';
 import { Backfill } from '../../../components/progress/Backfill';
+import { MeasurementHistory, type MeasurementHistoryRow } from '../../../components/progress/MeasurementHistory';
 import { TdeeMath } from '../../../components/progress/TdeeMath';
 import { WeightChart } from '../../../components/progress/WeightChart';
 import { PrMedal } from '../../../components/ui/CadenceIcons';
 import { Delta, Num } from '../../../components/ui/Num';
-import { cx, LoadError, Meter, PageHeader, SectionHead, Segmented, Sheet, Skeleton, SkeletonRows } from '../../../components/ui/kit';
+import { LoadError, Meter, PageHeader, SectionHead, Segmented, Sheet, Skeleton, SkeletonRows, ViewTabs } from '../../../components/ui/kit';
 
 type Zoom = '14' | '30' | '90';
 type ProgressTab = 'weight' | 'expenditure' | 'consistency';
-
-const PROGRESS_TABS: readonly { id: ProgressTab; label: string }[] = [
-  { id: 'weight', label: 'Weight' },
-  { id: 'expenditure', label: 'Expenditure' },
-  { id: 'consistency', label: 'Consistency' },
-];
 
 const METRIC_LABEL: Record<string, string> = {
   body_weight: 'Weight',
@@ -37,26 +32,33 @@ const METRIC_LABEL: Record<string, string> = {
 };
 
 export default function ProgressPage() {
-  const tabBaseId = useId();
   const [zoom, setZoom] = useState<Zoom>('30');
   const [tab, setTab] = useState<ProgressTab>('weight');
   const [logOpen, setLogOpen] = useState(false);
   const overview = useApi(`progress:${zoom}`, (signal) => api.progress.overview(Number(zoom), signal));
   const data = overview.data;
 
-  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    const count = PROGRESS_TABS.length;
-    let next: number | null = null;
-    if (event.key === 'ArrowRight') next = (index + 1) % count;
-    else if (event.key === 'ArrowLeft') next = (index - 1 + count) % count;
-    else if (event.key === 'Home') next = 0;
-    else if (event.key === 'End') next = count - 1;
-    if (next === null) return;
-    event.preventDefault();
-    const target = PROGRESS_TABS[next];
-    if (!target) return;
-    setTab(target.id);
-    document.getElementById(`${tabBaseId}-tab-${target.id}`)?.focus();
+  const handleMeasurementRemoved = (row: MeasurementHistoryRow) => {
+    overview.setData((prev) => {
+      if (!prev) return prev;
+      if (row.metric === 'body_weight') {
+        return {
+          ...prev,
+          weight: {
+            ...prev.weight,
+            observations: prev.weight.observations.filter((o) => {
+              const maybeId = (o as { id?: string }).id;
+              if (row.id && maybeId) return maybeId !== row.id;
+              return !(o.measured_at === row.measured_at && o.value === row.value);
+            }),
+          },
+        };
+      }
+      return {
+        ...prev,
+        measurements: prev.measurements.filter((m) => !(m.metric === row.metric && m.local_date === row.local_date && m.latest_value === row.value)),
+      };
+    });
   };
 
   return (
@@ -100,54 +102,49 @@ export default function ProgressPage() {
         <LoadError error={overview.error} what="your progress" onRetry={overview.reload} />
       ) : (
         <div>
-          <div className="no-scrollbar -mx-1 overflow-x-auto border-b border-line px-1">
-            <div role="tablist" aria-label="Progress views" className="flex min-w-max items-center gap-6">
-              {PROGRESS_TABS.map((t, i) => {
-                const active = tab === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    id={`${tabBaseId}-tab-${t.id}`}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    aria-controls={`${tabBaseId}-panel-${t.id}`}
-                    tabIndex={active ? 0 : -1}
-                    onClick={() => setTab(t.id)}
-                    onKeyDown={(e) => onTabKeyDown(e, i)}
-                    className={cx(
-                      'relative -mb-px inline-flex shrink-0 items-center gap-2 border-b-2 pb-3 pt-1 text-[13.5px] font-semibold tracking-[-0.01em] transition-colors',
-                      active ? 'border-accent text-ink' : 'border-transparent text-ink-3 hover:text-ink-2',
-                    )}
-                  >
-                    <span>{t.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          <ViewTabs
+            label="Progress views"
+            value={tab}
+            onChange={setTab}
+            options={[
+              { value: 'weight', label: 'Weight' },
+              { value: 'expenditure', label: 'Expenditure' },
+              { value: 'consistency', label: 'Consistency' },
+            ]}
+          />
 
           {tab === 'weight' ? (
-            <section id={`${tabBaseId}-panel-weight`} role="tabpanel" aria-labelledby={`${tabBaseId}-tab-weight`} className="animate-enter pt-6">
-              <SectionHead
-                title="Weight trend"
-                aside={<span className="num text-[11.5px] text-ink-3">{`${fmtDate(data.range.from, { weekday: false })} – ${fmtDate(data.range.to, { weekday: false })}`}</span>}
-              />
-              <div className={overview.loading ? 'opacity-60 transition-opacity' : 'transition-opacity'}>
-                <WeightChart weight={data.weight} onOpenLog={() => setLogOpen(true)} />
-              </div>
-            </section>
+            <div role="tabpanel" aria-label="Weight trend and measurement history" className="animate-enter space-y-8 pt-6">
+              <section>
+                <SectionHead
+                  title="Weight trend"
+                  aside={<span className="num text-[11.5px] text-ink-3">{`${fmtDate(data.range.from, { weekday: false })} – ${fmtDate(data.range.to, { weekday: false })}`}</span>}
+                />
+                <div className={overview.loading ? 'opacity-60 transition-opacity' : 'transition-opacity'}>
+                  <WeightChart weight={data.weight} onOpenLog={() => setLogOpen(true)} />
+                </div>
+              </section>
+
+              <section className="band">
+                <SectionHead
+                  title="Measurement history"
+                  sub="Recorded weights, body fat %, and body metrics."
+                  aside={<span className="num text-[11.5px] text-ink-3">{zoom}d</span>}
+                />
+                <MeasurementHistory data={data} onRemoved={handleMeasurementRemoved} onOpenLog={() => setLogOpen(true)} />
+              </section>
+            </div>
           ) : null}
 
           {tab === 'expenditure' ? (
-            <section id={`${tabBaseId}-panel-expenditure`} role="tabpanel" aria-labelledby={`${tabBaseId}-tab-expenditure`} className="animate-enter pt-6">
+            <section role="tabpanel" aria-label="Expenditure" className="animate-enter pt-6">
               <SectionHead title="Expenditure" />
               <TdeeMath tdee={data.tdee} weight={data.weight} warnings={data.warnings} />
             </section>
           ) : null}
 
           {tab === 'consistency' ? (
-            <section id={`${tabBaseId}-panel-consistency`} role="tabpanel" aria-labelledby={`${tabBaseId}-tab-consistency`} className="animate-enter pt-6">
+            <section role="tabpanel" aria-label="Measurements and consistency" className="animate-enter pt-6">
               <SectionHead title="Measurements & consistency" aside={<span className="num text-[11.5px] text-ink-3">{zoom}d</span>} />
               <Glance data={data} onOpenLog={() => setLogOpen(true)} />
             </section>

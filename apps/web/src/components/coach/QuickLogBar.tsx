@@ -2,7 +2,7 @@
 
 import { ArrowUp, Check, CloudOff, Loader2, MessageCircle, Undo2, X } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { notifyDataChanged, runUndo, type ServerCoachMode } from '../../lib/client/api';
+import { notifyDataChanged, runUndo, type ServerCoachMode, type VisionKind } from '../../lib/client/api';
 import { localDate, slotForHour } from '../../lib/client/format';
 import { useDebounced } from '../../lib/client/hooks';
 import {
@@ -25,6 +25,7 @@ import { useToast } from '../ui/Toast';
 import { cx } from '../ui/kit';
 import { ClarificationCard, ConfirmationCard } from './Cards';
 import { useCoach, type CoachMode } from './CoachProvider';
+import { AttachButton, AttachmentPreview, usePhotoAttachment, useVisionRun, VisionGateNotice, VisionResultCard } from './VisionAttach';
 import { MicButton, useVoiceRecorder, VoicePanel } from './VoiceRecorder';
 
 export type QuickLogContext = 'today' | 'nutrition' | 'training' | 'cardio' | 'progress' | 'goals';
@@ -35,14 +36,16 @@ interface Preset {
   chips: [string, string, string];
   coachMode: ServerCoachMode;
   drawerMode: CoachMode;
+  /** What a photo attached on this screen most likely shows; absent = let the model classify it. */
+  photoKind?: VisionKind;
 }
 
 const PRESETS: Record<QuickLogContext, Preset> = {
   today: { placeholder: 'Log anything…', chips: ['500ml water', 'Log eggs & oats', 'Ran 5km in 24:30'], coachMode: 'quick_log', drawerMode: 'quick' },
   nutrition: { placeholder: 'What did you eat?', chips: ['200g cooked chicken, 150g rice', '500ml water', "Copy yesterday's lunch"], coachMode: 'nutritionist', drawerMode: 'nutritionist' },
-  training: { placeholder: 'Log sets…', chips: ['Bench 4x8 @ 85kg', 'Squat 5x5 @ 100kg', 'Pull-ups 3x8 BW'], coachMode: 'strength', drawerMode: 'strength' },
+  training: { placeholder: 'Log sets…', chips: ['Bench 4x8 @ 85kg', 'Squat 5x5 @ 100kg', 'Pull-ups 3x8 BW'], coachMode: 'strength', drawerMode: 'strength', photoKind: 'workout' },
   cardio: { placeholder: 'Log cardio…', chips: ['Ran 5km in 24:30', 'Rowed 2000m in 8:10', 'Walked 40 min'], coachMode: 'quick_log', drawerMode: 'quick' },
-  progress: { placeholder: 'Log a check-in…', chips: ['Weight 77.8kg', 'Waist 81.5cm', 'Resting HR 52'], coachMode: 'analyst', drawerMode: 'tdee' },
+  progress: { placeholder: 'Log a check-in…', chips: ['Weight 77.8kg', 'Waist 81.5cm', 'Resting HR 52'], coachMode: 'analyst', drawerMode: 'tdee', photoKind: 'scale' },
   goals: { placeholder: 'Set a target…', chips: ['Target 2350 kcal & 180g protein', 'Goal weight 75kg at -0.4 kg/week', 'Train 4 sessions per week'], coachMode: 'nutritionist', drawerMode: 'nutritionist' },
 };
 
@@ -83,11 +86,14 @@ const KIND_ICON: Record<QuickKind, CadenceIcon | null> = {
   unsupported: null,
 };
 
-type View = { kind: 'idle' } | { kind: 'review'; actions: QuickAction[]; source: string } | { kind: 'receipts'; outcomes: QuickOutcome[] };
+type View = { kind: 'idle' } | { kind: 'review'; actions: QuickAction[]; source: string } | { kind: 'receipts'; outcomes: QuickOutcome[] } | { kind: 'photo' };
 
 /**
  * Inline quick-log capsule: one sentence and a mic. Enter logs it and leaves a receipt with Undo;
  * `Review` (Shift+Enter) opens an editable preview first. Idle, it is one row of input and one row of examples.
+ *
+ * A photo can be attached, pasted or dropped instead: the typed text becomes its note, the vision model reads
+ * it, and the reading shows up as a draft with one action — nothing is logged until that action is pressed.
  */
 export function QuickLogBar({ context, date, className }: { context: QuickLogContext; date?: string; className?: string }) {
   const preset = PRESETS[context];
@@ -99,6 +105,9 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
   const [busy, setBusy] = useState(false);
   const [view, setView] = useState<View>({ kind: 'idle' });
   const [voiceMeta, setVoiceMeta] = useState<{ confidence?: number } | null>(null);
+  const attachment = usePhotoAttachment();
+  const vision = useVisionRun();
+  const photo = attachment.photo;
 
   const ctx = useMemo<QuickContext>(() => ({ date: date ?? localDate(), coachMode: preset.coachMode, hasModel: coach.engine.hasModel }), [date, preset.coachMode, coach.engine.hasModel]);
   const live = useDebounced(text, 140);
@@ -160,6 +169,22 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
     }
   };
 
+  const readPhoto = async () => {
+    if (!photo || vision.status === 'working') return;
+    setView({ kind: 'photo' });
+    const res = await vision.run(photo.file, preset.photoKind ?? 'auto', text.trim() || undefined);
+    if (res) {
+      setText('');
+      setVoiceMeta(null);
+    }
+  };
+
+  const dropPhoto = () => {
+    attachment.clear();
+    vision.reset();
+    setView((v) => (v.kind === 'photo' ? { kind: 'idle' } : v));
+  };
+
   const stage = (source = text) => {
     const trimmed = source.trim();
     if (!trimmed) {
@@ -180,16 +205,29 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
     setView((v) => (v.kind === 'receipts' ? { kind: 'receipts', outcomes: v.outcomes.map((o) => (o.id === id ? next : o)) } : v));
 
   const typing = text.trim() !== '';
+  const reading = vision.status === 'working';
 
   return (
-    <section aria-label="Quick log" className={cx('relative', className)}>
+    <section aria-label="Quick log" className={cx('relative', className)} {...attachment.dropProps}>
+      {attachment.dragging ? (
+        <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-2xl border border-dashed border-accent bg-bg/90 text-[13px] font-semibold text-accent-ink" aria-hidden>
+          Drop the photo to attach it
+        </div>
+      ) : null}
       <VoicePanel voice={voice} />
+      {photo ? <AttachmentPreview photo={photo} onRemove={dropPhoto} busy={reading} hint={reading ? 'Reading the photo…' : 'Meal, label, scale or workout — add a note if it helps, then send.'} className="mb-2" /> : null}
+      {attachment.refusal ? (
+        <p role="alert" className="mb-2 text-[12px] text-attn">
+          {attachment.refusal}
+        </p>
+      ) : null}
 
       <form
         className="aurora-focus flex h-12 items-center gap-1 rounded-2xl pl-3.5 pr-1.5"
         onSubmit={(e) => {
           e.preventDefault();
-          void logNow();
+          if (photo) void readPhoto();
+          else void logNow();
         }}
       >
         <label htmlFor={inputId} className="shrink-0">
@@ -201,7 +239,7 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
           id={inputId}
           className="h-full min-w-0 flex-1 bg-transparent px-2 text-[15px] text-ink outline-none placeholder:text-ink-3"
           value={text}
-          placeholder={preset.placeholder}
+          placeholder={photo ? 'Add a note (optional)' : preset.placeholder}
           autoComplete="off"
           enterKeyHint="send"
           onChange={(e) => {
@@ -210,28 +248,41 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
             if (view.kind === 'review') setView({ kind: 'idle' });
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && e.shiftKey) {
+            if (e.key === 'Enter' && e.shiftKey && !photo) {
               e.preventDefault();
               stage();
             }
           }}
         />
+        <AttachButton
+          onFile={(file) => {
+            if (!attachment.attach(file)) return;
+            vision.reset();
+            setView({ kind: 'idle' });
+            inputRef.current?.focus();
+          }}
+          disabled={busy || reading}
+          label="Attach a photo"
+          className="btn btn-icon btn-quiet !h-9 !w-9 !min-h-0 shrink-0 !border-transparent"
+        />
         <MicButton voice={voice} className="!h-9 !w-9 !min-h-0 shrink-0 !border-transparent" />
         <button
           type="submit"
-          disabled={busy || !typing}
-          aria-label="Log now"
-          title="Log now (Enter)"
+          disabled={busy || reading || (!typing && !photo)}
+          aria-label={photo ? 'Read photo' : 'Log now'}
+          title={photo ? 'Read photo (Enter)' : 'Log now (Enter)'}
           className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-accent text-on-accent transition-[background-color,color,transform] duration-150 active:scale-95 disabled:bg-surface disabled:text-ink-3"
         >
-          {busy ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <ArrowUp size={16} strokeWidth={2.6} aria-hidden />}
+          {busy || reading ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <ArrowUp size={16} strokeWidth={2.6} aria-hidden />}
         </button>
       </form>
 
       {/* one quiet row: examples while empty; the read-back + Review once there is text */}
       {view.kind === 'idle' ? (
         <div className="no-scrollbar -mx-1 mt-2 flex min-h-8 items-center gap-1.5 overflow-x-auto px-1" aria-live={typing ? 'polite' : undefined}>
-          {typing ? (
+          {photo ? (
+            <p className="px-1 text-[12px] text-ink-3">Nothing is logged from a photo until you confirm the reading.</p>
+          ) : typing ? (
             <>
               <button type="button" className="pill shrink-0 !min-h-8" onClick={() => stage()} disabled={busy} title="Preview before logging (Shift+Enter)">
                 Review
@@ -271,6 +322,24 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
             setView({ kind: 'idle' });
           }}
         />
+      ) : null}
+
+      {view.kind === 'photo' && (vision.result || vision.failure) ? (
+        <div className="animate-enter mt-3 border-l-2 border-line-strong pl-3.5" aria-live="polite">
+          {vision.failure ? (
+            <VisionGateNotice failure={vision.failure} busy={vision.granting || reading} onGrant={() => void vision.grantAndRetry()} onRetry={() => void vision.retry()} className="!border-l-0 !pl-0" />
+          ) : vision.result ? (
+            <VisionResultCard result={vision.result} date={ctx.date} />
+          ) : null}
+          <div className="mt-2.5 flex items-center justify-between gap-2">
+            <button type="button" className="btn btn-quiet btn-sm" onClick={() => coach.compose('', preset.drawerMode)}>
+              <MessageCircle size={13} /> Continue in Coach
+            </button>
+            <button type="button" className="btn btn-quiet btn-sm" onClick={dropPhoto}>
+              Clear
+            </button>
+          </div>
+        </div>
       ) : null}
 
       {view.kind === 'receipts' ? (

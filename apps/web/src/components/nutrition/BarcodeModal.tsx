@@ -1,13 +1,15 @@
 'use client';
 
 import { energyCrossCheck } from '@cadence/domain';
-import { Camera, CameraOff, Loader2, ScanBarcode, Search } from 'lucide-react';
+import { Camera, CameraOff, ImagePlus, Loader2, ScanBarcode, ScanText, Search } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MealSlot } from '@cadence/contracts';
-import { api, isQueued, notifyDataChanged, type FoodSearchResult } from '../../lib/client/api';
-import { fmt, SLOT_LABEL, slotForHour, toNumber } from '../../lib/client/format';
+import { api, isQueued, notifyDataChanged, type FoodSearchResult, type VisionLabel } from '../../lib/client/api';
+import { fmt, fmtDate, SLOT_LABEL, slotForHour, toNumber } from '../../lib/client/format';
+import { AttachButton, useVisionRun, usePhotoAttachment, VisionGateNotice, VisionResultCard, VisionSummary } from '../coach/VisionAttach';
+import { IconSpark } from '../ui/CadenceIcons';
 import { Num } from '../ui/Num';
-import { cx, Field, InlineError, SectionHead, Segmented, Sheet } from '../ui/kit';
+import { cx, Field, InlineError, SectionHead, Segmented, Sheet, ViewTabs } from '../ui/kit';
 import { useToast } from '../ui/Toast';
 import { SourceChip } from './StagingList';
 
@@ -39,8 +41,175 @@ const LABEL_FIELDS = [
 type LabelCode = (typeof LABEL_FIELDS)[number]['code'];
 type Lookup = { status: 'idle' } | { status: 'loading'; code: string } | { status: 'found'; code: string; foods: FoodSearchResult[] } | { status: 'missing'; code: string } | { status: 'error'; code: string; error: unknown };
 
-/** Barcode scanner + custom label food. Camera scanning when the browser supports it; typing digits always works. */
-export function BarcodeModal({ open, onClose, date }: { open: boolean; onClose: () => void; date: string }) {
+export type ScanTab = 'meal' | 'label' | 'barcode';
+
+const SCAN_TABS: { value: ScanTab; label: string }[] = [
+  { value: 'meal', label: 'Meal photo' },
+  { value: 'label', label: 'Label photo' },
+  { value: 'barcode', label: 'Barcode' },
+];
+
+/**
+ * Scan & Photo — three ways to turn the thing in front of you into a diary entry:
+ * a photo of the plate (items staged for review), a photo of a Nutrition Facts panel (a custom food,
+ * pre-filled), or a barcode (camera when the browser can, digits always).
+ */
+export function BarcodeModal({ open, onClose, date, slot, initialTab = 'meal' }: { open: boolean; onClose: () => void; date: string; slot?: MealSlot; initialTab?: ScanTab }) {
+  return (
+    <Sheet open={open} onClose={onClose} eyebrow={fmtDate(date)} title="Scan & Photo" width={560}>
+      {/* The sheet unmounts its children when closed, so every open starts on a clean tab. */}
+      <ScanBody date={date} slot={slot} initialTab={initialTab} onClose={onClose} />
+    </Sheet>
+  );
+}
+
+export { BarcodeModal as ScanPhotoSheet };
+
+function ScanBody({ date, slot, initialTab, onClose }: { date: string; slot?: MealSlot; initialTab: ScanTab; onClose: () => void }) {
+  const [tab, setTab] = useState<ScanTab>(initialTab);
+  return (
+    <>
+      <ViewTabs label="Scan method" value={tab} onChange={setTab} options={SCAN_TABS} className="-mt-2 mb-5" />
+      {tab === 'meal' ? (
+        <div role="tabpanel" aria-label="Meal photo">
+          <PhotoTab kind="meal" date={date} slot={slot} onClose={onClose} />
+        </div>
+      ) : tab === 'label' ? (
+        <div role="tabpanel" aria-label="Label photo">
+          <PhotoTab kind="label" date={date} slot={slot} onClose={onClose} />
+        </div>
+      ) : (
+        <div role="tabpanel" aria-label="Barcode">
+          <BarcodeTab date={date} slot={slot} />
+        </div>
+      )}
+    </>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────── meal photo · label photo
+
+const PHOTO_COPY = {
+  meal: {
+    prompt: 'Photograph the plate from above, in good light.',
+    note: 'e.g. cooked in butter, about two cups of rice',
+    action: 'Analyze meal',
+    working: 'Reading the plate…',
+  },
+  label: {
+    prompt: 'Photograph the Nutrition Facts panel, flat and sharp.',
+    note: 'e.g. values are per 2 biscuits',
+    action: 'Read label',
+    working: 'Reading the label…',
+  },
+} as const;
+
+function PhotoTab({ kind, date, slot, onClose }: { kind: 'meal' | 'label'; date: string; slot?: MealSlot; onClose: () => void }) {
+  const attachment = usePhotoAttachment();
+  const vision = useVisionRun();
+  const [note, setNote] = useState('');
+  const copy = PHOTO_COPY[kind];
+  const photo = attachment.photo;
+  const working = vision.status === 'working';
+
+  const pick = (file: File) => {
+    vision.reset();
+    attachment.attach(file);
+  };
+  const startOver = () => {
+    vision.reset();
+    attachment.clear();
+    setNote('');
+  };
+
+  return (
+    <div className="space-y-4" {...attachment.dropProps}>
+      <div className={cx('relative grid aspect-[16/10] max-h-[38vh] w-full place-items-center overflow-hidden rounded-2xl border bg-sunken transition-colors', attachment.dragging ? 'border-accent' : 'border-line')}>
+        {photo ? (
+          <>
+            {/* A local object URL of the user's own file — shown as-is; the upload is a resized, metadata-free copy. */}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={photo.url} alt="Selected photo" className="absolute inset-0 h-full w-full object-contain" />
+            {working ? (
+              <span className="absolute inset-0 grid place-items-center bg-bg/55" role="status">
+                <span className="flex items-center gap-2 rounded-full bg-elevated px-3 py-1.5 text-[12.5px] font-semibold text-ink">
+                  <Loader2 size={14} className="animate-spin" aria-hidden /> {copy.working}
+                </span>
+              </span>
+            ) : null}
+          </>
+        ) : (
+          <div className="px-6 text-center">
+            {kind === 'meal' ? <ImagePlus size={32} strokeWidth={1.4} className="mx-auto text-ink-3" aria-hidden /> : <ScanText size={32} strokeWidth={1.4} className="mx-auto text-ink-3" aria-hidden />}
+            <p className="mt-2 text-[13px] text-ink-2">{copy.prompt}</p>
+            <p className="mt-0.5 text-[11.5px] text-ink-3">Or paste or drop an image here.</p>
+          </div>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <AttachButton capture onFile={pick} disabled={working} className="btn btn-sm">
+          <Camera size={14} aria-hidden /> {photo ? 'Retake' : 'Take photo'}
+        </AttachButton>
+        <AttachButton onFile={pick} disabled={working} className="btn btn-sm">
+          <ImagePlus size={14} aria-hidden /> {photo ? 'Choose another' : 'Choose photo'}
+        </AttachButton>
+        {photo && vision.status !== 'idle' ? (
+          <button type="button" className="btn btn-quiet btn-sm ml-auto" onClick={startOver} disabled={working}>
+            Start over
+          </button>
+        ) : null}
+      </div>
+      {attachment.refusal ? (
+        <p role="alert" className="text-[12px] text-attn">
+          {attachment.refusal}
+        </p>
+      ) : null}
+
+      {photo && vision.status !== 'done' ? (
+        <form
+          className="flex flex-wrap items-end gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!working) void vision.run(photo.file, kind, note);
+          }}
+        >
+          <Field label="Note · optional" className="min-w-[180px] flex-1">
+            <input className="input" value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} placeholder={copy.note} disabled={working} />
+          </Field>
+          <button type="submit" className="btn btn-primary tactile" disabled={working}>
+            {working ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <IconSpark size={15} tone="ink" />} {copy.action}
+          </button>
+        </form>
+      ) : null}
+      {photo && vision.status === 'idle' ? <p className="-mt-2 text-[11.5px] text-ink-3">The photo is resized and stripped of location data on this device before it is sent.</p> : null}
+
+      {vision.failure ? <VisionGateNotice failure={vision.failure} busy={vision.granting || working} onGrant={() => void vision.grantAndRetry()} onRetry={() => void vision.retry()} onNavigate={onClose} /> : null}
+
+      {vision.result ? (
+        kind === 'meal' || vision.result.kind !== 'label' ? (
+          <VisionResultCard key={`${vision.result.model_id}:${vision.result.summary}`} result={vision.result} date={date} slot={slot} autoStage onNavigate={onClose} className="border-t border-line pt-4" />
+        ) : (
+          <div className="border-t border-line pt-4">
+            <VisionSummary result={vision.result} />
+            {vision.result.label ? (
+              <div className="mt-4">
+                <LabelForm key={vision.result.summary} barcode="" date={date} slot={slot} initial={vision.result.label} />
+              </div>
+            ) : (
+              <p className="mt-3 text-[12.5px] text-ink-3">The nutrition panel couldn&apos;t be read. Try a flatter, sharper photo — or enter the label by hand under Barcode.</p>
+            )}
+          </div>
+        )
+      ) : null}
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────── barcode
+
+/** Camera scanning when the browser supports it; typing digits always works. */
+function BarcodeTab({ date, slot }: { date: string; slot?: MealSlot }) {
   const [code, setCode] = useState('');
   const [lookup, setLookup] = useState<Lookup>({ status: 'idle' });
   const [showForm, setShowForm] = useState(false);
@@ -67,74 +236,72 @@ export function BarcodeModal({ open, onClose, date }: { open: boolean; onClose: 
   );
 
   return (
-    <Sheet open={open} onClose={onClose} eyebrow="Nutrition" title="Scan label" width={560}>
-      <div className="space-y-6">
-        <Scanner active={open} onDetected={onDetected} />
+    <div className="space-y-6">
+      <Scanner active onDetected={onDetected} />
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void find(code);
-          }}
-          className="flex items-end gap-2"
-        >
-          <Field label="Barcode" className="min-w-0 flex-1">
-            <input
-              className="input num !text-[16px] tracking-[0.08em]"
-              inputMode="numeric"
-              pattern="[0-9]*"
-              value={code}
-              onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 14))}
-              placeholder="3017620422003"
-              aria-invalid={code !== '' && !valid}
-            />
-          </Field>
-          <button type="submit" className="btn btn-ink" disabled={!valid || lookup.status === 'loading'}>
-            {lookup.status === 'loading' ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <Search size={15} aria-hidden />} Look up
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void find(code);
+        }}
+        className="flex items-end gap-2"
+      >
+        <Field label="Barcode" className="min-w-0 flex-1">
+          <input
+            className="input num !text-[16px] tracking-[0.08em]"
+            inputMode="numeric"
+            pattern="[0-9]*"
+            value={code}
+            onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 14))}
+            placeholder="3017620422003"
+            aria-invalid={code !== '' && !valid}
+          />
+        </Field>
+        <button type="submit" className="btn btn-ink" disabled={!valid || lookup.status === 'loading'}>
+          {lookup.status === 'loading' ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <Search size={15} aria-hidden />} Look up
+        </button>
+      </form>
+      {code !== '' && !valid ? <p className="-mt-4 text-[11.5px] text-ink-3">8–14 digits (<span className="num">{code.length}</span> entered)</p> : null}
+
+      {lookup.status === 'found' ? (
+        <section>
+          <SectionHead title="Match" aside={<span className="num text-[11.5px] text-ink-3">{lookup.code}</span>} />
+          <ul className="divide-y divide-line border-y border-line">
+            {lookup.foods.map((food) => (
+              <FoundFood key={food.food_id} food={food} date={date} slot={slot} />
+            ))}
+          </ul>
+          <button type="button" className="btn btn-quiet btn-sm mt-3" onClick={() => setShowForm(true)}>
+            Enter label manually
           </button>
-        </form>
-        {code !== '' && !valid ? <p className="-mt-4 text-[11.5px] text-ink-3">8–14 digits (<span className="num">{code.length}</span> entered)</p> : null}
-
-        {lookup.status === 'found' ? (
-          <section>
-            <SectionHead title="Match" aside={<span className="num text-[11.5px] text-ink-3">{lookup.code}</span>} />
-            <ul className="space-y-2.5">
-              {lookup.foods.map((food) => (
-                <FoundFood key={food.food_id} food={food} date={date} />
-              ))}
-            </ul>
-            <button type="button" className="btn btn-quiet btn-sm mt-3" onClick={() => setShowForm(true)}>
-              Enter label manually
+        </section>
+      ) : lookup.status === 'missing' ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-line-strong pl-3">
+          <p className="text-[13.5px] font-semibold text-ink">
+            No match for <span className="num">{lookup.code}</span>
+          </p>
+          {!showForm ? (
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowForm(true)}>
+              Enter label
             </button>
-          </section>
-        ) : lookup.status === 'missing' ? (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface px-4 py-3">
-            <p className="text-[13.5px] font-semibold text-ink">
-              No match for <span className="num">{lookup.code}</span>
-            </p>
-            {!showForm ? (
-              <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowForm(true)}>
-                Enter label
-              </button>
-            ) : null}
-          </div>
-        ) : lookup.status === 'error' ? (
-          <InlineError error={lookup.error} />
-        ) : null}
+          ) : null}
+        </div>
+      ) : lookup.status === 'error' ? (
+        <InlineError error={lookup.error} />
+      ) : null}
 
-        {showForm || lookup.status === 'idle' ? (
-          <section className={cx(lookup.status === 'idle' && 'border-t border-line pt-5')}>
-            {lookup.status === 'idle' && !showForm ? (
-              <button type="button" className="btn btn-sm" onClick={() => setShowForm(true)}>
-                Enter label without barcode
-              </button>
-            ) : (
-              <LabelForm barcode={valid ? code : ''} date={date} />
-            )}
-          </section>
-        ) : null}
-      </div>
-    </Sheet>
+      {showForm || lookup.status === 'idle' ? (
+        <section className={cx(lookup.status === 'idle' && 'border-t border-line pt-5')}>
+          {lookup.status === 'idle' && !showForm ? (
+            <button type="button" className="btn btn-sm" onClick={() => setShowForm(true)}>
+              Enter label without barcode
+            </button>
+          ) : (
+            <LabelForm barcode={valid ? code : ''} date={date} slot={slot} />
+          )}
+        </section>
+      ) : null}
+    </div>
   );
 }
 
@@ -237,10 +404,10 @@ function Scanner({ active, onDetected }: { active: boolean; onDetected: (code: s
   );
 }
 
-function FoundFood({ food, date }: { food: FoodSearchResult; date: string }) {
+function FoundFood({ food, date, slot: defaultSlot }: { food: FoodSearchResult; date: string; slot?: MealSlot }) {
   const toast = useToast();
   const [grams, setGrams] = useState<number | null>(food.default_portion ? Math.round(food.default_portion.gram_weight) : 100);
-  const [slot, setSlot] = useState<MealSlot>(() => slotForHour(new Date().getHours()));
+  const [slot, setSlot] = useState<MealSlot>(() => defaultSlot ?? slotForHour(new Date().getHours()));
   const [busy, setBusy] = useState(false);
   const scale = (v: number | null) => (v === null || grams === null ? null : (v * grams) / 100);
 
@@ -262,7 +429,7 @@ function FoundFood({ food, date }: { food: FoodSearchResult; date: string }) {
   };
 
   return (
-    <li className="rounded-2xl border border-line bg-elevated px-3.5 py-3">
+    <li className="py-3">
       <div className="flex flex-wrap items-center gap-2">
         <p className="min-w-0 flex-1 text-[14px] font-semibold text-ink">
           {food.name}
@@ -306,13 +473,31 @@ function FoundFood({ food, date }: { food: FoodSearchResult; date: string }) {
   );
 }
 
-function LabelForm({ barcode, date }: { barcode: string; date: string }) {
+const text = (v: number | null | undefined): string => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? String(Math.round(v * 100) / 100) : '');
+
+/** Label values as read from a photo. A panel lists values per serving, so the form opens on that basis. */
+function valuesFrom(label: VisionLabel | undefined): Record<LabelCode, string> {
+  return {
+    energy_kcal: text(label?.kcal),
+    protein_g: text(label?.protein_g),
+    carbohydrate_g: text(label?.carbs_g),
+    fat_g: text(label?.fat_g),
+    saturated_fat_g: text(label?.saturated_fat_g),
+    fiber_g: text(label?.fiber_g),
+    sugars_g: text(label?.sugars_g),
+    sodium_mg: text(label?.sodium_mg),
+  };
+}
+
+/** The custom-food form. `initial` pre-fills it from a label photo; every value stays editable before saving. */
+function LabelForm({ barcode, date, slot, initial }: { barcode: string; date: string; slot?: MealSlot; initial?: VisionLabel }) {
   const toast = useToast();
-  const [name, setName] = useState('');
-  const [brand, setBrand] = useState('');
-  const [basis, setBasis] = useState<'per_100g' | 'per_serving'>('per_100g');
-  const [serving, setServing] = useState<number | null>(null);
-  const [values, setValues] = useState<Record<LabelCode, string>>({ energy_kcal: '', protein_g: '', carbohydrate_g: '', fat_g: '', saturated_fat_g: '', fiber_g: '', sugars_g: '', sodium_mg: '' });
+  const [name, setName] = useState(initial?.name?.trim() ?? '');
+  const [brand, setBrand] = useState(initial?.brand?.trim() ?? '');
+  const [basis, setBasis] = useState<'per_100g' | 'per_serving'>(initial ? 'per_serving' : 'per_100g');
+  const [servingText, setServingText] = useState(text(initial?.serving_grams));
+  const serving = toNumber(servingText);
+  const [values, setValues] = useState<Record<LabelCode, string>>(() => valuesFrom(initial));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [saved, setSaved] = useState<FoodSearchResult | null>(null);
@@ -373,7 +558,7 @@ function LabelForm({ barcode, date }: { barcode: string; date: string }) {
       <section>
         <SectionHead title="Saved" />
         <ul>
-          <FoundFood food={saved} date={date} />
+          <FoundFood food={saved} date={date} slot={slot} />
         </ul>
       </section>
     );
@@ -381,7 +566,11 @@ function LabelForm({ barcode, date }: { barcode: string; date: string }) {
 
   return (
     <section>
-      <SectionHead title="Label" aside={barcode ? <span className="num text-[11.5px] text-ink-3">{barcode}</span> : undefined} />
+      <SectionHead
+        title="Label"
+        sub={initial ? `Pre-filled from the photo${initial.serving_size ? ` · serving: ${initial.serving_size}` : ''}. Check each value against the pack.` : undefined}
+        aside={barcode ? <span className="num text-[11.5px] text-ink-3">{barcode}</span> : undefined}
+      />
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Name">
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Hazelnut spread" />
@@ -407,7 +596,7 @@ function LabelForm({ barcode, date }: { barcode: string; date: string }) {
         <label>
           <span className="label">Serving size</span>
           <span className="flex items-center gap-1.5">
-            <input className="input input-sm input-num !w-[84px]" inputMode="decimal" onChange={(e) => setServing(toNumber(e.target.value))} placeholder="—" />
+            <input className="input input-sm input-num !w-[84px]" inputMode="decimal" value={servingText} onChange={(e) => setServingText(e.target.value)} placeholder="—" />
             <span className="text-[11.5px] text-ink-3">g</span>
           </span>
         </label>

@@ -6,9 +6,19 @@
  */
 import { z } from 'zod/v4';
 import { OpenAICompatibleSttAdapter, ProviderError } from '@cadence/agent';
-import { ModelConnectionUpsertDto, type TodayDashboardDto } from '@cadence/contracts';
+import {
+  ChangePasswordSchema,
+  ModelConnectionPatchDto,
+  ModelConnectionUpsertDto,
+  UpdateAccountSchema,
+  UpdateConsentSchema,
+  type CalendarSummaryDto,
+  type ConsentStatusDto,
+  type TodayDashboardDto,
+  type VisionAnalyzeResultDto,
+} from '@cadence/contracts';
 import { DEMO_EMAIL, type UserTx } from '@cadence/db';
-import type { AuthStatusDto, CurrentUser } from './auth';
+import type { AuthStatusDto, CurrentUser, SessionIssue } from './auth';
 import type { AppContainer } from './container';
 import { getProfileInfo, todayFor, type ActorContext } from './core';
 import { AppError, Errors } from './errors';
@@ -25,15 +35,18 @@ import {
   listActivity,
   listInbox,
   listMcpClients,
+  ProfilePatchInput,
   revokeMcpClient,
   SettingsPatchInput,
   UndoRequest,
   updateSettings,
 } from './services/activity-settings-export';
+import { calendarMonth } from './services/calendar';
 import { CardioInput, CardioQuery, deleteCardio, getCardioOverview, logCardio } from './services/cardio';
+import { hasGrantedConsent, listConsents, updateConsent } from './services/consents';
 import { CommandInput, confirmCommand, ConfirmInput, runCommand } from './services/command';
 import { CORE_CODES } from './services/food-core';
-import { createCustomFood, CustomFoodInput, foodDetail, FoodSearchQuery, searchFoods } from './services/foods';
+import { createCustomFood, CustomFoodInput, foodDetail, FoodSearchQuery, recentFoods, RecentFoodsQuery, searchFoods } from './services/foods';
 import { createGoal, decideGoal, GoalCreateInput, GoalDecisionInput, getGoalOverview } from './services/goals';
 import {
   createModelConnection,
@@ -44,6 +57,7 @@ import {
   recordProbe,
   resolveConnection,
   runProbe,
+  updateModelConnection,
 } from './services/models';
 import {
   BulkMealInput,
@@ -67,6 +81,7 @@ import { getProgressOverview, logMeasurement, MeasurementInput, voidMeasurement 
 import { archiveRecipe, createRecipe, getRecipe, listRecipes, RecipeInput, RecipePatchInput, updateRecipe } from './services/recipes';
 import { getToday } from './services/today';
 import { decideInvocation } from './services/tools';
+import { analyzeVision, VisionAnalyzeInput, type VisionProviderFactory } from './services/vision';
 import {
   createTemplate,
   deleteSets,
@@ -247,8 +262,16 @@ export function toSessionUser(u: CurrentUser): SessionUserDto {
 
 // ─────────────────────────────────────────── facade
 
+export interface CadenceApiOptions {
+  /** Test seam: build the vision provider (defaults to the real BYOM adapter behind `modelFetch`). */
+  visionProvider?: VisionProviderFactory;
+}
+
 export class CadenceApi {
-  constructor(private readonly c: AppContainer) {}
+  constructor(
+    private readonly c: AppContainer,
+    private readonly opts: CadenceApiOptions = {},
+  ) {}
 
   private ctx(userId: string, requestId?: string): ActorContext {
     return { userId, actor: 'user', channel: 'manual', ...(requestId ? { requestId } : {}) };
@@ -339,6 +362,11 @@ export class CadenceApi {
       limit: one(q, 'limit'),
     });
     return searchFoods(this.c.deps, this.ctx(userId), input);
+  }
+
+  recentFoods(userId: string, q: QueryInput) {
+    const { limit } = parseInput(RecentFoodsQuery, { limit: one(q, 'limit') });
+    return this.tx(userId, (tx) => recentFoods(tx, limit), true);
   }
 
   foodDetail(userId: string, id: string) {
@@ -496,12 +524,10 @@ export class CadenceApi {
       const id = await defaultSttConnectionId(tx);
       if (!id) throw new AppError('SOURCE_UNAVAILABLE', 'No speech-to-text model is configured. Use on-device dictation or add an STT model in Settings.', 422);
       const conn = await resolveConnection(tx, this.c.deps.keyring, id, this.c.config);
-      if (!conn.isLocal) {
-        const consent = await tx.query<{ decision: string }>(
-          `SELECT decision FROM consent_records WHERE user_id = $1 AND consent_type = 'remote_stt' ORDER BY created_at DESC LIMIT 1`,
-          [tx.userId],
-        );
-        if (consent.rows[0]?.decision !== 'granted') throw Errors.forbidden('Remote speech-to-text needs your consent first (Settings → Models).');
+      if (!conn.isLocal && !(await hasGrantedConsent(tx, 'remote_stt', conn.id))) {
+        throw new AppError('CONSENT_REQUIRED', 'Remote speech-to-text needs your consent first (Settings → Models).', 403, {
+          details: { consent_type: 'remote_stt', connection_id: conn.id },
+        });
       }
       return conn;
     });
@@ -518,9 +544,50 @@ export class CadenceApi {
     }
   }
 
+  /**
+   * `POST /api/v1/vision/analyze` (multipart: `image` file + optional `kind`, `note`). Bytes stay in memory for the
+   * one provider request; nothing about the image is persisted beyond an audit row (size, type, model, egress).
+   */
+  async analyzeVision(userId: string, image: Blob | null, fields: { kind?: unknown; note?: unknown } = {}): Promise<VisionAnalyzeResultDto> {
+    if (!image || image.size === 0) throw Errors.badRequest('image file is required', 'image');
+    if (image.size > 5 * 1024 * 1024) throw Errors.badRequest('Image is larger than 5 MB. Resize or crop it and try again.', 'image', { max_bytes: 5 * 1024 * 1024 });
+    const input = parseInput(VisionAnalyzeInput, {
+      ...(typeof fields.kind === 'string' && fields.kind !== '' ? { kind: fields.kind } : {}),
+      ...(typeof fields.note === 'string' && fields.note.trim() !== '' ? { note: fields.note } : {}),
+    });
+    const bytes = new Uint8Array(await image.arrayBuffer());
+    return analyzeVision(this.c.deps, this.ctx(userId), { bytes, declaredType: image.type || null, input }, this.opts.visionProvider);
+  }
+
+  // calendar
+  calendar(userId: string, q: QueryInput): Promise<CalendarSummaryDto> {
+    const month = one(q, 'month');
+    return this.tx(userId, (tx, _c, now) => calendarMonth(tx, now, month && month !== '' ? month : undefined), true);
+  }
+
+  // consents (AI data egress)
+  consents(userId: string): Promise<ConsentStatusDto[]> {
+    return this.tx(userId, (tx) => listConsents(tx), true);
+  }
+  updateConsent(userId: string, raw: RawInput): Promise<ConsentStatusDto[]> {
+    const input = parseInput(UpdateConsentSchema, raw);
+    return this.tx(userId, (tx, ctx) => updateConsent(tx, ctx, input));
+  }
+
+  // account self-service
+  /** Returns a fresh session (the epoch bump signs out every other device); the route sets the cookie. */
+  changePassword(userId: string, raw: RawInput): Promise<SessionIssue> {
+    const input = parseInput(ChangePasswordSchema, raw);
+    return this.c.auth.changePassword(userId, input.current_password, input.new_password);
+  }
+  async updateAccount(userId: string, raw: RawInput): Promise<SessionUserDto> {
+    const input = parseInput(UpdateAccountSchema, raw);
+    return toSessionUser(await this.c.auth.updateAccount(userId, input));
+  }
+
   // activity / inbox / undo
   activity(userId: string, q: QueryInput) {
-    const input = parseInput(ActivityQuery, { limit: one(q, 'limit'), before: one(q, 'before'), channel: one(q, 'channel'), entity_type: one(q, 'entity_type') });
+    const input = parseInput(ActivityQuery, { limit: one(q, 'limit'), before: one(q, 'before'), channel: one(q, 'channel'), entity_type: one(q, 'entity_type'), date: one(q, 'date') });
     return this.tx(userId, (tx, _c, now) => listActivity(tx, now, input), true);
   }
   inbox(userId: string, q: QueryInput) {
@@ -549,12 +616,22 @@ export class CadenceApi {
     const input = parseInput(SettingsPatchInput, raw);
     return this.tx(userId, (tx, ctx) => updateSettings(tx, ctx, this.c.config, input));
   }
+  /** `PATCH /api/v1/settings/profile` — the body IS the profile patch (incl. `onboarding_completed_at`). */
+  updateProfile(userId: string, raw: RawInput) {
+    const profile = parseInput(ProfilePatchInput, raw);
+    return this.tx(userId, (tx, ctx) => updateSettings(tx, ctx, this.c.config, { profile }));
+  }
   models(userId: string) {
     return this.tx(userId, (tx) => listModelConnections(tx), true);
   }
   createModel(userId: string, raw: RawInput) {
     const input = parseInput(ModelConnectionUpsertDto, raw);
     return this.tx(userId, (tx, ctx) => createModelConnection(tx, ctx, this.c.config, this.c.deps.keyring, input));
+  }
+  updateModel(userId: string, id: string, raw: RawInput) {
+    const mid = parseId(id, 'id');
+    const input = parseInput(ModelConnectionPatchDto, raw);
+    return this.tx(userId, (tx, ctx) => updateModelConnection(tx, ctx, mid, input));
   }
   deleteModel(userId: string, id: string | null, q: QueryInput = {}) {
     const mid = parseId(id ?? one(q, 'id'), 'id');

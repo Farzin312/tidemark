@@ -1,18 +1,20 @@
 'use client';
 
-import { ArrowLeft, ArrowRight, Copy, Loader2, Pencil, Play, Plus, Trash2, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Calendar, ChevronRight, Copy, Loader2, Pencil, Play, Plus, Trash2, X } from 'lucide-react';
 import { useId, useMemo, useState, type CSSProperties } from 'react';
+import type { WorkoutSessionDto } from '@cadence/contracts';
 import { api, notifyDataChanged, type TrainingOverviewDto } from '../../lib/client/api';
 import { daysBetween, fmt, fmtDate, fmtDuration, fmtTrim, localDate, titleCase } from '../../lib/client/format';
 import { extent, linear, linePath } from '../../lib/client/geometry';
 import { useApi } from '../../lib/client/hooks';
 import { groupsForExercise, MUSCLE_LABEL, MUSCLES, muscleLoad, type Muscle } from '../../lib/client/muscles';
+import { describeLoad } from '../../lib/client/training-math';
 import { pathLength, ScrubChart, useContainerWidth } from '../charts/Scrub';
 import { useCoach } from '../coach/CoachProvider';
 import { IconCoach, PR_LABEL, PrMedal, type PrFlagKind } from '../ui/CadenceIcons';
 import { Num } from '../ui/Num';
 import { useToast } from '../ui/Toast';
-import { cx, EmptyState, Field, InlineError, Sheet } from '../ui/kit';
+import { cx, EmptyState, Field, InlineError, LoadError, Sheet, SkeletonRows } from '../ui/kit';
 import { CycleWheel } from './CycleWheel';
 import { MuscleMap } from './MuscleMap';
 
@@ -38,19 +40,29 @@ function plannedOf(day: TemplateDay): Planned[] {
 
 export function StartCard({ overview, onStarted }: { overview: TrainingOverviewDto; onStarted: (sessionId: string) => void }) {
   const toast = useToast();
+  const today = localDate();
+  const [workoutDate, setWorkoutDate] = useState(today);
   const [busy, setBusy] = useState<string | null>(null);
   const [overload, setOverload] = useState(2.5);
   const next = overview.next_planned;
   const day = overview.template?.days.find((d) => d.id === next?.template_day_id) ?? null;
   const planned = day ? plannedOf(day) : [];
   const lastDone = overview.recent_sessions.find((s) => s.status === 'completed') ?? null;
+  const isBackdated = workoutDate !== today;
 
   const start = async (key: string, input: Parameters<typeof api.workouts.start>[0], title: string) => {
     setBusy(key);
     try {
-      const res = await api.workouts.start(input);
+      const payload: Parameters<typeof api.workouts.start>[0] = isBackdated
+        ? { ...input, started_at: `${workoutDate}T12:00:00.000Z` }
+        : input;
+      const res = await api.workouts.start(payload);
       notifyDataChanged();
-      toast.push({ title, detail: 'Rest timer and plate loader are ready', tone: 'ok' });
+      toast.push({
+        title,
+        detail: isBackdated ? `Backdated to ${fmtDate(workoutDate)}` : 'Rest timer and plate loader are ready',
+        tone: 'ok',
+      });
       onStarted(res.session.id);
     } catch (error) {
       toast.fail("Couldn't start the session", error);
@@ -63,14 +75,38 @@ export function StartCard({ overview, onStarted }: { overview: TrainingOverviewD
     <div className="kinetic overflow-hidden rounded-lg border border-line bg-bg text-ink">
       <div className="grid gap-px bg-line md:grid-cols-12">
         <div className="min-w-0 bg-bg px-5 py-6 sm:px-7 md:col-span-7">
-          <p className="eyebrow !text-accent">
-            Next up
-            {next ? (
-              <span className="num ml-2 text-ink-3">
-                cycle {next.cycle_number} · session {next.cycle_position}/{next.cycle_length}
-              </span>
-            ) : null}
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="eyebrow !text-accent">
+              Next up
+              {next ? (
+                <span className="num ml-2 text-ink-3">
+                  cycle {next.cycle_number} · session {next.cycle_position}/{next.cycle_length}
+                </span>
+              ) : null}
+            </p>
+            <div className="flex items-center gap-1.5">
+              <label className="relative inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 text-[12px] text-ink-2 transition-colors hover:border-line-strong hover:text-ink">
+                <Calendar size={12} className={isBackdated ? 'text-accent' : 'text-ink-3'} aria-hidden />
+                <span className="sr-only">Workout date</span>
+                <span className={cx('num font-medium', isBackdated && 'text-accent')}>{isBackdated ? fmtDate(workoutDate) : 'Today'}</span>
+                <input
+                  type="date"
+                  value={workoutDate}
+                  max={today}
+                  aria-label="Workout date"
+                  onChange={(e) => {
+                    if (e.target.value && e.target.value <= today) setWorkoutDate(e.target.value);
+                  }}
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                />
+              </label>
+              {isBackdated ? (
+                <button type="button" className="btn btn-quiet btn-sm !min-h-[32px] !px-2 !text-[11.5px]" onClick={() => setWorkoutDate(today)}>
+                  Today
+                </button>
+              ) : null}
+            </div>
+          </div>
           <h2 className="kin mt-1 break-words text-[42px] leading-[0.9] sm:text-[64px] md:text-[74px]">{next?.day_name ?? 'Open session'}</h2>
           <p className="mt-2 max-w-[46ch] text-[14px] leading-snug text-ink-2">
             {next
@@ -711,39 +747,278 @@ function E1rmSpark({ points, name }: { points: readonly { date: string; e1rm_kg:
 
 // ─────────────────────────────────────────────────────────────── recent sessions
 
-export function RecentSessions({ overview }: { overview: TrainingOverviewDto }) {
+const SET_TYPE_LABEL: Record<string, string> = {
+  warmup: 'Warm-up',
+  working: 'Working',
+  top: 'Top',
+  backoff: 'Back-off',
+  drop: 'Drop',
+  amrap: 'AMRAP',
+  failure: 'Failure',
+  rest_pause: 'Rest-pause',
+  cluster: 'Cluster',
+};
+
+function blockVolumeKg(block: WorkoutSessionDto['blocks'][number]): number {
+  let sum = 0;
+  for (const s of block.sets) {
+    const load = s.effective_load_kg !== null ? Number(s.effective_load_kg) : NaN;
+    if (Number.isFinite(load) && s.reps !== null) sum += load * s.reps;
+  }
+  return sum;
+}
+
+export function RecentSessions({ overview, onStarted }: { overview: TrainingOverviewDto; onStarted?: (sessionId: string) => void }) {
+  const [inspectedId, setInspectedId] = useState<string | null>(null);
+  const inspectedSummary = inspectedId ? (overview.recent_sessions.find((s) => s.id === inspectedId) ?? null) : null;
+
   if (overview.recent_sessions.length === 0) return <EmptyState title="No sessions yet">Finished sessions appear here.</EmptyState>;
   return (
-    <ul className="divide-y divide-line border-y border-line">
-      {overview.recent_sessions.map((s) => (
-        <li key={s.id} className="flex flex-col gap-1.5 py-3 sm:flex-row sm:items-center sm:gap-x-5 sm:py-2.5">
-          <div className="flex min-w-0 flex-1 items-baseline justify-between gap-3 sm:items-center sm:justify-start sm:gap-5">
-            <span className="num order-2 shrink-0 text-[12px] text-ink-3 sm:order-1 sm:w-[88px] sm:text-[12.5px]">{fmtDate(s.local_date)}</span>
-            <span className="order-1 min-w-0 flex-1 truncate text-[14.5px] font-semibold text-ink sm:order-2">
-              {s.title ?? 'Session'}
-              {s.status !== 'completed' ? <span className="chip chip-dashed ml-2 align-middle">{s.status.replace(/_/g, ' ')}</span> : null}
-            </span>
+    <>
+      <ul className="divide-y divide-line border-y border-line">
+        {overview.recent_sessions.map((s) => {
+          const completed = s.status === 'completed';
+          const content = (
+            <>
+              <div className="flex min-w-0 flex-1 items-baseline justify-between gap-3 sm:items-center sm:justify-start sm:gap-5">
+                <span className="num order-2 shrink-0 text-[12px] text-ink-3 sm:order-1 sm:w-[88px] sm:text-[12.5px]">{fmtDate(s.local_date)}</span>
+                <span className="order-1 min-w-0 flex-1 truncate text-[14.5px] font-semibold text-ink sm:order-2">
+                  {s.title ?? 'Session'}
+                  {!completed ? <span className="chip chip-dashed ml-2 align-middle">{s.status.replace(/_/g, ' ')}</span> : null}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 sm:shrink-0 sm:gap-x-5">
+                <span className="num text-[12.5px] text-ink-2 sm:text-[13px]">
+                  {s.set_count} <span className="text-[10.5px] text-ink-3">sets</span>
+                </span>
+                <span className="num text-[12.5px] text-ink-2 sm:text-[13px]">
+                  {fmt(s.volume_kg)} <span className="text-[10.5px] text-ink-3">kg</span>
+                </span>
+                <span className="num text-[12.5px] text-ink-2 sm:w-[62px] sm:text-right sm:text-[13px]">
+                  {s.duration_s ? fmtDuration(s.duration_s) : <Num value={null} unknownTip="No duration recorded" />}
+                </span>
+                {s.pr_count > 0 ? (
+                  <span className="chip chip-gold num">
+                    <PrMedal flag="e1rm" size={13} /> {s.pr_count}
+                  </span>
+                ) : (
+                  <span className="hidden sm:inline-block sm:w-[46px]" aria-hidden />
+                )}
+                {completed ? <ChevronRight size={15} className="ml-auto shrink-0 text-ink-3 sm:ml-0" aria-hidden /> : null}
+              </div>
+            </>
+          );
+
+          return (
+            <li key={s.id}>
+              {completed ? (
+                <button
+                  type="button"
+                  onClick={() => setInspectedId(s.id)}
+                  className="-mx-2 flex w-[calc(100%+1rem)] flex-col gap-1.5 rounded-xl px-2 py-3 text-left transition-colors hover:bg-surface/65 sm:flex-row sm:items-center sm:gap-x-5 sm:py-2.5"
+                >
+                  {content}
+                </button>
+              ) : (
+                <div className="flex flex-col gap-1.5 py-3 sm:flex-row sm:items-center sm:gap-x-5 sm:py-2.5">{content}</div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+
+      <SessionInspectorSheet
+        sessionId={inspectedId}
+        fallbackTitle={inspectedSummary?.title ?? 'Session'}
+        fallbackDate={inspectedSummary?.local_date ?? null}
+        hasActiveSession={overview.active_session !== null}
+        onClose={() => setInspectedId(null)}
+        onStarted={onStarted}
+      />
+    </>
+  );
+}
+
+function SessionInspectorSheet({
+  sessionId,
+  fallbackTitle,
+  fallbackDate,
+  hasActiveSession,
+  onClose,
+  onStarted,
+}: {
+  sessionId: string | null;
+  fallbackTitle: string;
+  fallbackDate: string | null;
+  hasActiveSession: boolean;
+  onClose: () => void;
+  onStarted?: (sessionId: string) => void;
+}) {
+  const toast = useToast();
+  const detail = useApi(sessionId ? `workout-inspect:${sessionId}` : null, (signal) => api.workouts.get(sessionId!, signal));
+  const [overload, setOverload] = useState(0);
+  const [cloning, setCloning] = useState(false);
+  const [cloneError, setCloneError] = useState<unknown>(null);
+
+  const session = detail.data && detail.data.id === sessionId ? detail.data : null;
+
+  const handleClose = () => {
+    setCloneError(null);
+    setOverload(0);
+    onClose();
+  };
+
+  const cloneSession = async () => {
+    if (!session || cloning || hasActiveSession) return;
+    setCloning(true);
+    setCloneError(null);
+    try {
+      const res = await api.workouts.start({
+        clone_session_id: session.id,
+        ...(overload > 0 ? { overload_kg: overload } : {}),
+      });
+      notifyDataChanged();
+      toast.push({
+        title: `Cloned ${session.title ?? 'session'}${overload > 0 ? ` at +${overload} kg` : ''}`,
+        detail: 'Rest timer and plate loader are ready',
+        tone: 'ok',
+      });
+      handleClose();
+      onStarted?.(res.session.id);
+    } catch (cause) {
+      setCloneError(cause);
+      toast.fail("Couldn't clone the session", cause);
+    } finally {
+      setCloning(false);
+    }
+  };
+
+  return (
+    <Sheet
+      open={sessionId !== null}
+      onClose={handleClose}
+      eyebrow={session ? fmtDate(session.local_date, { year: true }) : fallbackDate ? fmtDate(fallbackDate, { year: true }) : 'Completed session'}
+      title={session?.title ?? fallbackTitle}
+      width={580}
+      footer={
+        session ? (
+          <div className="space-y-2.5">
+            {cloneError ? <InlineError error={cloneError} /> : null}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="Progressive overload">
+                {[0, 2.5, 5].map((kg) => (
+                  <button
+                    key={kg}
+                    type="button"
+                    role="radio"
+                    aria-checked={overload === kg}
+                    data-on={overload === kg}
+                    className="pill num !min-h-[34px] !px-2.5 !text-[12px]"
+                    onClick={() => setOverload(kg)}
+                  >
+                    {kg === 0 ? 'Same load' : `+${kg} kg`}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary tactile"
+                disabled={cloning || hasActiveSession}
+                title={hasActiveSession ? 'Finish or abandon your active session first' : undefined}
+                onClick={() => void cloneSession()}
+              >
+                {cloning ? <Loader2 size={15} className="animate-spin" /> : <Copy size={15} />} Clone to new session
+              </button>
+            </div>
+            {hasActiveSession ? <p className="text-[11.5px] text-ink-3">Finish or abandon your live session before cloning a new one.</p> : null}
           </div>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 sm:shrink-0 sm:gap-x-5">
-            <span className="num text-[12.5px] text-ink-2 sm:text-[13px]">
-              {s.set_count} <span className="text-[10.5px] text-ink-3">sets</span>
-            </span>
-            <span className="num text-[12.5px] text-ink-2 sm:text-[13px]">
-              {fmt(s.volume_kg)} <span className="text-[10.5px] text-ink-3">kg</span>
-            </span>
-            <span className="num text-[12.5px] text-ink-2 sm:w-[62px] sm:text-right sm:text-[13px]">
-              {s.duration_s ? fmtDuration(s.duration_s) : <Num value={null} unknownTip="No duration recorded" />}
-            </span>
-            {s.pr_count > 0 ? (
-              <span className="chip chip-gold num">
-                <PrMedal flag="e1rm" size={13} /> {s.pr_count}
+        ) : undefined
+      }
+    >
+      {detail.initial || (detail.loading && !session) ? (
+        <SkeletonRows rows={6} />
+      ) : !session ? (
+        <LoadError error={detail.error} what="this session" onRetry={detail.reload} />
+      ) : (
+        <div className="space-y-6">
+          <dl className="grid grid-cols-2 gap-4 border-y border-line py-4 sm:grid-cols-4">
+            <Stat label="Sets">
+              <span className="num">{session.summary.set_count}</span>
+            </Stat>
+            <Stat label="Volume">
+              <span className="num">
+                {fmt(session.summary.volume_kg)} <span className="text-[13px] font-normal text-ink-3">kg</span>
               </span>
-            ) : (
-              <span className="hidden sm:inline-block sm:w-[46px]" aria-hidden />
-            )}
-          </div>
-        </li>
-      ))}
-    </ul>
+            </Stat>
+            <Stat label="Duration">
+              <span className="num">
+                {session.summary.duration_s ? fmtDuration(session.summary.duration_s) : <Num value={null} unknownTip="No duration recorded" />}
+              </span>
+            </Stat>
+            <Stat label="PRs">
+              <span className={cx('num', session.summary.pr_count > 0 && 'text-gold')}>{session.summary.pr_count}</span>
+            </Stat>
+          </dl>
+
+          {session.session_rpe !== null || session.notes ? (
+            <div className="border-l-2 border-line-strong pl-3.5 text-[13px] leading-snug text-ink-2">
+              {session.session_rpe !== null ? (
+                <p className="num text-[11.5px] font-semibold uppercase tracking-[0.08em] text-ink-3">Session RPE {fmtTrim(session.session_rpe, 1)}</p>
+              ) : null}
+              {session.notes ? <p className={session.session_rpe !== null ? 'mt-1' : undefined}>{session.notes}</p> : null}
+            </div>
+          ) : null}
+
+          {session.blocks.length === 0 ? (
+            <EmptyState title="No sets logged">This session has no completed sets.</EmptyState>
+          ) : (
+            <div className="space-y-5">
+              {session.blocks.map((block) => {
+                const vol = blockVolumeKg(block);
+                return (
+                  <section key={`${block.block_index}-${block.exercise_id}`}>
+                    <header className="flex items-baseline justify-between gap-3 pb-2">
+                      <div className="min-w-0">
+                        <h3 className="truncate text-[15px] font-semibold text-ink">{block.exercise_name}</h3>
+                        {block.variant_name ? <p className="truncate text-[11.5px] text-ink-3">{block.variant_name}</p> : null}
+                      </div>
+                      <span className="num shrink-0 text-[12px] text-ink-3">
+                        {block.sets.length} set{block.sets.length === 1 ? '' : 's'}
+                        {vol > 0 ? ` · ${fmt(vol)} kg` : ''}
+                      </span>
+                    </header>
+                    <ol className="divide-y divide-line border-y border-line">
+                      {block.sets.map((set, i) => (
+                        <li key={set.id} className="py-2.5">
+                          <div className="flex items-center gap-2.5">
+                            <span className="num w-5 shrink-0 text-[12px] text-ink-3">{i + 1}</span>
+                            <span className="num min-w-0 flex-1 text-[14px] font-semibold text-ink">
+                              {describeLoad(set.load_mode, set.input_load, set.input_unit)} × {set.reps ?? '—'}
+                              <span className="ml-2 text-[11.5px] font-normal text-ink-3">
+                                {SET_TYPE_LABEL[set.set_type] ?? set.set_type}
+                                {set.rir !== null ? ` · RPE ${fmtTrim(10 - set.rir, 1)}` : ''}
+                              </span>
+                            </span>
+                            {set.pr_flags.map((flag) => (
+                              <span key={flag} title={`Personal record: ${PR_LABEL[flag]}`} className="shrink-0">
+                                <PrMedal flag={flag} size={16} />
+                              </span>
+                            ))}
+                            <span className="shrink-0 text-[12px] text-ink-2">
+                              <Num value={set.e1rm_kg} decimals={1} unit="kg" estimated why="Estimated one-rep max (Epley)" unknownTip="No e1RM for this set" />
+                            </span>
+                          </div>
+                          {set.notes ? <p className="mt-1 pl-7 text-[12px] text-ink-3">{set.notes}</p> : null}
+                        </li>
+                      ))}
+                    </ol>
+                  </section>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </Sheet>
   );
 }

@@ -151,7 +151,11 @@ export function toAnthropicMessages(messages: ChatMessage[]): AnthropicMessage[]
       case 'system':
         break;
       case 'user':
-        push('user', [{ type: 'text', text: m.content }]);
+        // Anthropic recommends images before the text that refers to them.
+        push('user', [
+          ...(m.images ?? []).map((img) => ({ type: 'image', source: { type: 'base64', media_type: img.mimeType, data: img.base64 } })),
+          { type: 'text', text: m.content },
+        ]);
         break;
       case 'assistant': {
         const blocks: AnthropicBlock[] = [];

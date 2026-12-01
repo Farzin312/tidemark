@@ -1,18 +1,21 @@
 'use client';
 
-import { ChefHat, Layers, Plus, ScanBarcode } from 'lucide-react';
+import { ArrowRight, Layers, Plus, ScanLine } from 'lucide-react';
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
-import type { MealEntryDto } from '@cadence/contracts';
+import type { MealEntryDto, MealSlot } from '@cadence/contracts';
 import { api, notifyDataChanged } from '../../../lib/client/api';
-import { fmtDate, localDate, SLOT_LABEL } from '../../../lib/client/format';
-import { useApi, useMounted } from '../../../lib/client/hooks';
+import { useDayRoute } from '../../../lib/client/calendar';
+import { fmtDate, SLOT_LABEL, slotForHour } from '../../../lib/client/format';
+import { useApi } from '../../../lib/client/hooks';
 import { useCoach } from '../../../components/coach/CoachProvider';
 import { QuickLogBar } from '../../../components/coach/QuickLogBar';
-import { BarcodeModal } from '../../../components/nutrition/BarcodeModal';
+import { AddFoodSheet } from '../../../components/nutrition/AddFoodSheet';
+import { BarcodeModal, type ScanTab } from '../../../components/nutrition/BarcodeModal';
 import { BulkStudio } from '../../../components/nutrition/BulkStudio';
 import { MealCard } from '../../../components/nutrition/MealCard';
 import { MicroPanel } from '../../../components/nutrition/MicroPanel';
-import { RecipeBuilder } from '../../../components/nutrition/RecipeBuilder';
+import { RecipeLibrary } from '../../../components/nutrition/RecipeBuilder';
 import { DateStepper } from '../../../components/today/DateStepper';
 import { HydrationBar } from '../../../components/today/FuelDial';
 import { IconNutritionist, MealSlotIcon } from '../../../components/ui/CadenceIcons';
@@ -21,9 +24,12 @@ import { cx, EmptyState, LoadError, Meter, PageHeader, Segmented, Skeleton, Skel
 import { useToast } from '../../../components/ui/Toast';
 
 const SLOT_ORDER = ['breakfast', 'lunch', 'dinner', 'snack', 'pre_workout', 'post_workout', 'other'] as const;
+/** The slots always offered for a new entry; the others appear once something is logged in them. */
+const QUICK_SLOTS: MealSlot[] = ['breakfast', 'lunch', 'dinner', 'snack'];
 type Completeness = 'complete' | 'partial' | 'skipped';
-/** The two directed views under the Nutrition horizon. */
-type NutritionView = 'diary' | 'micros';
+/** The three directed views of Nutrition. One is open at a time. */
+type NutritionView = 'log' | 'targets' | 'recipes';
+const VIEWS: readonly NutritionView[] = ['log', 'targets', 'recipes'];
 
 const COMPLETENESS: { value: Completeness; label: string; tip: string }[] = [
   { value: 'complete', label: 'Complete', tip: 'Everything eaten is logged' },
@@ -31,34 +37,33 @@ const COMPLETENESS: { value: Completeness; label: string; tip: string }[] = [
   { value: 'skipped', label: 'Skipped', tip: 'Not tracking — excluded, not 0 kcal' },
 ];
 
-const HEADERS: { code: CoreCode; label: string; unit: string }[] = [
-  { code: 'energy_kcal', label: 'Energy', unit: 'kcal' },
-  { code: 'protein_g', label: 'Protein', unit: 'g' },
-  { code: 'carbohydrate_g', label: 'Carbs', unit: 'g' },
-  { code: 'fat_g', label: 'Fat', unit: 'g' },
-  { code: 'fiber_g', label: 'Fiber', unit: 'g' },
+const MACROS: { code: CoreCode; label: string; short: string; unit: string }[] = [
+  { code: 'protein_g', label: 'Protein', short: 'Protein', unit: 'g' },
+  { code: 'carbohydrate_g', label: 'Carbs', short: 'Carbs', unit: 'g' },
+  { code: 'fat_g', label: 'Fat', short: 'Fat', unit: 'g' },
+  { code: 'fiber_g', label: 'Fiber', short: 'Fiber', unit: 'g' },
 ];
 
+const TARGET_ROWS: { code: CoreCode; label: string; unit: string }[] = [{ code: 'energy_kcal', label: 'Energy', unit: 'kcal' }, ...MACROS.map((m) => ({ code: m.code, label: m.label, unit: m.unit }))];
+
 export default function NutritionPage() {
-  const mounted = useMounted();
-  const today = mounted ? localDate() : null;
-  const [picked, setPicked] = useState<string | null>(null);
+  const { date, today, setDate, markersByDate, onMonthChange } = useDayRoute();
   const [bulk, setBulk] = useState(false);
-  const [recipe, setRecipe] = useState(false);
-  const [barcode, setBarcode] = useState(false);
+  const [scan, setScan] = useState<{ tab: ScanTab; slot?: MealSlot } | null>(null);
+  const [adding, setAdding] = useState<MealSlot | null>(null);
   const [savingState, setSavingState] = useState<Completeness | null>(null);
-  const [tab, setTab] = useState<NutritionView>('diary');
+  const [tab, setTab] = useState<NutritionView>('log');
   const coach = useCoach();
   const toast = useToast();
-  const date = picked ?? today;
 
-  // Deep links: /nutrition?date=YYYY-MM-DD&bulk=1 (read in an effect so the route stays statically renderable).
+  // Deep links: /nutrition?date=YYYY-MM-DD&bulk=1 · &scan=1 · &view=recipes (read in an effect so the route
+  // stays statically renderable). `date` itself is owned by `useDayRoute`.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const d = params.get('date');
-    if (d && /^\d{4}-\d{2}-\d{2}$/.test(d)) setPicked(d);
     if (params.get('bulk') === '1') setBulk(true);
-    if (params.get('scan') === '1') setBarcode(true);
+    if (params.get('scan') === '1') setScan({ tab: 'meal' });
+    const view = params.get('view');
+    if (view && (VIEWS as readonly string[]).includes(view)) setTab(view as NutritionView);
   }, []);
 
   const day = useApi(date ? `nutrition:${date}` : null, (s) => api.nutrition.day(date ?? '', s));
@@ -92,172 +97,275 @@ export default function NutritionPage() {
   const active = (view?.entries ?? []).filter((e) => e.status === 'active');
   const bySlot = new Map<string, MealEntryDto[]>();
   for (const e of active) bySlot.set(e.meal_slot, [...(bySlot.get(e.meal_slot) ?? []), e]);
-  const slots = SLOT_ORDER.filter((s) => bySlot.has(s) || s === 'breakfast' || s === 'lunch' || s === 'dinner' || s === 'snack');
+  const filled = SLOT_ORDER.filter((s) => bySlot.has(s));
+  const empty = QUICK_SLOTS.filter((s) => !bySlot.has(s));
   const completeness = view && view.logging_completeness !== 'unlogged' ? view.logging_completeness : null;
+  const nowSlot = slotForHour(new Date().getHours() + new Date().getMinutes() / 60);
+  const energyTarget = view?.targets?.energy_kcal ?? null;
+  const energy = totalsState(view?.totals, 'energy_kcal');
 
   return (
     <div className="@container/nutrition">
       <PageHeader
         eyebrow={fmtDate(date, { year: date !== today })}
         title="Nutrition"
-        lede="Daily log, macros, and micronutrient coverage."
-        actions={<DateStepper date={date} today={today} onChange={(d) => setPicked(d === today ? null : d)} allowFuture />}
+        lede="Daily log, targets, and recipes."
+        actions={<DateStepper date={date} today={today} onChange={setDate} markersByDate={markersByDate} onMonthChange={onMonthChange} maxDate={null} />}
       />
 
-      <QuickLogBar context="nutrition" date={date} className="mb-8" />
+      <QuickLogBar context="nutrition" date={date} className="mb-6" />
 
-      {/* ── Nutrition horizon: the day's totals on the open canvas, bounded by hairlines only */}
-      <section aria-label="Day totals">
-        {day.error && !view ? (
-          <LoadError error={day.error} what="this day's diary" onRetry={day.reload} />
-        ) : (
-          <dl className="grid grid-cols-2 gap-x-5 gap-y-5 @3xl/nutrition:grid-cols-[1.35fr_repeat(4,1fr)] @3xl/nutrition:gap-x-7">
-            {HEADERS.map((h) => {
-              const target = view?.targets?.[h.code] ?? null;
-              const state = totalsState(view?.totals, h.code);
-              const hero = h.code === 'energy_kcal';
-              return (
-                <div key={h.code} className={cx('flex min-w-0 flex-col', hero && 'col-span-2 @3xl/nutrition:col-span-1')}>
-                  <dt className="eyebrow">{h.label}</dt>
-                  <dd className="mt-auto pt-1.5">
-                    <p className={cx('font-medium leading-none text-ink', hero ? 'text-[40px] tracking-[-0.045em]' : 'text-[22px] tracking-[-0.03em]')}>
-                      {view ? <TotalNum totals={view.totals} code={h.code} decimals={0} /> : <Skeleton className="inline-block h-7 w-16" />}
-                    </p>
-                    <p className="mb-2 mt-1.5 text-[11.5px] text-ink-3">
-                      of <Num value={target} unit={h.unit} unknownTip="No target" />
-                    </p>
-                    <Meter value={state.value} max={target} tone={hero ? 'accent' : 'ink'} label={`${h.label} toward target`} />
-                  </dd>
-                </div>
-              );
-            })}
-          </dl>
-        )}
-
-        {view && view.warnings.length > 0 ? (
-          <ul className="mt-5 flex flex-wrap gap-1.5">
-            {view.warnings.map((w, i) => (
-              <li key={i} className="chip !h-auto !whitespace-normal !py-1" data-tip={w.code} data-tip-align="left">
-                {w.message}
-              </li>
-            ))}
-          </ul>
-        ) : null}
-
-        <div className="band mt-6 grid gap-y-5 @3xl/nutrition:grid-cols-[minmax(0,1.25fr)_1fr] @3xl/nutrition:gap-x-8">
-          <div className="min-w-0">
-            <HydrationBar date={date} hydration={hydration} />
-          </div>
-          <div className="min-w-0 border-t border-line pt-5 @3xl/nutrition:border-l @3xl/nutrition:border-t-0 @3xl/nutrition:pl-8 @3xl/nutrition:pt-0">
-            <p className="eyebrow">Day status</p>
-            <Segmented className="mt-2.5" label="Logging completeness" value={completeness} onChange={(v) => void setCompleteness(v)} options={COMPLETENESS} tone="accent" size="sm" />
-            <p className="mt-2.5 text-[12px] text-ink-3">
-              {savingState ? (
-                'Saving…'
-              ) : (
-                <>
-                  Coverage{' '}
-                  <Num value={view?.diary_coverage == null ? null : view.diary_coverage * 100} unit="%" estimated why="Estimated share of intake logged" unknownTip="Coverage unknown" />
-                </>
-              )}
-            </p>
-          </div>
-        </div>
-
-        <div className="band grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
-          <button type="button" className="btn btn-ink" onClick={() => setBulk(true)}>
-            <Layers size={15} aria-hidden /> Bulk add
-          </button>
-          <button type="button" className="btn" onClick={() => setBarcode(true)}>
-            <ScanBarcode size={15} aria-hidden /> Scan
-          </button>
-          <button type="button" className="btn" onClick={() => setRecipe(true)}>
-            <ChefHat size={15} aria-hidden /> Recipe
-          </button>
-          <button type="button" className="btn" onClick={() => coach.compose('', 'nutritionist')} aria-label="Ask the Nutritionist coach">
-            <IconNutritionist size={17} /> Coach
-          </button>
-        </div>
-      </section>
-
-      {/* ── Directed views */}
       <ViewTabs
         label="Nutrition views"
         value={tab}
         onChange={setTab}
         options={[
-          { value: 'diary', label: 'Diary', badge: view ? active.length : undefined },
-          { value: 'micros', label: 'Micronutrients' },
+          { value: 'log', label: 'Log', badge: view ? active.length : undefined },
+          { value: 'targets', label: 'Targets' },
+          { value: 'recipes', label: 'Recipes' },
         ]}
       />
 
-      {tab === 'diary' ? (
-        <div role="tabpanel" aria-label="Diary" className="animate-enter">
-          {view ? (
-            slots.map((slot) => {
-              const entries = bySlot.get(slot) ?? [];
-              const unknown = entries.filter((e) => e.totals.energy_kcal === null).length;
-              const kcal = entries.reduce((sum, e) => sum + (e.totals.energy_kcal ?? 0), 0);
-              return (
-                <section key={slot} aria-label={SLOT_LABEL[slot]} className="border-b border-line">
-                  <div className="flex min-h-[52px] items-center justify-between gap-3">
-                    <h3 className="flex min-w-0 items-center gap-2.5 text-[15px] font-semibold tracking-[-0.01em] text-ink">
-                      <MealSlotIcon slot={slot} size={20} tone={entries.length > 0 ? 'terracotta' : 'ink'} active={entries.length > 0} className={entries.length > 0 ? undefined : 'text-ink-3'} />
-                      <span className="truncate">{SLOT_LABEL[slot]}</span>
-                    </h3>
-                    <span className="flex shrink-0 items-center gap-2">
-                      {entries.length === 0 ? (
-                        <span className="text-[12.5px] text-ink-3">No items</span>
-                      ) : (
-                        <span className="text-[13px] text-ink-2">
-                          <Num value={kcal === 0 && unknown > 0 ? null : kcal} unit="kcal" partial={unknown > 0 ? { known: entries.length - unknown, total: entries.length } : null} unknownTip="Energy not reported" />
-                        </span>
-                      )}
-                      <button type="button" className="btn btn-quiet btn-sm" onClick={() => coach.compose(`${slot.replace('_', ' ')}: `, 'quick')}>
-                        <Plus size={13} aria-hidden /> Add
-                      </button>
+      {tab === 'log' ? (
+        <div role="tabpanel" aria-label="Log" className="animate-enter pt-5">
+          {/* ── Horizon: energy and macros in one compact band, so the meals start on the first screen */}
+          <section aria-label="Day totals">
+            {day.error && !view ? (
+              <LoadError error={day.error} what="this day's diary" onRetry={day.reload} />
+            ) : (
+              <div className="grid gap-x-8 gap-y-4 @3xl/nutrition:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] @3xl/nutrition:items-end">
+                <div className="min-w-0">
+                  <p className="eyebrow">Energy</p>
+                  <p className="mt-1.5 flex items-baseline gap-2">
+                    <span className="text-[34px] font-medium leading-none tracking-[-0.045em] text-ink @3xl/nutrition:text-[40px]">
+                      {view ? <TotalNum totals={view.totals} code="energy_kcal" decimals={0} /> : <Skeleton className="inline-block h-8 w-24" />}
                     </span>
+                    <span className="text-[12.5px] text-ink-3">
+                      of <Num value={energyTarget} unit="kcal" unknownTip="No target" />
+                    </span>
+                  </p>
+                  <div className="mt-2.5">
+                    <Meter value={energy.value} max={energyTarget} tone="accent" label="Energy toward target" />
                   </div>
-                  {entries.length > 0 ? (
-                    <div className="space-y-2.5 pb-4">
-                      {entries.map((e) => (
-                        <MealCard key={`${e.id}:${e.revision_number}`} entry={e} />
-                      ))}
-                    </div>
-                  ) : null}
-                </section>
-              );
-            })
-          ) : day.error ? (
-            <EmptyState
-              title="Diary unavailable"
-              action={
-                <button type="button" className="btn btn-sm" onClick={day.reload}>
-                  Retry
-                </button>
-              }
-            />
-          ) : (
-            <SkeletonRows rows={4} className="pt-4" />
-          )}
+                </div>
+                <dl className="grid min-w-0 grid-cols-4 gap-x-3 @3xl/nutrition:gap-x-6">
+                  {MACROS.map((m) => {
+                    const target = view?.targets?.[m.code] ?? null;
+                    const state = totalsState(view?.totals, m.code);
+                    return (
+                      <div key={m.code} className="flex min-w-0 flex-col">
+                        <dt className="eyebrow truncate !text-[10px]">{m.short}</dt>
+                        <dd className="mt-auto pt-1">
+                          <p className="truncate text-[17px] font-medium leading-none tracking-[-0.03em] text-ink @3xl/nutrition:text-[22px]">
+                            {view ? <TotalNum totals={view.totals} code={m.code} decimals={0} /> : <Skeleton className="inline-block h-5 w-10" />}
+                          </p>
+                          <p className="mb-1.5 mt-1 truncate text-[11px] text-ink-3">
+                            of <Num value={target} unit={m.unit} unknownTip="No target" />
+                          </p>
+                          <Meter value={state.value} max={target} tone="ink" label={`${m.label} toward target`} />
+                        </dd>
+                      </div>
+                    );
+                  })}
+                </dl>
+              </div>
+            )}
+
+            {view && view.warnings.length > 0 ? (
+              <ul className="mt-4 flex flex-wrap gap-1.5">
+                {view.warnings.map((w, i) => (
+                  <li key={i} className="chip !h-auto !whitespace-normal !py-1" data-tip={w.code} data-tip-align="left">
+                    {w.message}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </section>
+
+          {/* ── One row of actions; scrolls sideways on phones instead of stacking */}
+          <div className="no-scrollbar -mx-1 mt-5 flex gap-2 overflow-x-auto px-1 pb-1">
+            <button type="button" className="btn btn-ink shrink-0" onClick={() => setAdding(nowSlot)}>
+              <Plus size={15} aria-hidden /> Add food
+            </button>
+            <button type="button" className="btn shrink-0" onClick={() => setScan({ tab: 'meal' })}>
+              <ScanLine size={15} aria-hidden /> Scan &amp; Photo
+            </button>
+            <button type="button" className="btn shrink-0" onClick={() => setBulk(true)}>
+              <Layers size={15} aria-hidden /> Bulk add
+            </button>
+            <button type="button" className="btn shrink-0" onClick={() => coach.compose('', 'nutritionist')} aria-label="Ask the Nutritionist coach">
+              <IconNutritionist size={17} /> Coach
+            </button>
+          </div>
+
+          {/* ── Meals: logged slots as sections; every empty slot folds into one quick-add line */}
+          <section aria-label="Meals" className="mt-5 border-t border-line">
+            {view ? (
+              <>
+                {filled.map((slot) => {
+                  const entries = bySlot.get(slot) ?? [];
+                  const unknown = entries.filter((e) => e.totals.energy_kcal === null).length;
+                  const kcal = entries.reduce((sum, e) => sum + (e.totals.energy_kcal ?? 0), 0);
+                  return (
+                    <section key={slot} aria-label={SLOT_LABEL[slot]} className="border-b border-line">
+                      <div className="flex min-h-[52px] items-center justify-between gap-3">
+                        <h3 className="flex min-w-0 items-center gap-2.5 text-[15px] font-semibold tracking-[-0.01em] text-ink">
+                          <MealSlotIcon slot={slot} size={20} tone="terracotta" active />
+                          <span className="truncate">{SLOT_LABEL[slot]}</span>
+                        </h3>
+                        <span className="flex shrink-0 items-center gap-2">
+                          <span className="text-[13px] text-ink-2">
+                            <Num value={kcal === 0 && unknown > 0 ? null : kcal} unit="kcal" partial={unknown > 0 ? { known: entries.length - unknown, total: entries.length } : null} unknownTip="Energy not reported" />
+                          </span>
+                          <button type="button" className="btn btn-quiet btn-sm" onClick={() => setAdding(slot === 'other' ? nowSlot : slot)} aria-label={`Add to ${SLOT_LABEL[slot]}`}>
+                            <Plus size={13} aria-hidden /> Add
+                          </button>
+                        </span>
+                      </div>
+                      <div className="space-y-2.5 pb-4">
+                        {entries.map((e) => (
+                          <MealCard key={`${e.id}:${e.revision_number}`} entry={e} date={date} today={today} />
+                        ))}
+                      </div>
+                    </section>
+                  );
+                })}
+
+                {empty.length > 0 ? (
+                  <div className="no-scrollbar flex min-h-[52px] items-center gap-x-1 overflow-x-auto border-b border-line" role="group" aria-label="Add to an empty meal">
+                    <span className="shrink-0 pr-1.5 text-[12.5px] font-medium text-ink-3">Add:</span>
+                    {empty.map((slot, i) => (
+                      <span key={slot} className="flex shrink-0 items-center gap-x-1">
+                        {i > 0 ? (
+                          <span className="text-ink-3" aria-hidden>
+                            ·
+                          </span>
+                        ) : null}
+                        <button
+                          type="button"
+                          onClick={() => setAdding(slot)}
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-full px-2 text-[13.5px] font-semibold text-ink-2 transition-colors duration-150 hover:bg-surface hover:text-ink"
+                        >
+                          <MealSlotIcon slot={slot} size={16} tone="ink" className="text-ink-3" />
+                          {SLOT_LABEL[slot]}
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+
+                {filled.length === 0 ? <p className="py-3 text-[12.5px] text-ink-3">Nothing logged {date === today ? 'yet' : 'on this day'}. Type a meal above, snap a photo, or pick a slot.</p> : null}
+              </>
+            ) : day.error ? (
+              <EmptyState
+                title="Diary unavailable"
+                action={
+                  <button type="button" className="btn btn-sm" onClick={day.reload}>
+                    Retry
+                  </button>
+                }
+              />
+            ) : (
+              <SkeletonRows rows={3} className="pt-4" />
+            )}
+          </section>
+
+          {/* ── Water sits under the meals: it is the second question, not the first */}
+          <div className="pt-5">
+            <HydrationBar date={date} hydration={hydration} />
+          </div>
         </div>
-      ) : (
-        <div role="tabpanel" aria-label="Micronutrient coverage" className="animate-enter">
+      ) : null}
+
+      {tab === 'targets' ? (
+        <div role="tabpanel" aria-label="Targets" className="animate-enter pt-5">
           {view ? (
-            <MicroPanel day={view} />
+            <>
+              <section aria-label="Macro targets">
+                <div className="mb-2 flex items-center justify-between gap-3">
+                  <p className="eyebrow">Today against target</p>
+                  <Link href="/goals" className="inline-flex min-h-9 items-center gap-1 text-[12.5px] font-semibold text-ink-2 transition-colors hover:text-ink">
+                    {view.targets ? 'Adjust targets' : 'Set targets'} <ArrowRight size={13} aria-hidden />
+                  </Link>
+                </div>
+                <dl className="divide-y divide-line border-y border-line">
+                  {TARGET_ROWS.map((row) => {
+                    const target = view.targets?.[row.code] ?? null;
+                    const state = totalsState(view.totals, row.code);
+                    const left = target !== null && state.value !== null ? target - state.value : null;
+                    return (
+                      <div key={row.code} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 py-3 @2xl/nutrition:grid-cols-[120px_minmax(0,1fr)_auto]">
+                        <dt className="text-[13.5px] font-medium text-ink">{row.label}</dt>
+                        <dd className="col-span-2 row-start-2 @2xl/nutrition:col-span-1 @2xl/nutrition:row-start-auto">
+                          <Meter value={state.value} max={target} tone={row.code === 'energy_kcal' ? 'accent' : 'ink'} height={4} label={`${row.label} toward target`} />
+                        </dd>
+                        <dd className="text-right text-[13px] text-ink-2">
+                          <span className="font-semibold text-ink">
+                            <TotalNum totals={view.totals} code={row.code} decimals={0} />
+                          </span>{' '}
+                          / <Num value={target} unit={row.unit} unknownTip="No target" />
+                          {left !== null ? (
+                            <span className={cx('ml-2 text-[11.5px]', left < 0 ? 'text-attn' : 'text-ink-3')}>
+                              <span className="num">{Math.abs(Math.round(left)).toLocaleString('en-US')}</span> {left < 0 ? 'over' : 'left'}
+                            </span>
+                          ) : null}
+                        </dd>
+                      </div>
+                    );
+                  })}
+                </dl>
+                {!view.targets ? <p className="mt-2 text-[12.5px] text-ink-3">No nutrition target is active, so nothing here is measured against one.</p> : null}
+              </section>
+
+              <section aria-label="Day status" className="band mt-6">
+                <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2.5">
+                  <div className="min-w-0">
+                    <p className="text-[13.5px] font-medium text-ink">Day status</p>
+                    <p className="mt-0.5 text-[12px] text-ink-3">
+                      {savingState ? (
+                        'Saving…'
+                      ) : (
+                        <>
+                          Coverage{' '}
+                          <Num value={view.diary_coverage == null ? null : view.diary_coverage * 100} unit="%" estimated why="Estimated share of intake logged" unknownTip="Coverage unknown" />
+                        </>
+                      )}
+                    </p>
+                  </div>
+                  <Segmented label="Logging completeness" value={completeness} onChange={(v) => void setCompleteness(v)} options={COMPLETENESS} tone="accent" size="sm" />
+                </div>
+              </section>
+
+              <section aria-label="Micronutrient coverage" className="border-t border-line">
+                <MicroPanel day={view} />
+              </section>
+            </>
           ) : day.error ? (
-            <div className="pt-5">
-              <LoadError error={day.error} what="micronutrients" compact />
-            </div>
+            <LoadError error={day.error} what="this day's targets" onRetry={day.reload} compact />
           ) : (
-            <SkeletonRows rows={5} className="pt-4" />
+            <SkeletonRows rows={5} />
           )}
         </div>
-      )}
+      ) : null}
+
+      {tab === 'recipes' ? (
+        <div role="tabpanel" aria-label="Recipes" className="animate-enter">
+          <RecipeLibrary date={date} slot={nowSlot} />
+        </div>
+      ) : null}
 
       <BulkStudio open={bulk} onClose={() => setBulk(false)} date={date} />
-      <RecipeBuilder open={recipe} onClose={() => setRecipe(false)} />
-      <BarcodeModal open={barcode} onClose={() => setBarcode(false)} date={date} />
+      <AddFoodSheet
+        open={adding !== null}
+        onClose={() => setAdding(null)}
+        date={date}
+        slot={adding ?? nowSlot}
+        onScan={(scanTab, slot) => {
+          setAdding(null);
+          setScan({ tab: scanTab, slot });
+        }}
+      />
+      <BarcodeModal open={scan !== null} onClose={() => setScan(null)} date={date} slot={scan?.slot} initialTab={scan?.tab ?? 'meal'} />
     </div>
   );
 }

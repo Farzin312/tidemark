@@ -1,47 +1,52 @@
 'use client';
 
-import type { SettingsDto } from '@cadence/contracts';
 import { Loader2 } from 'lucide-react';
 import { useCallback, useEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { api, notifyDataChanged, type ServerCoachMode, type SettingsPatch } from '../../../lib/client/api';
+import { api, notifyDataChanged, type ServerCoachMode, type SettingsPatch, type SettingsView } from '../../../lib/client/api';
 import { toNumber } from '../../../lib/client/format';
 import { useApi } from '../../../lib/client/hooks';
 import { setPrefs, usePrefs, type Shell, type Theme } from '../../../lib/client/prefs';
 import { AccountSecurity, InvitesPanel, MembersPanel, Row } from '../../../components/settings/Account';
-import { McpPanel, ModelsPanel } from '../../../components/settings/Connections';
+import { AiPermissionsPanel, McpPanel, ModelsPanel } from '../../../components/settings/Connections';
 import { ExportPanel, OutboxInspector } from '../../../components/settings/DataPanels';
 import { useSession } from '../../../components/shell/ShellFrame';
 import { useToast } from '../../../components/ui/Toast';
 import { cx, Field, Kbd, LoadError, PageHeader, Segmented, SkeletonRows, ViewTabs } from '../../../components/ui/kit';
 
-type Profile = SettingsDto['profile'];
+type Profile = SettingsView['profile'];
 
-/** Settings is six directed categories, one open at a time — never one long wall of sections. */
-type Category = 'general' | 'coach' | 'data' | 'account' | 'invites' | 'about';
+/**
+ * Settings is one category at a time — never a wall of sections. Each category answers one question, so the
+ * page under a tab is short enough to read without scrolling past unrelated controls.
+ */
+type Category = 'profile' | 'units' | 'appearance' | 'coach' | 'models' | 'apps' | 'data' | 'account' | 'invites';
 
 const CATEGORIES: { id: Category; label: string; adminOnly?: boolean }[] = [
-  { id: 'general', label: 'General' },
-  { id: 'coach', label: 'Coach & AI' },
+  { id: 'profile', label: 'Profile' },
+  { id: 'units', label: 'Units' },
+  { id: 'appearance', label: 'Appearance' },
+  { id: 'coach', label: 'Coach' },
+  { id: 'models', label: 'Models' },
+  { id: 'apps', label: 'Apps' },
   { id: 'data', label: 'Data' },
   { id: 'account', label: 'Account' },
   { id: 'invites', label: 'Team & invites', adminOnly: true },
-  { id: 'about', label: 'About' },
 ];
 
-/** Pre-category section anchors still resolve: they open the owning category and scroll to the section. */
-const LEGACY_ANCHORS: Record<string, Category> = {
-  profile: 'general',
-  units: 'general',
-  appearance: 'general',
-  models: 'coach',
-  apps: 'coach',
-  export: 'data',
-  offline: 'data',
+/** Older links still resolve: they open the owning category and, where one exists, scroll to the section. */
+const LEGACY_ANCHORS: Record<string, { category: Category; anchor?: string }> = {
+  general: { category: 'profile' },
+  'coach-preferences': { category: 'coach' },
+  permissions: { category: 'models', anchor: 'permissions' },
+  export: { category: 'data', anchor: 'export' },
+  offline: { category: 'data', anchor: 'offline' },
+  security: { category: 'account' },
+  about: { category: 'account', anchor: 'about' },
 };
 
 interface Route {
   category: Category;
-  /** A section inside the category to scroll to (legacy deep links only). */
+  /** A section inside the category to scroll to (deep links only). */
   anchor: string | null;
 }
 
@@ -49,8 +54,8 @@ interface Route {
 function parseHash(hash: string): Route | null {
   const raw = hash.replace(/^#/, '');
   if (CATEGORIES.some((c) => c.id === raw)) return { category: raw as Category, anchor: null };
-  const owner = Object.hasOwn(LEGACY_ANCHORS, raw) ? LEGACY_ANCHORS[raw] : undefined;
-  return owner ? { category: owner, anchor: raw } : null;
+  const legacy = Object.hasOwn(LEGACY_ANCHORS, raw) ? LEGACY_ANCHORS[raw] : undefined;
+  return legacy ? { category: legacy.category, anchor: legacy.anchor ?? null } : null;
 }
 
 const ACTIVITY: { value: NonNullable<Profile['activity_level']>; label: string; tip: string }[] = [
@@ -77,9 +82,9 @@ export default function SettingsPage() {
   const settings = useApi('settings', (signal) => api.settings.get(signal));
   const data = settings.data;
   const [saving, setSaving] = useState<string | null>(null);
-  const [route, setRoute] = useState<Route>({ category: 'general', anchor: null });
+  const [route, setRoute] = useState<Route>({ category: 'profile', anchor: null });
 
-  // The URL hash is the source of truth for the open category (`/settings#coach`), read after mount so the
+  // The URL hash is the source of truth for the open category (`/settings#models`), read after mount so the
   // route stays statically renderable.
   useEffect(() => {
     const read = () => {
@@ -116,11 +121,11 @@ export default function SettingsPage() {
   const isOwner = data?.account.role === 'owner';
   const isAdmin = data ? isOwner || data.account.role === 'admin' : false;
   const categories = CATEGORIES.filter((c) => !c.adminOnly || isAdmin);
-  // A member who follows an `#invites` link lands on General instead of an empty view.
-  const active: Category = categories.some((c) => c.id === route.category) ? route.category : 'general';
+  // A member who follows an `#invites` link lands on Profile instead of an empty view.
+  const active: Category = categories.some((c) => c.id === route.category) ? route.category : 'profile';
   const activeLabel = categories.find((c) => c.id === active)?.label ?? 'Settings';
 
-  // Legacy section anchors: once the category has rendered, bring the section into view.
+  // Section anchors: once the category has rendered, bring the section into view.
   const anchor = data ? route.anchor : null;
   useEffect(() => {
     if (anchor) document.getElementById(anchor)?.scrollIntoView({ block: 'start' });
@@ -152,32 +157,45 @@ export default function SettingsPage() {
           <CategoryRail categories={categories} active={active} onSelect={select} />
 
           <div role="tabpanel" aria-label={activeLabel} key={active} className="animate-enter min-w-0">
-            {active === 'general' ? (
+            {active === 'profile' ? (
+              <Group title="Profile" sub="Who you are, and the inputs behind your starting energy estimate.">
+                <ProfileForm key={data.account.user_id} profile={data.profile} busy={saving === 'profile'} onSave={(patch) => save('profile', patch, 'Profile saved')} />
+              </Group>
+            ) : null}
+
+            {active === 'units' ? (
+              <Group title="Units" sub="Applies across supported views.">
+                <UnitsPanel profile={data.profile} saving={saving} onSave={(key, profile, label) => void save(key, { profile }, label)} />
+              </Group>
+            ) : null}
+
+            {active === 'appearance' ? (
+              <Group title="Appearance" sub="Layout and theme on this device.">
+                <AppearancePanel onMirror={(ui) => void api.settings.patch({ ui }).catch(() => undefined)} />
+              </Group>
+            ) : null}
+
+            {active === 'coach' ? (
+              <Group title="Coach" sub="How the Coach behaves when you ask or log.">
+                <CoachPanel preferences={data.preferences} saving={saving} onSave={(key, patch, label) => void save(key, patch, label)} />
+              </Group>
+            ) : null}
+
+            {active === 'models' ? (
               <>
-                <Group id="profile" title="Profile" sub="Who you are, and the inputs behind your starting energy estimate.">
-                  <ProfileForm key={data.account.user_id} profile={data.profile} busy={saving === 'profile'} onSave={(patch) => save('profile', patch, 'Profile saved')} />
+                <Group title="AI models" sub="Bring your own model. Typed logging works without one.">
+                  <ModelsPanel />
                 </Group>
-                <Group id="units" title="Units" sub="Applies across supported views.">
-                  <UnitsPanel profile={data.profile} saving={saving} onSave={(key, profile, label) => void save(key, { profile }, label)} />
-                </Group>
-                <Group id="appearance" title="Appearance">
-                  <AppearancePanel onMirror={(ui) => void api.settings.patch({ ui }).catch(() => undefined)} />
+                <Group id="permissions" title="Remote AI permissions" sub="What may be sent to a third-party model. Local models never need these.">
+                  <AiPermissionsPanel />
                 </Group>
               </>
             ) : null}
 
-            {active === 'coach' ? (
-              <>
-                <Group id="coach-preferences" title="Coach" sub="How the Coach behaves when you ask or log.">
-                  <CoachPanel preferences={data.preferences} saving={saving} onSave={(key, patch, label) => void save(key, patch, label)} />
-                </Group>
-                <Group id="models" title="AI models" sub="Bring your own model. Local grammar works without one.">
-                  <ModelsPanel />
-                </Group>
-                <Group id="apps" title="Connected apps" sub="MCP clients that can read or log on your behalf.">
-                  <McpPanel publicUrl={data.instance.public_url || (typeof window !== 'undefined' ? window.location.origin : '')} />
-                </Group>
-              </>
+            {active === 'apps' ? (
+              <Group title="Connected apps" sub="MCP clients that can read or log on your behalf.">
+                <McpPanel publicUrl={data.instance.public_url || (typeof window !== 'undefined' ? window.location.origin : '')} />
+              </Group>
             ) : null}
 
             {active === 'data' ? (
@@ -192,9 +210,22 @@ export default function SettingsPage() {
             ) : null}
 
             {active === 'account' ? (
-              <Group title="Account & security">
-                <AccountSecurity account={data.account} username={session.user?.username ?? null} isDemo={session.user?.is_demo === true} />
-              </Group>
+              <>
+                <Group title="Account & security">
+                  <AccountSecurity
+                    account={data.account}
+                    username={session.user?.username ?? null}
+                    isDemo={session.user?.is_demo === true}
+                    onChanged={() => {
+                      session.reload();
+                      settings.reload();
+                    }}
+                  />
+                </Group>
+                <Group id="about" title="About this instance">
+                  <AboutPanel data={data} />
+                </Group>
+              </>
             ) : null}
 
             {active === 'invites' ? (
@@ -211,12 +242,6 @@ export default function SettingsPage() {
                   </Group>
                 ) : null}
               </>
-            ) : null}
-
-            {active === 'about' ? (
-              <Group title="About">
-                <AboutPanel data={data} />
-              </Group>
             ) : null}
           </div>
         </div>
@@ -581,7 +606,7 @@ function Shortcut({ keys, alt, children }: { keys: string[]; alt?: string; child
 
 // ─────────────────────────────────────────────────────────────── coach
 
-function CoachPanel({ preferences, saving, onSave }: { preferences: SettingsDto['preferences']; saving: string | null; onSave: (key: string, patch: SettingsPatch, label: string) => void }) {
+function CoachPanel({ preferences, saving, onSave }: { preferences: SettingsView['preferences']; saving: string | null; onSave: (key: string, patch: SettingsPatch, label: string) => void }) {
   const mode = COACH_MODES.find((m) => m.value === preferences['coach.default_mode'])?.value ?? 'quick_log';
   const auto = preferences['agent.auto_execute_tier1'] === true;
   const storedTarget = typeof preferences['hydration.target_ml'] === 'number' ? preferences['hydration.target_ml'] : null;
@@ -668,7 +693,7 @@ function CoachPanel({ preferences, saving, onSave }: { preferences: SettingsDto[
 // ─────────────────────────────────────────────────────────────── team & invites
 
 /** How people get onto this instance, in one line. */
-function AccessSummary({ instance }: { instance: SettingsDto['instance'] }) {
+function AccessSummary({ instance }: { instance: SettingsView['instance'] }) {
   const multi = instance.mode === 'multi_user';
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -688,7 +713,7 @@ function AccessSummary({ instance }: { instance: SettingsDto['instance'] }) {
 
 // ─────────────────────────────────────────────────────────────── about
 
-function AboutPanel({ data }: { data: SettingsDto }) {
+function AboutPanel({ data }: { data: SettingsView }) {
   const i = data.instance;
   return (
     <div>
@@ -703,22 +728,6 @@ function AboutPanel({ data }: { data: SettingsDto }) {
         <Row label="USDA FoodData Central">{i.usda_api_configured ? 'API key configured' : 'Bundled dataset'}</Row>
         <Row label="Open Food Facts">{i.off_enabled ? 'On' : 'Off'}</Row>
       </dl>
-      {data.consents.length > 0 ? (
-        <div className="mt-4 border-t border-line pt-4">
-          <p className="eyebrow mb-2">Consents</p>
-          <ul className="space-y-1.5">
-            {data.consents.map((c) => (
-              <li key={`${c.consent_type}:${c.subject_id ?? ''}`} className="flex flex-wrap items-baseline justify-between gap-x-4 text-[12.5px]">
-                <span className="text-ink-2">{c.consent_type.replace(/[_.]/g, ' ')}</span>
-                <span className="text-ink-3">
-                  <span className={cx('chip mr-2', c.decision === 'granted' ? 'chip-ok' : 'chip-dashed')}>{c.decision}</span>
-                  <span className="num">v{c.policy_version}</span>
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
     </div>
   );
 }

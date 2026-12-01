@@ -618,6 +618,20 @@ export type CommandResultDto = z.infer<typeof CommandResultDto>;
 
 // ─────────────────────────────────────────────────────────────── Settings
 
+/** What a BYOM connection is used for. `vision` = dedicated photo-analysis model (falls back to a vision-capable chat model). */
+export const ModelPurpose = z.enum(['chat', 'stt', 'tts', 'vision']);
+export type ModelPurpose = z.infer<typeof ModelPurpose>;
+
+/** Default connection per purpose (`null` = none configured). Exposed on `SettingsDto.model_defaults`. */
+export const ModelDefaultsDto = z.strictObject({
+  default_chat_connection_id: Uuid.nullable(),
+  default_stt_connection_id: Uuid.nullable(),
+  default_tts_connection_id: Uuid.nullable(),
+  default_vision_connection_id: Uuid.nullable(),
+});
+export type ModelDefaultsDto = z.infer<typeof ModelDefaultsDto>;
+
+
 export const SettingsDto = z.strictObject({
   account: z.strictObject({
     user_id: Uuid,
@@ -643,6 +657,7 @@ export const SettingsDto = z.strictObject({
     sex_for_energy_equations: z.enum(['male', 'female']).nullable(),
     height_cm: NullableNumber,
     activity_level: z.enum(['sedentary', 'light', 'moderate', 'active', 'very_active']).nullable(),
+    onboarding_completed_at: Instant.nullable().optional(),
   }),
   preferences: z.record(z.string(), z.unknown()).describe('Flattened "namespace.key" → value.'),
   consents: z.array(
@@ -654,6 +669,7 @@ export const SettingsDto = z.strictObject({
       decided_at: Instant,
     }),
   ),
+  model_defaults: ModelDefaultsDto.optional(),
   instance: z.strictObject({
     mode: z.enum(['single_user', 'multi_user']),
     public_url: z.string(),
@@ -668,7 +684,7 @@ export const ModelConnectionDto = z.strictObject({
   id: Uuid,
   scope: z.enum(['user', 'instance']),
   display_name: z.string(),
-  purpose: z.enum(['chat', 'stt', 'tts']),
+  purpose: ModelPurpose,
   provider_kind: z.enum(['openai_compatible', 'anthropic_messages']),
   provider_label: z.enum(['openai', 'anthropic', 'ollama', 'lm_studio', 'vllm', 'openrouter', 'whisper_local', 'custom']),
   base_url: z.string(),
@@ -692,7 +708,7 @@ export type ModelConnectionDto = z.infer<typeof ModelConnectionDto>;
 
 export const ModelConnectionUpsertDto = z.strictObject({
   display_name: z.string().min(1).max(80),
-  purpose: z.enum(['chat', 'stt', 'tts']),
+  purpose: ModelPurpose,
   provider_kind: z.enum(['openai_compatible', 'anthropic_messages']),
   provider_label: ModelConnectionDto.shape.provider_label,
   base_url: z.string().regex(/^https?:\/\/\S+$/).max(512),
@@ -703,6 +719,26 @@ export const ModelConnectionUpsertDto = z.strictObject({
   is_default: z.boolean().optional(),
 });
 export type ModelConnectionUpsertDto = z.infer<typeof ModelConnectionUpsertDto>;
+
+/**
+ * `PATCH /api/v1/models/:id` — rename, make default, or save manual capability overrides (e.g. mark a chat model as
+ * vision-capable when the probe cannot tell). An override value of `null` removes that override.
+ */
+export const ModelConnectionPatchDto = z
+  .strictObject({
+    display_name: z.string().min(1).max(80).optional(),
+    is_default: z.boolean().optional(),
+    capabilities_overrides: z
+      .strictObject({
+        vision: z.boolean().nullable().optional(),
+        tools: z.boolean().nullable().optional(),
+        strictToolSchemas: z.boolean().nullable().optional(),
+        jsonMode: z.boolean().nullable().optional(),
+      })
+      .optional(),
+  })
+  .refine((v) => v.display_name !== undefined || v.is_default !== undefined || v.capabilities_overrides !== undefined, { message: 'Nothing to update' });
+export type ModelConnectionPatchDto = z.infer<typeof ModelConnectionPatchDto>;
 
 export const McpClientDto = z.strictObject({
   id: Uuid,
@@ -720,6 +756,166 @@ export const McpClientDto = z.strictObject({
   created_at: Instant,
 });
 export type McpClientDto = z.infer<typeof McpClientDto>;
+
+// ─────────────────────────────────────────────────────────────── Vision (photo → structured estimate)
+
+export const VisionKind = z.enum(['meal', 'label', 'scale', 'workout']);
+export type VisionKind = z.infer<typeof VisionKind>;
+/** Requested analysis kind; `auto` lets the model classify the photo first. */
+export const VisionRequestKind = z.enum(['meal', 'label', 'scale', 'workout', 'auto']);
+export type VisionRequestKind = z.infer<typeof VisionRequestKind>;
+export const VisionConfidence = z.enum(['high', 'medium', 'low']);
+export type VisionConfidence = z.infer<typeof VisionConfidence>;
+
+const NonNeg = z.number().min(0);
+
+/** One food the model believes is on the plate. Every number is an ESTIMATE; `kcal_range` is the honest spread. */
+export const VisionMealItem = z.strictObject({
+  name: z.string().min(1).max(120),
+  quantity: NonNeg,
+  unit: z.string().min(1).max(32),
+  estimated_grams: NonNeg,
+  kcal: NonNeg,
+  protein_g: NonNeg,
+  carbs_g: NonNeg,
+  fat_g: NonNeg,
+  fiber_g: NonNeg.optional(),
+  kcal_range: z.tuple([NonNeg, NonNeg]).optional(),
+  confidence: VisionConfidence,
+});
+export type VisionMealItem = z.infer<typeof VisionMealItem>;
+
+/** Values transcribed from a nutrition-facts panel, per serving as printed. */
+export const VisionLabelExtract = z.strictObject({
+  name: z.string().max(160).optional(),
+  brand: z.string().max(160).optional(),
+  serving_size: z.string().max(80).optional(),
+  serving_grams: NonNeg.optional(),
+  kcal: NonNeg,
+  protein_g: NonNeg,
+  carbs_g: NonNeg,
+  fat_g: NonNeg,
+  fiber_g: NonNeg.optional(),
+  sodium_mg: NonNeg.optional(),
+  saturated_fat_g: NonNeg.optional(),
+  sugars_g: NonNeg.optional(),
+});
+export type VisionLabelExtract = z.infer<typeof VisionLabelExtract>;
+
+/** A bathroom-scale / smart-scale display reading. */
+export const VisionScaleExtract = z.strictObject({
+  weight: z.number().gt(0).max(1000),
+  unit: z.enum(['kg', 'lb']),
+  body_fat_pct: z.number().min(1).max(75).optional(),
+  measured_date: LocalDate.optional(),
+  confidence: VisionConfidence,
+});
+export type VisionScaleExtract = z.infer<typeof VisionScaleExtract>;
+
+/** An exercise read off a whiteboard / app screenshot / notebook page. */
+export const VisionWorkoutExercise = z.strictObject({
+  name: z.string().min(1).max(120),
+  sets: z
+    .array(
+      z.strictObject({
+        reps: z.number().int().min(0).max(1000).optional(),
+        weight: NonNeg.optional(),
+        unit: z.enum(['kg', 'lb']).optional(),
+        duration_s: z.number().int().min(0).max(86400).optional(),
+        distance_m: NonNeg.optional(),
+      }),
+    )
+    .max(50),
+  notes: z.string().max(300).optional(),
+});
+export type VisionWorkoutExercise = z.infer<typeof VisionWorkoutExercise>;
+
+export const VisionAnalyzeResultDto = z.strictObject({
+  kind: VisionKind,
+  summary: z.string().max(600),
+  confidence: VisionConfidence,
+  /** Honest caveats: occlusion, hidden oils/sauces, unreadable digits, portion ambiguity. */
+  caveats: z.array(z.string().max(300)).max(10),
+  items: z.array(VisionMealItem).max(30).optional(),
+  label: VisionLabelExtract.optional(),
+  scale: VisionScaleExtract.optional(),
+  workout: z
+    .strictObject({ title: z.string().max(120).optional(), exercises: z.array(VisionWorkoutExercise).max(40), notes: z.string().max(600).optional() })
+    .optional(),
+  model_id: z.string(),
+});
+export type VisionAnalyzeResultDto = z.infer<typeof VisionAnalyzeResultDto>;
+
+// ─────────────────────────────────────────────────────────────── Calendar (month activity summary)
+
+export const CalendarDaySummary = z.strictObject({
+  date: LocalDate,
+  kcal: z.number().min(0).describe('Sum of known meal energy that day (unknown values excluded, never coerced).'),
+  meals: z.number().int().min(0),
+  workouts: z.number().int().min(0),
+  cardio: z.number().int().min(0),
+  weighed_in: z.boolean(),
+});
+export type CalendarDaySummary = z.infer<typeof CalendarDaySummary>;
+
+export const CalendarSummaryDto = z.strictObject({
+  month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+  /** The user's local "today" (timezone + day boundary). */
+  today: LocalDate,
+  /** Only days with at least one activity, ascending. */
+  days: z.array(CalendarDaySummary),
+});
+export type CalendarSummaryDto = z.infer<typeof CalendarSummaryDto>;
+
+// ─────────────────────────────────────────────────────────────── Consents (AI data egress)
+
+export const ConsentTypeUserManaged = z.enum(['external_ai_transmission', 'remote_stt', 'remote_vision', 'tts']);
+export type ConsentTypeUserManaged = z.infer<typeof ConsentTypeUserManaged>;
+export const ConsentDecision = z.enum(['granted', 'revoked', 'none']);
+export type ConsentDecision = z.infer<typeof ConsentDecision>;
+
+export const ConsentStatusDto = z.strictObject({
+  consent_type: ConsentTypeUserManaged,
+  /** `none` = never decided. */
+  decision: ConsentDecision,
+  subject_type: z.enum(['none', 'model_connection']),
+  subject_id: Uuid.nullable(),
+  updated_at: Instant.nullable(),
+});
+export type ConsentStatusDto = z.infer<typeof ConsentStatusDto>;
+
+export const UpdateConsentSchema = z
+  .strictObject({
+    consent_type: ConsentTypeUserManaged,
+    decision: z.enum(['granted', 'revoked']),
+    subject_type: z.enum(['none', 'model_connection']).optional(),
+    subject_id: Uuid.optional(),
+  })
+  .refine((v) => ((v.subject_type ?? 'none') === 'none') === (v.subject_id === undefined), {
+    message: 'subject_id is required with subject_type "model_connection" and forbidden otherwise',
+    path: ['subject_id'],
+  });
+export type UpdateConsentInput = z.infer<typeof UpdateConsentSchema>;
+
+// ─────────────────────────────────────────────────────────────── Account self-service
+
+export const MIN_ACCOUNT_PASSWORD_LENGTH = 12;
+
+export const ChangePasswordSchema = z.strictObject({
+  /** Omitted only by accounts that have no password yet (e.g. Google sign-in). */
+  current_password: z.string().min(1).max(1024).optional(),
+  new_password: z.string().min(MIN_ACCOUNT_PASSWORD_LENGTH).max(1024),
+});
+export type ChangePasswordInput = z.infer<typeof ChangePasswordSchema>;
+
+export const UpdateAccountSchema = z
+  .strictObject({
+    username: z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9._-]{2,31}$/, 'Usernames are 3–32 characters: letters, digits, . _ -').optional(),
+    email: z.string().trim().toLowerCase().pipe(z.email().max(254)).optional(),
+    current_password: z.string().min(1).max(1024).optional(),
+  })
+  .refine((v) => v.username !== undefined || v.email !== undefined, { message: 'Provide a username or email to change' });
+export type UpdateAccountInput = z.infer<typeof UpdateAccountSchema>;
 
 /** Generic REST error body (mirrors the tool ErrorEnvelope). */
 export { ErrorEnvelope as ApiErrorDto } from './errors';

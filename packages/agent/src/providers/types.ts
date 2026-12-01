@@ -80,9 +80,15 @@ export interface ToolCall {
   parseError?: string;
 }
 
+/** Inline image attached to a user turn (vision). Bytes are base64 (no `data:` prefix) and never persisted. */
+export interface ChatImage {
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  base64: string;
+}
+
 export type ChatMessage =
   | { role: 'system'; content: string }
-  | { role: 'user'; content: string }
+  | { role: 'user'; content: string; images?: ChatImage[] }
   | { role: 'assistant'; content: string | null; toolCalls?: ToolCall[] }
   | { role: 'tool'; toolCallId: string; name: string; content: string; isError?: boolean };
 

@@ -1,16 +1,84 @@
 'use client';
 
-import { Minus, Pause, Play, Plus, RotateCcw } from 'lucide-react';
+import { Minus, Pause, Play, Plus, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { fmtClock } from '../../lib/client/format';
 import { polar } from '../../lib/client/geometry';
-import { useNow } from '../../lib/client/hooks';
+import { useLocalState, useNow } from '../../lib/client/hooks';
 import { cx } from '../ui/kit';
 
 export interface RestState {
   /** Absolute end time (ms). The countdown is derived from the clock, so a backgrounded tab never drifts. */
   endsAt: number | null;
   totalS: number;
+}
+
+export const REST_MUTED_KEY = 'cadence.rest-muted.v1';
+
+let sharedAudioCtx: AudioContext | null = null;
+
+function getAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!Ctx) return null;
+  if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+    sharedAudioCtx = new Ctx();
+  }
+  return sharedAudioCtx;
+}
+
+/** Unlock Web Audio inside a user gesture so the end-of-rest chime is not blocked by autoplay policies. */
+export function primeRestAudio(): void {
+  try {
+    const ctx = getAudioContext();
+    if (ctx && ctx.state === 'suspended') {
+      void ctx.resume().catch(() => undefined);
+    }
+  } catch {
+    /* Web Audio unavailable */
+  }
+}
+
+/** Synthesize a subtle two-tone sine/triangle bell chime when rest completes. */
+export function playRestChime(): void {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    const trigger = () => {
+      try {
+        const now = ctx.currentTime;
+        const tones: { freq: number; delay: number; duration: number; type: OscillatorType; peak: number }[] = [
+          { freq: 659.25, delay: 0, duration: 0.34, type: 'triangle', peak: 0.14 },
+          { freq: 880, delay: 0.15, duration: 0.5, type: 'sine', peak: 0.12 },
+        ];
+        for (const t of tones) {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = t.type;
+          osc.frequency.setValueAtTime(t.freq, now + t.delay);
+          gain.gain.setValueAtTime(0.0001, now + t.delay);
+          gain.gain.exponentialRampToValueAtTime(t.peak, now + t.delay + 0.018);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + t.delay + t.duration);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + t.delay);
+          osc.stop(now + t.delay + t.duration + 0.02);
+        }
+      } catch {
+        /* ignore audio synthesis failures */
+      }
+    };
+    if (ctx.state === 'suspended') {
+      void ctx
+        .resume()
+        .then(trigger)
+        .catch(() => undefined);
+    } else {
+      trigger();
+    }
+  } catch {
+    /* Web Audio unavailable or blocked by autoplay policy */
+  }
 }
 
 const PRESETS = [60, 90, 120, 180];
@@ -24,13 +92,28 @@ export function RestTimer({
   onChange,
   preset,
   onPreset,
+  muted: controlledMuted,
+  onToggleMute,
+  suppressAlert = false,
 }: {
   rest: RestState;
   onChange: (next: RestState) => void;
   preset: number;
   onPreset: (seconds: number) => void;
+  muted?: boolean;
+  onToggleMute?: () => void;
+  /** Set true when a parent (e.g. LiveSession) already handles the single-fire audio/vibration alert. */
+  suppressAlert?: boolean;
 }) {
   const gradId = useId();
+  const [localMuted, setLocalMuted] = useLocalState<boolean>(REST_MUTED_KEY, false);
+  const muted = controlledMuted ?? localMuted;
+  const toggleMute = () => {
+    if (muted) primeRestAudio();
+    if (onToggleMute) onToggleMute();
+    else setLocalMuted(!localMuted);
+  };
+
   const running = rest.endsAt !== null;
   const now = useNow(200, running);
   const remainingMs = rest.endsAt === null ? 0 : Math.max(0, rest.endsAt - now);
@@ -43,18 +126,25 @@ export function RestTimer({
   useEffect(() => {
     if (!done || rest.endsAt === null || buzzed.current === rest.endsAt) return;
     buzzed.current = rest.endsAt;
-    try {
-      navigator.vibrate?.([120, 60, 120]);
-    } catch {
-      /* vibration is a nicety */
+    if (!suppressAlert) {
+      try {
+        navigator.vibrate?.([120, 60, 120]);
+      } catch {
+        /* vibration is a nicety */
+      }
+      if (!muted) playRestChime();
     }
     setFlash(true);
     const t = window.setTimeout(() => setFlash(false), 1400);
     return () => window.clearTimeout(t);
-  }, [done, rest.endsAt]);
+  }, [done, rest.endsAt, muted, suppressAlert]);
 
-  const start = (seconds: number) => onChange({ endsAt: Date.now() + seconds * 1000, totalS: seconds });
+  const start = (seconds: number) => {
+    if (!muted) primeRestAudio();
+    onChange({ endsAt: Date.now() + seconds * 1000, totalS: seconds });
+  };
   const nudge = (delta: number) => {
+    if (!muted) primeRestAudio();
     if (!running || rest.endsAt === null) return onPreset(Math.max(15, preset + delta));
     const base = Math.max(Date.now(), rest.endsAt);
     const nextEnd = Math.max(Date.now() + 1000, base + delta * 1000);
@@ -168,23 +258,35 @@ export function RestTimer({
           <Plus size={16} />
         </button>
       </div>
-      <div role="radiogroup" aria-label="Rest length" className="mt-2.5 flex flex-wrap justify-center gap-1.5">
-        {PRESETS.map((s) => (
-          <button
-            key={s}
-            type="button"
-            role="radio"
-            aria-checked={preset === s}
-            data-on={preset === s}
-            className="pill num"
-            onClick={() => {
-              onPreset(s);
-              if (running) start(s);
-            }}
-          >
-            {s}s
-          </button>
-        ))}
+      <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
+        <div role="radiogroup" aria-label="Rest length" className="flex flex-wrap justify-center gap-1.5">
+          {PRESETS.map((s) => (
+            <button
+              key={s}
+              type="button"
+              role="radio"
+              aria-checked={preset === s}
+              data-on={preset === s}
+              className="pill num"
+              onClick={() => {
+                onPreset(s);
+                if (running) start(s);
+              }}
+            >
+              {s}s
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          className="btn btn-quiet btn-icon btn-sm !h-9 !w-9"
+          aria-label={muted ? 'Unmute rest chime' : 'Mute rest chime'}
+          aria-pressed={muted}
+          title={muted ? 'Chime muted — tap to enable' : 'Chime on — tap to mute'}
+          onClick={toggleMute}
+        >
+          {muted ? <VolumeX size={15} className="text-ink-3" /> : <Volume2 size={15} />}
+        </button>
       </div>
     </div>
   );

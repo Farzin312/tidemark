@@ -1,6 +1,6 @@
 'use client';
 
-import { Check, ChevronDown, Flag, Layers, Loader2, Minus, Plus, Repeat2, Search, Timer, Trash2, X } from 'lucide-react';
+import { Check, ChevronDown, Flag, Layers, Loader2, Minus, Play, Plus, Repeat2, Search, SkipForward, Timer, Trash2, Volume2, VolumeX, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { LoadMode, WorkoutSessionDto } from '@cadence/contracts';
 import { api, isQueued, notifyDataChanged, type ExerciseSearchResult, type SetInput, type WorkoutFinishedDto } from '../../lib/client/api';
@@ -29,10 +29,12 @@ import { PR_LABEL, PrMedal } from '../ui/CadenceIcons';
 import { celebrate } from '../ui/Celebrate';
 import { Num } from '../ui/Num';
 import { useToast } from '../ui/Toast';
-import { cx, InlineError, LoadError, QueuedChip, Segmented, Skeleton } from '../ui/kit';
+import { cx, InlineError, LoadError, QueuedChip, Segmented, Skeleton, ViewTabs } from '../ui/kit';
 import { PlateLoader } from './PlateLoader';
-import { RestTimer, type RestState } from './RestTimer';
+import { playRestChime, primeRestAudio, REST_MUTED_KEY, RestTimer, type RestState } from './RestTimer';
 import { SetStaging } from './SetStaging';
+
+type LiveTab = 'log' | 'session' | 'plates';
 
 const MODES: { value: LoadMode; label: string }[] = [
   { value: 'external', label: 'Weighted' },
@@ -99,12 +101,46 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
   const [bar, setBar] = useLocalState<BarKind>('cadence.bar.v1', '20kg');
   const [rest, setRest] = useLocalState<RestState>('cadence.rest.v1', { endsAt: null, totalS: 90 });
   const [preset, setPreset] = useLocalState<number>('cadence.rest-preset.v1', 90);
+  const [muted, setMuted] = useLocalState<boolean>(REST_MUTED_KEY, false);
+  const [liveTab, setLiveTab] = useState<LiveTab>('log');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [queued, setQueued] = useState(0);
   const [flash, setFlash] = useState<Set<string>>(() => new Set());
   const [panel, setPanel] = useState<'none' | 'bulk' | 'finish'>('none');
   const loggerRef = useRef<HTMLDivElement>(null);
+  const chimeFiredRef = useRef<number | null>(null);
+
+  const restRunning = rest.endsAt !== null;
+  const restNow = useNow(250, restRunning);
+  const restDone = restRunning && rest.endsAt !== null && restNow >= rest.endsAt;
+
+  useEffect(() => {
+    if (!restDone || rest.endsAt === null || chimeFiredRef.current === rest.endsAt) return;
+    chimeFiredRef.current = rest.endsAt;
+    try {
+      navigator.vibrate?.([120, 60, 120]);
+    } catch {
+      /* vibration is optional */
+    }
+    if (!muted) playRestChime();
+  }, [restDone, rest.endsAt, muted]);
+
+  const toggleMute = () => {
+    if (muted) primeRestAudio();
+    setMuted(!muted);
+  };
+
+  const nudgeRest = (delta: number) => {
+    if (!muted) primeRestAudio();
+    if (rest.endsAt === null) {
+      setPreset(Math.max(15, preset + delta));
+      return;
+    }
+    const base = Math.max(Date.now(), rest.endsAt);
+    const nextEnd = Math.max(Date.now() + 1000, base + delta * 1000);
+    setRest({ endsAt: nextEnd, totalS: Math.max(rest.totalS + delta, Math.ceil((nextEnd - Date.now()) / 1000)) });
+  };
 
   const bodyweightKg = data?.bodyweight_ref_kg ?? null;
   const preview = previewSet(draft, bodyweightKg);
@@ -177,6 +213,7 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
         });
         notifyDataChanged();
       }
+      if (!muted) primeRestAudio();
       setRest({ endsAt: Date.now() + preset * 1000, totalS: preset });
       return true;
     } catch (cause) {
@@ -262,9 +299,24 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
         </dl>
       </header>
 
-      <div className="grid gap-px bg-line lg:grid-cols-12">
+      {/* ── mobile/tablet section tabs (<lg): keep set logging inside one viewport */}
+      <div className="border-b border-line px-4 sm:px-6 lg:hidden">
+        <ViewTabs
+          label="Live workout sections"
+          value={liveTab}
+          onChange={setLiveTab}
+          className="!shadow-none"
+          options={[
+            { value: 'log', label: 'Log' },
+            { value: 'session', label: 'Session', badge: data.summary.set_count > 0 ? data.summary.set_count : undefined },
+            { value: 'plates', label: 'Plates' },
+          ]}
+        />
+      </div>
+
+      <div className={cx('grid gap-px bg-line lg:grid-cols-12', liveTab === 'session' && 'hidden lg:grid')}>
         {/* ── set logger */}
-        <div ref={loggerRef} className="bg-bg px-4 py-5 sm:px-6 lg:col-span-5">
+        <div ref={loggerRef} className={cx('bg-bg px-4 py-5 sm:px-6 lg:col-span-5', liveTab !== 'log' && 'hidden lg:block')}>
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <p className="eyebrow">Log a set</p>
             <AiPrefill example="Bench 85kg x 8" label="Let AI pre-fill" onPlan={(actions, text) => prefill(actions) || prefillLoose(text, pickByName, setDraft)} />
@@ -380,13 +432,13 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
           {error ? <InlineError error={error} /> : null}
         </div>
 
-        {/* ── rest ring */}
-        <div className="flex items-center justify-center bg-bg px-4 py-5 lg:col-span-3">
-          <RestTimer rest={rest} onChange={setRest} preset={preset} onPreset={setPreset} />
+        {/* ── rest ring (desktop multi-column; mobile uses the sticky bottom rest bar) */}
+        <div className="hidden items-center justify-center bg-bg px-4 py-5 lg:col-span-3 lg:flex">
+          <RestTimer rest={rest} onChange={setRest} preset={preset} onPreset={setPreset} muted={muted} onToggleMute={toggleMute} suppressAlert />
         </div>
 
         {/* ── plate loader */}
-        <div className="bg-bg px-4 py-5 sm:px-6 lg:col-span-4">
+        <div className={cx('bg-bg px-4 py-5 sm:px-6 lg:col-span-4', liveTab !== 'plates' && 'hidden lg:block')}>
           {draft.load_mode === 'external' ? (
             <PlateLoader loadKg={loadKg} onLoadKg={(kg) => patch({ load: Number(fromKg(kg, draft.unit).toFixed(draft.unit === 'kg' ? 2 : 1)) })} bar={bar} onBar={setBar} reps={draft.reps} />
           ) : (
@@ -435,7 +487,7 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
       ) : null}
 
       {/* ── session log */}
-      <div className="border-t border-line px-4 py-5 sm:px-6">
+      <div className={cx('px-4 py-5 sm:px-6 lg:border-t lg:border-line', liveTab !== 'session' && 'hidden lg:block')}>
         <p className="eyebrow mb-3">This session</p>
         {data.blocks.length === 0 ? (
           <p className="rounded-[4px] border border-dashed border-line px-4 py-6 text-center text-[13.5px] text-ink-3">No sets yet. Pick an exercise above to log your first set.</p>
@@ -457,6 +509,7 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
                         const lastSet = block.sets[block.sets.length - 1];
                         setPicked(exercise);
                         if (lastSet) setDraft(setToDraft(lastSet, draft));
+                        setLiveTab('log');
                         loggerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                       }}
                     >
@@ -506,16 +559,32 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
       </div>
 
       {/* ── bottom action deck: pinned cleanly above mobile tab bar (and above CoachOrb z-45 so Finish is never blocked) */}
-      <div className="sticky bottom-[calc(env(safe-area-inset-bottom)+58px)] z-[46] border-t border-line bg-bg/95 px-3 py-2.5 backdrop-blur md:bottom-0 md:z-20 sm:px-6">
-        <div className="flex items-stretch gap-2">
+      <div className="sticky bottom-[calc(env(safe-area-inset-bottom)+58px)] z-[46] border-t border-line bg-bg/95 backdrop-blur md:bottom-0 md:z-20">
+        <MobileRestBar
+          rest={rest}
+          restNow={restNow}
+          preset={preset}
+          muted={muted}
+          onStart={() => {
+            if (!muted) primeRestAudio();
+            setRest({ endsAt: Date.now() + preset * 1000, totalS: preset });
+          }}
+          onNudge={nudgeRest}
+          onSkip={() => setRest({ endsAt: null, totalS: preset })}
+          onToggleMute={toggleMute}
+        />
+        <div className="flex items-stretch gap-2 px-3 py-2.5 sm:px-6">
           <button type="button" className="btn btn-primary tactile min-h-[48px] min-w-0 flex-[2.2] !text-[16px]" disabled={!canLog || busy} onClick={() => void logSets([draft])}>
             {busy ? <Loader2 size={18} className="animate-spin" /> : <Check size={18} strokeWidth={3} />}
             <span className="truncate">{picked ? `Log ${draftLabel(draft)}` : 'Pick an exercise'}</span>
           </button>
           <button
             type="button"
-            className="btn tactile min-h-[48px] flex-1"
-            onClick={() => setRest(rest.endsAt === null ? { endsAt: Date.now() + preset * 1000, totalS: preset } : { endsAt: null, totalS: preset })}
+            className="btn tactile hidden min-h-[48px] flex-1 lg:inline-flex"
+            onClick={() => {
+              if (rest.endsAt === null && !muted) primeRestAudio();
+              setRest(rest.endsAt === null ? { endsAt: Date.now() + preset * 1000, totalS: preset } : { endsAt: null, totalS: preset });
+            }}
             aria-label={rest.endsAt === null ? `Start a ${preset} second rest` : 'Stop the rest timer'}
           >
             <Timer size={17} /> <DeckClock rest={rest} preset={preset} />
@@ -576,6 +645,79 @@ function DeckClock({ rest, preset }: { rest: RestState; preset: number }) {
   const now = useNow(250, running);
   const remaining = rest.endsAt === null ? preset : Math.max(0, Math.ceil((rest.endsAt - now) / 1000));
   return <span className="num text-[15px] font-semibold">{fmtClock(remaining)}</span>;
+}
+
+function MobileRestBar({
+  rest,
+  restNow,
+  preset,
+  muted,
+  onStart,
+  onNudge,
+  onSkip,
+  onToggleMute,
+}: {
+  rest: RestState;
+  restNow: number;
+  preset: number;
+  muted: boolean;
+  onStart: () => void;
+  onNudge: (delta: number) => void;
+  onSkip: () => void;
+  onToggleMute: () => void;
+}) {
+  const running = rest.endsAt !== null;
+  const remainingMs = rest.endsAt === null ? 0 : Math.max(0, rest.endsAt - restNow);
+  const remaining = running ? Math.ceil(remainingMs / 1000) : preset;
+  const done = running && remainingMs === 0;
+  const frac = running && rest.totalS > 0 ? Math.min(1, Math.max(0, remainingMs / (rest.totalS * 1000))) : 0;
+
+  return (
+    <div className="relative border-b border-line px-3 py-2 sm:px-6 lg:hidden" role="timer" aria-label={running ? `Rest: ${fmtClock(remaining)} remaining` : `Rest timer ready (${fmtClock(preset)})`}>
+      {running ? (
+        <span
+          className="pointer-events-none absolute inset-x-0 top-0 h-[2px] origin-left transition-transform duration-200 linear"
+          style={{
+            background: done ? 'var(--ok)' : 'var(--accent)',
+            transform: `scaleX(${done ? 1 : frac})`,
+          }}
+          aria-hidden
+        />
+      ) : null}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <Timer size={15} className={cx('shrink-0', done ? 'text-ok' : running ? 'text-accent' : 'text-ink-3')} aria-hidden />
+          <span className={cx('eyebrow !text-[10px]', done ? '!text-ok' : running ? '!text-accent' : undefined)}>{done ? 'Go' : 'Rest'}</span>
+          <span className={cx('kin text-[26px] leading-none', done ? 'text-ok' : running ? 'text-ink' : 'text-ink-2')} style={{ fontVariantNumeric: 'tabular-nums' }}>
+            {fmtClock(remaining)}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button type="button" className="btn btn-sm !min-h-[34px] !px-2.5 num" onClick={() => onNudge(15)} aria-label="Add 15 seconds to rest timer">
+            +15s
+          </button>
+          {running ? (
+            <button type="button" className="btn btn-quiet btn-sm !min-h-[34px] !px-2.5" onClick={onSkip} aria-label={done ? 'Reset rest timer' : 'Skip rest timer'}>
+              <SkipForward size={13} aria-hidden /> {done ? 'Reset' : 'Skip'}
+            </button>
+          ) : (
+            <button type="button" className="btn btn-sm !min-h-[34px] !px-2.5" onClick={onStart} aria-label={`Start ${preset} second rest timer`}>
+              <Play size={12} aria-hidden /> Start
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-quiet btn-icon btn-sm !h-[34px] !min-h-[34px] !w-[34px]"
+            aria-label={muted ? 'Unmute rest chime' : 'Mute rest chime'}
+            aria-pressed={muted}
+            onClick={onToggleMute}
+          >
+            {muted ? <VolumeX size={14} className="text-ink-3" /> : <Volume2 size={14} />}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function BigStepper({ label, value, step, min, integer = false, onChange, aside }: { label: string; value: number; step: number; min: number; integer?: boolean; onChange: (value: number) => void; aside?: React.ReactNode }) {

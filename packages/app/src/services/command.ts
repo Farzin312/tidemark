@@ -338,14 +338,14 @@ async function runByom(deps: CommandDeps, ctx: ActorContext, input: CommandInput
       const p = await tx.query<{ plan_json: { messages?: ChatMessage[] } | null }>(`SELECT plan_json FROM agent_runs WHERE id = $1 AND user_id = $2`, [input.parent_run_id, tx.userId]);
       history = p.rows[0]?.plan_json?.messages ?? null;
     }
-    const caps = await tx.query<{ capabilities_json: Record<string, unknown> }>(`SELECT capabilities_json FROM model_connections WHERE id = $1`, [connectionId]);
     const run = await tx.query<{ id: string }>(
       `INSERT INTO agent_runs (user_id, model_connection_id, parent_run_id, channel, input_kind, input_text, transcript_confidence, status, model_id_snapshot,
                                provider_kind_snapshot, prompt_version, tool_catalog_version)
        VALUES ($1, $2, $3, $4, $5, $6, $7, 'running', $8, $9, 'agent-system@1.0.0', '1.0.0') RETURNING id`,
       [tx.userId, connectionId, input.parent_run_id ?? null, input.channel, input.input_kind, input.text.slice(0, 4000), input.transcript_confidence ?? null, connection.model, connection.kind],
     );
-    return { profile, connection, history, capabilities: caps.rows[0]?.capabilities_json ?? {}, runId: run.rows[0]!.id };
+    // Probed capabilities with saved manual overrides already merged on top (resolveConnection).
+    return { profile, connection, history, capabilities: (connection.capabilities ?? {}) as Record<string, unknown>, runId: run.rows[0]!.id };
   });
 
   const registry = agentToolRegistry();

@@ -408,6 +408,104 @@ export class AuthService {
     });
   }
 
+  // ─────────────────────────────────────────── account self-service
+
+  /**
+   * Change (or, for password-less accounts such as Google sign-ins, set) the caller's password. Verifies the current
+   * password when one exists, stores a new Argon2id hash, and bumps `session_epoch` (every other cookie dies). Returns a
+   * fresh session for the current device. Wrong current password → 403 `INVALID_CURRENT_PASSWORD`.
+   */
+  async changePassword(userId: string, currentPassword: string | undefined, newPassword: string): Promise<SessionIssue> {
+    if (newPassword.length < MIN_PASSWORD_LENGTH) throw Errors.badRequest(`New password must be at least ${MIN_PASSWORD_LENGTH} characters`, 'new_password');
+    if (newPassword.length > 1024) throw Errors.badRequest('New password is too long', 'new_password');
+    let denied: AppError | null = null;
+    await this.#db.withUserTransaction(userId, async (tx) => {
+      const { rows } = await tx.query<{ password_hash: string | null; email: string | null }>(`SELECT password_hash, email::text AS email FROM users WHERE id = $1 FOR UPDATE`, [tx.userId]);
+      const row = rows[0];
+      if (!row) throw Errors.unauthenticated();
+      this.#assertNotDemo(row.email, 'change the password');
+      if (row.password_hash) {
+        const ok = currentPassword ? await verifyPassword(row.password_hash, currentPassword) : false;
+        if (!ok) {
+          // Commit the denied audit row, then refuse (throwing here would roll the audit back).
+          denied = new AppError('INVALID_CURRENT_PASSWORD', currentPassword ? 'Current password is incorrect' : 'Enter your current password', 403, { field: 'current_password' });
+          await identityRepo.appendAudit(tx, { actorType: 'user', action: 'auth.password_change', outcome: 'denied', metadata: { reason: currentPassword ? 'wrong_current_password' : 'missing_current_password' } });
+          return;
+        }
+      }
+      await identityRepo.setPasswordHash(tx, await hashPassword(newPassword));
+      await identityRepo.appendAudit(tx, { actorType: 'user', action: 'auth.password_change', metadata: { had_password: row.password_hash !== null } });
+    });
+    if (denied) throw denied;
+    const user = await this.#db.withSystemTransaction((tx) => this.#loadUser(tx, userId));
+    if (!user) throw Errors.unauthenticated();
+    return this.#issue(user);
+  }
+
+  /**
+   * Change the caller's username and/or email. Email changes require the current password when the account has one
+   * (an attacker holding only a session cookie cannot take over the recovery identifier). Emails are trimmed and
+   * lower-cased; uniqueness collisions → 409 (`USERNAME_TAKEN` / `CONFLICT`). Changing email clears its verification.
+   */
+  async updateAccount(userId: string, input: { username?: string | undefined; email?: string | undefined; current_password?: string | undefined }): Promise<CurrentUser> {
+    const username = input.username?.trim().toLowerCase();
+    const email = input.email?.trim().toLowerCase();
+    if (username !== undefined && !NEW_USERNAME_PATTERN.test(username)) throw Errors.badRequest('Usernames are 3–32 characters: letters, digits, . _ -', 'username');
+    if (email !== undefined && !EmailString.safeParse(email).success) throw Errors.badRequest('Enter a valid email address', 'email');
+    if (username === undefined && email === undefined) throw Errors.badRequest('Provide a username or email to change');
+    let denied: AppError | null = null;
+    await this.#db.withUserTransaction(userId, async (tx) => {
+      const { rows } = await tx.query<{ password_hash: string | null; email: string | null; username: string | null }>(
+        `SELECT password_hash, email::text AS email, username::text AS username FROM users WHERE id = $1 FOR UPDATE`,
+        [tx.userId],
+      );
+      const row = rows[0];
+      if (!row) throw Errors.unauthenticated();
+      this.#assertNotDemo(row.email, 'change account details');
+      const emailChanged = email !== undefined && email !== (row.email ?? '').toLowerCase();
+      const usernameChanged = username !== undefined && username !== (row.username ?? '').toLowerCase();
+      if (emailChanged && row.password_hash) {
+        const ok = input.current_password ? await verifyPassword(row.password_hash, input.current_password) : false;
+        if (!ok) {
+          denied = new AppError('INVALID_CURRENT_PASSWORD', input.current_password ? 'Current password is incorrect' : 'Enter your current password to change your email', 403, { field: 'current_password' });
+          await identityRepo.appendAudit(tx, { actorType: 'user', action: 'auth.account_update', outcome: 'denied', metadata: { fields: ['email'], reason: input.current_password ? 'wrong_current_password' : 'missing_current_password' } });
+          return;
+        }
+      }
+      if (!emailChanged && !usernameChanged) return;
+      try {
+        await tx.query('SAVEPOINT account_update');
+        if (usernameChanged) await tx.query(`UPDATE users SET username = $2 WHERE id = $1`, [tx.userId, username]);
+        if (emailChanged) await tx.query(`UPDATE users SET email = $2, email_verified_at = NULL WHERE id = $1`, [tx.userId, email]);
+        await tx.query('RELEASE SAVEPOINT account_update');
+      } catch (err) {
+        await tx.query('ROLLBACK TO SAVEPOINT account_update');
+        const constraint = (err as { constraint?: string }).constraint ?? '';
+        if ((err as { code?: string }).code === '23505') {
+          throw constraint.includes('username')
+            ? Errors.conflict('USERNAME_TAKEN', 'That username is already taken')
+            : Errors.conflict('CONFLICT', 'An account with this email already exists');
+        }
+        throw err;
+      }
+      await identityRepo.appendAudit(tx, {
+        actorType: 'user',
+        action: 'auth.account_update',
+        metadata: { fields: [...(usernameChanged ? ['username'] : []), ...(emailChanged ? ['email'] : [])] },
+      });
+    });
+    if (denied) throw denied;
+    const user = await this.#db.withSystemTransaction((tx) => this.#loadUser(tx, userId));
+    if (!user) throw Errors.unauthenticated();
+    const { epoch: _epoch, ...pub } = user;
+    return pub;
+  }
+
+  /** Outside development the shared public demo account's credentials and identifiers are immutable. */
+  #assertNotDemo(email: string | null, what: string): void {
+    if (this.#config.appEnv !== 'development' && email?.toLowerCase() === DEMO_EMAIL) throw Errors.forbidden(`The demo account cannot ${what}`);
+  }
+
   /**
    * Invitations visible to the caller: the owner sees EVERY invitation on the instance (with its inviter) for
    * oversight; an admin sees only their own (RLS-scoped).

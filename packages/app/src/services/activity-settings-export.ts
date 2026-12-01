@@ -9,7 +9,7 @@ import { UndoRef, type ActivityItemDto, type ActivityKind, type InboxItemDto, ty
 import { identityRepo, mcpRepo, type UserTx } from '@cadence/db';
 import type { AppConfig } from '../config';
 import type { ActorContext } from '../core';
-import { audit } from '../core';
+import { audit, getProfileInfo } from '../core';
 import { AppError, Errors } from '../errors';
 import { toCsv } from '../util/csv';
 import { toNum } from '../util/num';
@@ -19,6 +19,7 @@ import { decideGoal } from './goals';
 import { undoMeal } from './nutrition';
 import { voidMeasurement } from './progress';
 import { deleteSets, finishWorkout } from './training';
+import { getModelDefaults, setDefaultConnection } from './models';
 
 const Uuid = z.uuid();
 
@@ -41,6 +42,8 @@ export const ActivityQuery = z.object({
   before: z.iso.datetime({ offset: true }).optional(),
   channel: z.enum(['manual', 'agent', 'mcp', 'system', 'all']).optional(),
   entity_type: z.string().max(64).optional(),
+  /** Only events on this local day (user's timezone + day boundary). */
+  date: z.iso.date().optional(),
 });
 export type ActivityQuery = z.infer<typeof ActivityQuery>;
 
@@ -137,14 +140,16 @@ export async function listActivity(tx: UserTx, now: Date, q: Partial<ActivityQue
   const limit = q.limit ?? 50;
   const actorFilter =
     q.channel && q.channel !== 'all' ? { manual: ['user'], agent: ['agent'], mcp: ['mcp_client'], system: ['system', 'admin'] }[q.channel] : null;
+  const profile = q.date ? await getProfileInfo(tx) : null;
   const { rows } = await tx.query<AuditRowX>(
     `SELECT a.id, a.created_at AS occurred_at, a.actor_type, a.action, a.outcome, a.entity_type, a.entity_id::text AS entity_id, a.metadata_json, c.client_name
        FROM audit_events a LEFT JOIN mcp_oauth_clients c ON c.id = a.mcp_client_id
       WHERE a.user_id = $1 AND ($2::timestamptz IS NULL OR a.created_at < $2)
         AND ($3::text[] IS NULL OR a.actor_type = ANY($3)) AND ($4::text IS NULL OR a.entity_type = $4)
+        AND ($6::date IS NULL OR ((a.created_at AT TIME ZONE $7::text) - make_interval(mins => $8::int))::date = $6::date)
         AND a.action NOT IN ('model_connection.probe')
       ORDER BY a.created_at DESC, a.id DESC LIMIT $5`,
-    [tx.userId, q.before ?? null, actorFilter, q.entity_type ?? null, limit],
+    [tx.userId, q.before ?? null, actorFilter, q.entity_type ?? null, limit, q.date ?? null, profile?.timezone ?? 'UTC', profile?.dayBoundaryMinutes ?? 0],
   );
   // Undo is offered only on the most recent event for an entity (older undo refs are stale).
   const seen = new Set<string>();
@@ -372,6 +377,16 @@ const ProfilePatch = z.object({
   sex_for_energy_equations: z.enum(['male', 'female']).nullable().optional(),
   height_cm: z.number().min(50).max(272).nullable().optional(),
   activity_level: z.enum(['sedentary', 'light', 'moderate', 'active', 'very_active']).nullable().optional(),
+  /** ISO instant when onboarding finished (`null` re-opens onboarding). Future instants are clamped to "now". */
+  onboarding_completed_at: z.iso.datetime({ offset: true }).nullable().optional(),
+});
+export { ProfilePatch as ProfilePatchInput };
+
+const ModelDefaultsPatch = z.object({
+  chat: Uuid.nullable().optional(),
+  stt: Uuid.nullable().optional(),
+  tts: Uuid.nullable().optional(),
+  vision: Uuid.nullable().optional(),
 });
 
 export const SettingsPatchInput = z.object({
@@ -381,6 +396,8 @@ export const SettingsPatchInput = z.object({
   preferences: z.record(z.string().regex(/^[a-z][a-z0-9_]{0,31}\.[a-z0-9_.]{1,64}$/), z.unknown()).optional(),
   ui: z.object({ shell: z.enum(['atelier', 'chronicle']).optional(), theme: z.enum(['light', 'dark', 'system']).optional(), units: z.enum(['metric', 'imperial']).optional() }).optional(),
   coach: z.object({ default_mode: z.enum(COACH_MODES).optional() }).optional(),
+  /** Default model connection per purpose (`null` clears the user's default). */
+  model_defaults: ModelDefaultsPatch.optional(),
 });
 export type SettingsPatchInput = z.infer<typeof SettingsPatchInput>;
 
@@ -422,6 +439,7 @@ export async function getSettings(tx: UserTx, config: AppConfig): Promise<Settin
       sex_for_energy_equations: profile.sex_for_energy_equations,
       height_cm: toNum(profile.height_cm),
       activity_level: (profile.activity_level as SettingsDto['profile']['activity_level']) ?? null,
+      onboarding_completed_at: profile.onboarding_completed_at ? profile.onboarding_completed_at.toISOString() : null,
     },
     preferences,
     consents: consents.map((c) => ({
@@ -431,6 +449,7 @@ export async function getSettings(tx: UserTx, config: AppConfig): Promise<Settin
       policy_version: c.policy_version,
       decided_at: c.created_at.toISOString(),
     })),
+    model_defaults: await getModelDefaults(tx),
     instance: {
       mode: config.mode,
       public_url: config.publicUrl,
@@ -478,6 +497,17 @@ export async function updateSettings(tx: UserTx, ctx: ActorContext, config: AppC
     if (json.length > 4000) throw Errors.validation(`Preference '${flat}' is too large`, `preferences.${flat}`);
     await identityRepo.setPreference(tx, namespace, key, value ?? null, 'user');
     changedPrefs.push(flat);
+  }
+
+  if (typeof profile.onboarding_completed_at === 'string') {
+    const at = new Date(profile.onboarding_completed_at);
+    profile.onboarding_completed_at = at.getTime() > Date.now() ? new Date() : at;
+  }
+
+  // setDefaultConnection audits each change itself (model_connection.set_default).
+  for (const purpose of ['chat', 'stt', 'tts', 'vision'] as const) {
+    const id = input.model_defaults?.[purpose];
+    if (id !== undefined) await setDefaultConnection(tx, ctx, purpose, id);
   }
 
   const profileKeys = Object.keys(profile).filter((k) => profile[k] !== undefined);

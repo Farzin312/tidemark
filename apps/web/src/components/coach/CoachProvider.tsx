@@ -3,11 +3,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { parseOfflineCommand, type OfflineCommand } from '@cadence/domain';
 import type { CommandResultDto, ModelConnectionDto } from '@cadence/contracts';
-import { api, ApiError, errorMessage, notifyDataChanged, type ServerCoachMode } from '../../lib/client/api';
+import { api, ApiError, errorMessage, notifyDataChanged, type ServerCoachMode, type VisionAnalysisDto } from '../../lib/client/api';
 import { localDate, slotForHour, uuid } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
 import { stageFromText, type StagedRow } from '../../lib/client/staging';
 import { parseRoutine, type RoutineLine } from '../../lib/client/training-math';
+import { analyzePhoto, classifyVisionError, grantConsent, type VisionFailure } from '../../lib/client/vision';
 
 export type CoachMode = 'quick' | 'nutritionist' | 'strength' | 'tdee' | 'prep';
 
@@ -33,13 +34,30 @@ export type InstrumentKind =
   | 'week_recap';
 
 export type ThreadItem =
-  | { id: string; kind: 'user'; text: string; mode: CoachMode; via: 'text' | 'voice' }
+  | { id: string; kind: 'user'; text: string; mode: CoachMode; via: 'text' | 'voice' | 'photo'; /** Object URL of an attached photo. */ image?: string }
   | { id: string; kind: 'pending'; label: string }
+  | VisionThreadItem
   | { id: string; kind: 'result'; text: string; result: CommandResultDto; preview: OfflineCommand | null }
   | { id: string; kind: 'staging'; rows: StagedRow[]; date: string; source: string }
   | { id: string; kind: 'sets'; lines: RoutineLine[] }
   | { id: string; kind: 'instrument'; tool: InstrumentKind; seed: string }
   | { id: string; kind: 'note'; tone: 'info' | 'attn' | 'err'; title: string; text: string; retry?: string };
+
+/**
+ * A photo sent to the vision model. The file stays in memory so a consent grant or a retry can replay the
+ * request; the reading is a draft until the user presses its action.
+ */
+export interface VisionThreadItem {
+  id: string;
+  kind: 'vision';
+  file: File;
+  note: string;
+  /** The day a meal or weigh-in read from the photo would be logged on. */
+  date: string;
+  state: 'working' | 'granting' | 'done' | 'failed';
+  result?: VisionAnalysisDto;
+  failure?: VisionFailure;
+}
 
 export interface EngineInfo {
   /** null while unknown (models not loaded or not served). */
@@ -61,6 +79,10 @@ interface CoachApi {
   needsYou: boolean;
   engine: EngineInfo;
   send: (text: string, opts?: { via?: 'text' | 'voice'; confidence?: number; parentRunId?: string; choice?: string; mode?: CoachMode }) => Promise<void>;
+  /** Sends a photo (with an optional prompt) to the vision model and shows the reading in the thread. */
+  sendImage: (file: File, note?: string, opts?: { date?: string }) => Promise<void>;
+  /** Replays a photo that did not get read; `grant` first records the consent the server asked for. */
+  retryImage: (id: string, opts?: { grant?: boolean }) => Promise<void>;
   /** Deep link from any screen: opens the Coach in a mode and submits a prompt ("Ask Coach why"). */
   ask: (text: string, mode?: CoachMode) => void;
   runInstrument: (tool: InstrumentKind, seed?: string) => void;
@@ -105,6 +127,21 @@ export function CoachProvider({ children, enabled }: { children: ReactNode; enab
   const openRef = useRef(open);
   const focusRef = useRef<(() => void) | null>(null);
   const draftRef = useRef<((text: string) => void) | null>(null);
+  const threadRef = useRef<ThreadItem[]>(thread);
+  /** Thumbnail object URLs owned by the thread; released when it is cleared or unmounted. */
+  const imageUrls = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    threadRef.current = thread;
+  }, [thread]);
+
+  useEffect(() => {
+    const urls = imageUrls.current;
+    return () => {
+      for (const url of urls) URL.revokeObjectURL(url);
+      urls.clear();
+    };
+  }, []);
 
   const models = useApi(enabled ? 'coach-models' : null, (signal) => api.models.list(signal));
   const engine = useMemo<EngineInfo>(() => {
@@ -200,6 +237,54 @@ export function CoachProvider({ children, enabled }: { children: ReactNode; enab
     [append, replace, mode, engine.hasModel],
   );
 
+  const readPhoto = useCallback(
+    async (item: VisionThreadItem) => {
+      setBusy(true);
+      try {
+        const result = await analyzePhoto(item.file, 'auto', item.note || undefined);
+        replace(item.id, { ...item, state: 'done', result, failure: undefined });
+      } catch (error) {
+        replace(item.id, { ...item, state: 'failed', result: undefined, failure: classifyVisionError(error) });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [replace],
+  );
+
+  const sendImage = useCallback<CoachApi['sendImage']>(
+    async (file, note = '', opts = {}) => {
+      const text = note.trim();
+      const url = URL.createObjectURL(file);
+      imageUrls.current.add(url);
+      append({ id: uuid(), kind: 'user', text, mode, via: 'photo', image: url });
+      const item: VisionThreadItem = { id: uuid(), kind: 'vision', file, note: text, date: opts.date ?? localDate(), state: 'working' };
+      append(item);
+      await readPhoto(item);
+    },
+    [append, mode, readPhoto],
+  );
+
+  const retryImage = useCallback<CoachApi['retryImage']>(
+    async (id, opts = {}) => {
+      const item = threadRef.current.find((t): t is VisionThreadItem => t.id === id && t.kind === 'vision');
+      if (!item || item.state === 'working' || item.state === 'granting') return;
+      if (opts.grant && item.failure?.kind === 'consent') {
+        replace(id, { ...item, state: 'granting' });
+        try {
+          await grantConsent(item.failure.gate);
+        } catch (error) {
+          replace(id, { ...item, state: 'failed', failure: { kind: 'error', error } });
+          return;
+        }
+      }
+      const next: VisionThreadItem = { ...item, state: 'working', failure: undefined, result: undefined };
+      replace(id, next);
+      await readPhoto(next);
+    },
+    [replace, readPhoto],
+  );
+
   const sendRef = useRef(send);
   useEffect(() => {
     sendRef.current = send;
@@ -231,7 +316,11 @@ export function CoachProvider({ children, enabled }: { children: ReactNode; enab
     [setOpen],
   );
 
-  const clear = useCallback(() => setThread([]), []);
+  const clear = useCallback(() => {
+    for (const url of imageUrls.current) URL.revokeObjectURL(url);
+    imageUrls.current.clear();
+    setThread([]);
+  }, []);
 
   // ⌘K / Ctrl+K from anywhere.
   useEffect(() => {
@@ -252,8 +341,8 @@ export function CoachProvider({ children, enabled }: { children: ReactNode; enab
   );
 
   const value = useMemo<CoachApi>(
-    () => ({ open, setOpen, docked, setDocked, mode, setMode, thread, busy, unread, needsYou, engine, send, ask, runInstrument, compose, replace, append, clear, focusRef, draftRef }),
-    [open, setOpen, docked, mode, thread, busy, unread, needsYou, engine, send, ask, runInstrument, compose, replace, append, clear],
+    () => ({ open, setOpen, docked, setDocked, mode, setMode, thread, busy, unread, needsYou, engine, send, sendImage, retryImage, ask, runInstrument, compose, replace, append, clear, focusRef, draftRef }),
+    [open, setOpen, docked, mode, thread, busy, unread, needsYou, engine, send, sendImage, retryImage, ask, runInstrument, compose, replace, append, clear],
   );
 
   return <CoachContext.Provider value={value}>{children}</CoachContext.Provider>;

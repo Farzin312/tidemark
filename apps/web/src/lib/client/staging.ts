@@ -5,7 +5,7 @@
  */
 import { parseOfflineCommand, resolvePortion, scaleNutrients } from '@cadence/domain';
 import type { MealSlot, PrepState } from '@cadence/contracts';
-import type { FoodSearchResult, MealInput } from './api';
+import type { FoodSearchResult, MealInput, VisionConfidence, VisionMealItem } from './api';
 import { uuid } from './format';
 
 export interface StagedRow {
@@ -22,6 +22,16 @@ export interface StagedRow {
   food_id: string | null;
   matching: boolean;
   match_error: string | null;
+  /** A model's reading of a photo for this line. Shown with `~`; never logged as a measured value. */
+  estimate?: RowEstimate | null;
+}
+
+/** Whole-line values estimated from a photo (not per 100 g). Unknown stays null. */
+export interface RowEstimate {
+  grams: number | null;
+  macros: MacroLine;
+  kcal_range: [number, number] | null;
+  confidence: VisionConfidence;
 }
 
 const SLOT_PREFIX = /^(breakfast|lunch|dinner|snack|pre[- ]?workout|post[- ]?workout)\s*[:\-–—]\s*/i;
@@ -167,6 +177,48 @@ export function macrosFor(per100g: MacroLine | null | undefined, grams: number |
   } catch {
     return EMPTY_MACROS;
   }
+}
+
+const finite = (v: number | null | undefined): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+
+/**
+ * Photo-recognised meal items → editable staging rows. Grams are preferred over household units because the
+ * server can always resolve a mass; the model's macros ride along as an estimate until a food is matched.
+ */
+export function rowsFromVision(items: readonly VisionMealItem[], slot: MealSlot): StagedRow[] {
+  return items
+    .filter((item) => typeof item.name === 'string' && item.name.trim() !== '')
+    .map((item) => {
+      const grams = finite(item.estimated_grams);
+      const quantity = grams !== null && grams > 0 ? Math.round(grams) : finite(item.quantity);
+      const range = Array.isArray(item.kcal_range) && item.kcal_range.length === 2 ? item.kcal_range : null;
+      const lo = range ? finite(range[0]) : null;
+      const hi = range ? finite(range[1]) : null;
+      return {
+        ...row(item.name, quantity !== null && quantity > 0 ? quantity : null, grams !== null && grams > 0 ? 'g' : normaliseUnit(item.unit), slot),
+        estimate: {
+          grams: grams !== null && grams > 0 ? grams : null,
+          macros: { energy_kcal: finite(item.kcal), protein_g: finite(item.protein_g), carbohydrate_g: finite(item.carbs_g), fat_g: finite(item.fat_g) },
+          kcal_range: lo !== null && hi !== null ? [Math.min(lo, hi), Math.max(lo, hi)] : null,
+          confidence: item.confidence === 'high' || item.confidence === 'low' ? item.confidence : 'medium',
+        },
+      };
+    });
+}
+
+/**
+ * The photo estimate for a row at its current quantity. Editing the grams scales the estimate linearly;
+ * a non-mass unit leaves it as the model reported it.
+ */
+export function estimateFor(r: Pick<StagedRow, 'estimate' | 'quantity' | 'unit'>, grams: number | null): { macros: MacroLine; kcal_range: [number, number] | null } | null {
+  const est = r.estimate;
+  if (!est) return null;
+  const factor = est.grams !== null && est.grams > 0 && grams !== null && grams > 0 ? grams / est.grams : 1;
+  const scale = (v: number | null) => (v === null ? null : v * factor);
+  return {
+    macros: { energy_kcal: scale(est.macros.energy_kcal), protein_g: scale(est.macros.protein_g), carbohydrate_g: scale(est.macros.carbohydrate_g), fat_g: scale(est.macros.fat_g) },
+    kcal_range: est.kcal_range ? [est.kcal_range[0] * factor, est.kcal_range[1] * factor] : null,
+  };
 }
 
 export interface MacroSum {

@@ -6,8 +6,9 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useMemo, useState } from 'react';
 import type { TodayDashboardDto } from '@cadence/contracts';
 import { api, notifyDataChanged } from '../lib/client/api';
+import { useDayRoute } from '../lib/client/calendar';
 import { addDays, fmt, fmtDate, greeting, localDate } from '../lib/client/format';
-import { useApi, useMounted, useNow } from '../lib/client/hooks';
+import { useApi, useNow } from '../lib/client/hooks';
 import { usePrefs } from '../lib/client/prefs';
 import { copyDay } from '../lib/client/repeat';
 import { InboxRow, ReceiptRow } from '../components/activity/Receipts';
@@ -19,6 +20,7 @@ import { ChronicleStream } from '../components/today/ChronicleStream';
 import { DateStepper } from '../components/today/DateStepper';
 import { FuelActions, FuelDial, HydrationBar, MacroColumns, MealSlotBar } from '../components/today/FuelDial';
 import { MomentumStrip, weekEnding, type MomentumDay } from '../components/today/MomentumStrip';
+import { OnboardingGuide } from '../components/today/OnboardingGuide';
 import { TrainingCard } from '../components/today/TrainingCard';
 import { Num, TotalNum } from '../components/ui/Num';
 import { EmptyState, LoadError, PageHeader, Skeleton, SkeletonRows, ViewTabs } from '../components/ui/kit';
@@ -31,11 +33,9 @@ const WORKOUT_KINDS = new Set(['workout_finished', 'cardio_logged']);
 type TodayView = 'fuel' | 'body' | 'activity';
 
 export default function TodayPage() {
-  const mounted = useMounted();
   const now = useNow(30_000);
-  const today = mounted ? localDate(new Date(now)) : null;
-  const [picked, setPicked] = useState<string | null>(null);
-  const date = picked ?? today;
+  // The day on screen lives in `?date=`; "today" is the server's day for this user (timezone + day boundary).
+  const { date, today, setDate: pick, markersByDate, onMonthChange } = useDayRoute();
   const { shell } = usePrefs();
   const coach = useCoach();
   const toast = useToast();
@@ -68,6 +68,11 @@ export default function TodayPage() {
     for (const s of training.data?.recent_sessions ?? []) if (s.status === 'completed') workoutDays.add(s.local_date);
     for (const a of cardioWeek.data?.activities ?? []) workoutDays.add(a.local_date);
     if (view && view.nutrition.meals.some((m) => m.status === 'active')) loggedDays.add(view.date);
+    // The month summary is the server's own count per day, so it also covers days the feed window missed.
+    for (const [day, marker] of Object.entries(markersByDate)) {
+      if ((marker.meals ?? 0) > 0 || marker.weighed_in) loggedDays.add(day);
+      if ((marker.workouts ?? 0) > 0 || (marker.cardio ?? 0) > 0) workoutDays.add(day);
+    }
     for (const day of workoutDays) loggedDays.add(day);
     const historyKnown = feed.data !== null;
     const sessionsKnown = training.data !== null || feed.data !== null;
@@ -77,7 +82,7 @@ export default function TodayPage() {
       logged: loggedDays.has(day) ? true : historyKnown || (view !== null && day === view.date) ? false : null,
       workout: workoutDays.has(day) ? true : sessionsKnown ? false : null,
     }));
-  }, [date, today, feed.data, training.data, cardioWeek.data, view]);
+  }, [date, today, feed.data, training.data, cardioWeek.data, view, markersByDate]);
 
   const openBulk = useCallback(() => router.push(`/nutrition?date=${date ?? ''}&bulk=1`), [router, date]);
   const compose = useCallback((prompt: string) => coach.compose(prompt, 'quick'), [coach]);
@@ -116,7 +121,6 @@ export default function TodayPage() {
   const name = view?.display_name?.split(' ')[0] ?? null;
   const next = view?.training.next_planned ?? null;
   const pendingInbox = (inbox.data ?? []).filter((i) => i.status === 'pending' || i.status === 'delivered' || i.status === 'read');
-  const pick = (day: string) => setPicked(day === today ? null : day);
   const more = 'inline-flex min-h-9 items-center gap-1 text-[12.5px] font-semibold text-ink-2 transition-colors hover:text-ink';
   const loggedMeals = view ? view.nutrition.meals.filter((m) => m.status === 'active').length : 0;
   // The split used by the horizon and the views under it: content | hairline | content.
@@ -165,11 +169,13 @@ export default function TodayPage() {
         lede={<Lede view={view} loading={dash.initial || (dash.loading && !sameDay)} isToday={isToday} />}
         actions={
           <>
-            <DateStepper date={date} today={today} onChange={pick} />
+            <DateStepper date={date} today={today} onChange={pick} markersByDate={markersByDate} onMonthChange={onMonthChange} />
             <ShellToggle />
           </>
         }
       />
+
+      {isToday ? <OnboardingGuide className="mb-6" /> : null}
 
       <QuickLogBar context="today" date={date} className="mb-8" />
 
@@ -188,7 +194,8 @@ export default function TodayPage() {
             </div>
             {/* Summary rail: hairline-separated bands beside the stream, never cards. */}
             <aside aria-label="Day summary" className="min-w-0 border-t border-line pt-6 @4xl/today:col-span-4 @4xl/today:border-l @4xl/today:border-t-0 @4xl/today:pl-8 @4xl/today:pt-0">
-              <dl className="grid grid-cols-2 gap-x-4 gap-y-4 pb-5">
+              <MomentumStrip days={momentum} today={today} selected={date} onPick={pick} className="pb-5" />
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-4 border-t border-line py-5">
                 <Ledger label="Eaten">{view ? <TotalNum totals={view.nutrition.totals} code="energy_kcal" /> : <Num value={null} unknownTip="Not loaded" />}</Ledger>
                 <Ledger label="Left">
                   <Num value={view?.nutrition.remaining.energy_kcal ?? null} unknownTip="No target, or energy unknown" />

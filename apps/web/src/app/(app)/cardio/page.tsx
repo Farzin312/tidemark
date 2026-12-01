@@ -1,7 +1,7 @@
 'use client';
 
 import { CopyPlus, HelpCircle, Layers, Loader2, Plus, Trash2, X } from 'lucide-react';
-import { useId, useMemo, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
+import { useId, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import type { CardioActivityType } from '@cadence/contracts';
 import { api, notifyDataChanged, runUndo, type CardioInput, type CardioOverviewDto, type UndoAction } from '../../../lib/client/api';
 import { ACTIVITY_LABEL, pacePreview, ZONES, zoneSummary, type SegmentDraft } from '../../../lib/client/cardio-math';
@@ -17,16 +17,11 @@ import { AnimatedNumber } from '../../../components/ui/AnimatedNumber';
 import { CardioIcon } from '../../../components/ui/CadenceIcons';
 import { Num } from '../../../components/ui/Num';
 import { useToast } from '../../../components/ui/Toast';
-import { cx, EmptyState, InlineError, LoadError, PageHeader, SectionHead, Segmented, Sheet, Skeleton, SkeletonRows } from '../../../components/ui/kit';
+import { cx, EmptyState, InlineError, LoadError, PageHeader, SectionHead, Segmented, Sheet, Skeleton, SkeletonRows, ViewTabs } from '../../../components/ui/kit';
 
 const TYPES: CardioActivityType[] = ['run', 'walk', 'hike', 'cycle', 'indoor_cycle', 'row', 'swim', 'elliptical', 'stair'];
 type RangeKey = '4' | '12' | '26';
 type CardioTab = 'overview' | 'activities';
-
-const CARDIO_TABS: readonly { id: CardioTab; label: string }[] = [
-  { id: 'overview', label: 'Overview' },
-  { id: 'activities', label: 'Activities' },
-];
 
 const seg = (label: string, minutes: number | null, distance: number | null = null, unit: SegmentDraft['unit'] = 'km', targetZone: number | null = null): SegmentDraft => ({ id: uuid(), label, minutes, distance, unit, targetZone });
 
@@ -53,7 +48,6 @@ const TEMPLATES: Template[] = [
 
 export default function CardioPage() {
   const mounted = useMounted();
-  const tabBaseId = useId();
   const today = mounted ? localDate() : null;
   const [range, setRange] = useState<RangeKey>('12');
   const [tab, setTab] = useState<CardioTab>('overview');
@@ -62,21 +56,6 @@ export default function CardioPage() {
   const overview = useApi(today && from ? `cardio:${from}:${today}` : null, (signal) => api.cardio.overview({ from: from ?? '', to: today ?? '', limit: 200 }, signal));
   const settings = useApi('settings', (signal) => api.settings.get(signal));
   const data = overview.data;
-
-  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    const count = CARDIO_TABS.length;
-    let next: number | null = null;
-    if (event.key === 'ArrowRight') next = (index + 1) % count;
-    else if (event.key === 'ArrowLeft') next = (index - 1 + count) % count;
-    else if (event.key === 'Home') next = 0;
-    else if (event.key === 'End') next = count - 1;
-    if (next === null) return;
-    event.preventDefault();
-    const target = CARDIO_TABS[next];
-    if (!target) return;
-    setTab(target.id);
-    document.getElementById(`${tabBaseId}-tab-${target.id}`)?.focus();
-  };
 
   return (
     <div>
@@ -119,41 +98,18 @@ export default function CardioPage() {
         <LoadError error={overview.error} what="your cardio" onRetry={overview.reload} />
       ) : (
         <div>
-          <div className="no-scrollbar -mx-1 overflow-x-auto border-b border-line px-1">
-            <div role="tablist" aria-label="Cardio views" className="flex min-w-max items-center gap-6">
-              {CARDIO_TABS.map((t, i) => {
-                const active = tab === t.id;
-                const badge = t.id === 'activities' ? data.activities.length : null;
-                return (
-                  <button
-                    key={t.id}
-                    id={`${tabBaseId}-tab-${t.id}`}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    aria-controls={`${tabBaseId}-panel-${t.id}`}
-                    tabIndex={active ? 0 : -1}
-                    onClick={() => setTab(t.id)}
-                    onKeyDown={(e) => onTabKeyDown(e, i)}
-                    className={cx(
-                      'relative -mb-px inline-flex shrink-0 items-center gap-2 border-b-2 pb-3 pt-1 text-[13.5px] font-semibold tracking-[-0.01em] transition-colors',
-                      active ? 'border-accent text-ink' : 'border-transparent text-ink-3 hover:text-ink-2',
-                    )}
-                  >
-                    <span>{t.label}</span>
-                    {badge !== null ? (
-                      <span className={cx('num rounded-full px-1.5 py-0.5 text-[11px] leading-none', active ? 'bg-accent-soft text-accent-ink' : 'bg-surface text-ink-3')}>
-                        {badge}
-                      </span>
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          <ViewTabs
+            label="Cardio views"
+            value={tab}
+            onChange={setTab}
+            options={[
+              { value: 'overview', label: 'Overview' },
+              { value: 'activities', label: 'Activities', badge: data.activities.length },
+            ]}
+          />
 
           {tab === 'overview' ? (
-            <div id={`${tabBaseId}-panel-overview`} role="tabpanel" aria-labelledby={`${tabBaseId}-tab-overview`} className="animate-enter space-y-8 pt-6">
+            <div role="tabpanel" aria-label="Overview" className="animate-enter space-y-8 pt-6">
               <section aria-label="Heart-rate zones">
                 <SectionHead title="Heart-rate zones" />
                 <ZonePanel data={data} birthYear={settings.data?.profile.birth_year ?? null} />
@@ -167,7 +123,7 @@ export default function CardioPage() {
           ) : null}
 
           {tab === 'activities' ? (
-            <section id={`${tabBaseId}-panel-activities`} role="tabpanel" aria-labelledby={`${tabBaseId}-tab-activities`} className="animate-enter pt-6">
+            <section role="tabpanel" aria-label="Activities" className="animate-enter pt-6">
               <SectionHead title="Activities" aside={<span className="num text-[11.5px] text-ink-3">{data.activities.length} in range</span>} />
               <ActivityList data={data} onOpenLog={() => setLogOpen(true)} />
             </section>

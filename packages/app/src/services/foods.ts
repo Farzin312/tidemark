@@ -326,6 +326,40 @@ export async function searchFoods(deps: AppDeps, ctx: ActorContext, q: FoodSearc
   return { results: local, warnings, offline };
 }
 
+// ─────────────────────────────────────────── recent foods
+
+export const RecentFoodsQuery = z.object({ limit: z.coerce.number().int().min(1).max(50).default(20) });
+
+/**
+ * The caller's most recently logged foods (active meals, active items), deduplicated by food and ordered by last use —
+ * the same `FoodSearchHit` shape (and `FoodSearchResponse` envelope) as search, with `match.method = 'recent'`.
+ * Archived foods are skipped.
+ */
+export async function recentFoods(tx: UserTx, limit = 20): Promise<FoodSearchResponse> {
+  const { rows } = await tx.query<{ food_id: string }>(
+    `SELECT r.food_id FROM (
+       SELECT DISTINCT ON (i.food_id) i.food_id, e.logged_at
+         FROM meal_entry_items i
+         JOIN meal_entries e ON e.id = i.meal_entry_id AND e.user_id = i.user_id
+         JOIN foods f ON f.id = i.food_id AND f.archived_at IS NULL
+        WHERE i.user_id = $1 AND i.status = 'active' AND e.status = 'active' AND i.food_id IS NOT NULL
+        ORDER BY i.food_id, e.logged_at DESC, i.created_at DESC
+     ) r ORDER BY r.logged_at DESC LIMIT $2`,
+    [tx.userId, limit],
+  );
+  const ids = rows.map((r) => r.food_id);
+  const foods = await loadFoods(tx, ids);
+  const portions = await loadPortions(tx, ids);
+  const results: FoodSearchHit[] = [];
+  ids.forEach((id, i) => {
+    const f = foods.get(id);
+    if (!f) return;
+    const def = (portions.get(id) ?? []).find((p) => p.isDefault) ?? null;
+    results.push(toSearchHit(f, 1 - i / Math.max(ids.length, 1), 'recent', tx.userId, def ? { label: def.label, grams: def.gramWeight } : null));
+  });
+  return { results, warnings: [], offline: false };
+}
+
 // ─────────────────────────────────────────── detail
 
 const DISPLAY_CORE: readonly CoreCode[] = CORE_CODES;

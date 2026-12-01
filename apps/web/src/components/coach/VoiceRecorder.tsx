@@ -1,10 +1,11 @@
 'use client';
 
-import { Mic, MicOff, Square, X } from 'lucide-react';
+import { Loader2, Mic, MicOff, Square, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, ApiError, errorMessage } from '../../lib/client/api';
+import { api, ApiError, consentGate, errorMessage, type ConsentGate } from '../../lib/client/api';
 import { fmtClock } from '../../lib/client/format';
 import { useNow } from '../../lib/client/hooks';
+import { CONSENT_COPY, grantConsent } from '../../lib/client/vision';
 import { cx } from '../ui/kit';
 
 /**
@@ -13,6 +14,9 @@ import { cx } from '../ui/kit';
  * Server STT (`POST /api/v1/voice/transcribe`) is tried first. If the instance has no STT adapter the
  * browser's Web Speech API transcript (captured in parallel) is used instead, and the UI says so.
  * It never fails silently: every dead end ends in a visible sentence and the keyboard still works.
+ *
+ * A remote STT model needs the `remote_stt` consent. When the server answers `CONSENT_REQUIRED` the recording is
+ * kept in memory and the notice offers one tap: allow, then transcribe the same audio — nothing is re-recorded.
  */
 
 const BARS = 16;
@@ -62,12 +66,29 @@ export interface VoiceController {
   startedAt: number | null;
   interim: string;
   /** A sentence explaining the last failure or fallback; null when there is nothing to say. */
-  notice: { tone: 'info' | 'err'; text: string } | null;
+  notice: VoiceNotice | null;
+  /** True while the consent is being recorded. */
+  granting: boolean;
   supported: boolean;
   start: () => void;
   stop: () => void;
   cancel: () => void;
   clearNotice: () => void;
+  /** Records the consent named by `notice.gate`, then transcribes the held recording (when there is one). */
+  grantAndRetry: () => void;
+}
+
+export interface VoiceNotice {
+  tone: 'info' | 'err';
+  text: string;
+  /** Set when the server refused for lack of consent: the notice then carries the one-tap "allow". */
+  gate?: ConsentGate;
+  /** True when a recording is held and will be transcribed right after the grant. */
+  retry?: boolean;
+}
+
+function audioName(blob: Blob): string {
+  return `command.${blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : 'webm'}`;
 }
 
 export function useVoiceRecorder(onTranscript: (t: VoiceTranscript) => void): VoiceController {
@@ -77,7 +98,10 @@ export function useVoiceRecorder(onTranscript: (t: VoiceTranscript) => void): Vo
   const [interim, setInterim] = useState('');
   const [notice, setNotice] = useState<VoiceController['notice']>(null);
   const [supported, setSupported] = useState(true);
+  const [granting, setGranting] = useState(false);
 
+  /** The recording a consent gate stopped; kept only until it is transcribed, dismissed or replaced. */
+  const heldRef = useRef<Blob | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -161,8 +185,7 @@ export function useVoiceRecorder(onTranscript: (t: VoiceTranscript) => void): Vo
       if (blob && blob.size > 0) {
         setPhase('transcribing');
         try {
-          const ext = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : 'webm';
-          const res = await api.voice.transcribe(blob, `command.${ext}`);
+          const res = await api.voice.transcribe(blob, audioName(blob));
           const text = (res?.text ?? '').trim();
           if (text) {
             setPhase('idle');
@@ -175,13 +198,25 @@ export function useVoiceRecorder(onTranscript: (t: VoiceTranscript) => void): Vo
             return;
           }
         } catch (error) {
+          const gate = consentGate(error, 'remote_stt');
+          if (gate && !fallback) {
+            // Keep the audio: one tap grants the consent and transcribes this same recording.
+            heldRef.current = blob;
+            setNotice({ tone: 'info', text: CONSENT_COPY[gate.consent_type].body, gate, retry: true });
+            setPhase('idle');
+            return;
+          }
           if (!fallback) {
             const code = error instanceof ApiError ? ` [${error.code}]` : '';
             setNotice({ tone: 'err', text: `Speech-to-text unavailable${code}: ${errorMessage(error)}` });
             setPhase('idle');
             return;
           }
-          setNotice({ tone: 'info', text: 'Transcribed by this browser — review before sending.' });
+          setNotice(
+            gate
+              ? { tone: 'info', text: 'Transcribed by this browser — review before sending. Your speech model needs permission to be used.', gate }
+              : { tone: 'info', text: 'Transcribed by this browser — review before sending.' },
+          );
         }
       }
       setPhase('idle');
@@ -191,8 +226,49 @@ export function useVoiceRecorder(onTranscript: (t: VoiceTranscript) => void): Vo
     [teardown],
   );
 
+  const grantAndRetry = useCallback(() => {
+    const gate = notice?.gate;
+    if (!gate || granting) return;
+    const blob = heldRef.current;
+    setGranting(true);
+    void (async () => {
+      try {
+        await grantConsent(gate);
+      } catch (error) {
+        setNotice({ tone: 'err', text: `Permission wasn't saved: ${errorMessage(error)}`, gate, retry: blob !== null });
+        setGranting(false);
+        return;
+      }
+      setGranting(false);
+      if (!blob) {
+        setNotice({ tone: 'info', text: 'Allowed. Your next recording uses the speech model.' });
+        return;
+      }
+      heldRef.current = null;
+      setNotice(null);
+      setPhase('transcribing');
+      try {
+        const res = await api.voice.transcribe(blob, audioName(blob));
+        const text = (res?.text ?? '').trim();
+        if (text) onTranscriptRef.current({ text, confidence: res.confidence ?? undefined, engine: 'server' });
+        else setNotice({ tone: 'err', text: 'No words heard — try again or type.' });
+      } catch (error) {
+        const code = error instanceof ApiError ? ` [${error.code}]` : '';
+        setNotice({ tone: 'err', text: `Speech-to-text unavailable${code}: ${errorMessage(error)}` });
+      } finally {
+        setPhase('idle');
+      }
+    })();
+  }, [notice, granting]);
+
+  const clearNotice = useCallback(() => {
+    heldRef.current = null;
+    setNotice(null);
+  }, []);
+
   const start = useCallback(() => {
     if (phase !== 'idle') return;
+    heldRef.current = null;
     setNotice(null);
     cancelled.current = false;
     browserText.current = { final: '', confidence: null };
@@ -291,7 +367,7 @@ export function useVoiceRecorder(onTranscript: (t: VoiceTranscript) => void): Vo
     }
   }, [teardown]);
 
-  return { phase, levels, startedAt, interim, notice, supported, start, stop, cancel, clearNotice: () => setNotice(null) };
+  return { phase, levels, startedAt, interim, notice, granting, supported, start, stop, cancel, clearNotice, grantAndRetry };
 }
 
 /**
@@ -370,11 +446,17 @@ export function VoicePanel({ voice }: { voice: VoiceController }) {
         <div
           role={voice.notice.tone === 'err' ? 'alert' : 'status'}
           className={cx(
-            'mb-2 flex items-center gap-2 rounded-xl border py-1 pl-3 pr-1 text-[12.5px] leading-snug',
+            'mb-2 flex flex-wrap items-center gap-2 rounded-xl border py-1 pl-3 pr-1 text-[12.5px] leading-snug',
             voice.notice.tone === 'err' ? 'border-err/40 bg-err/5 text-err' : 'border-line bg-surface/60 text-ink-2',
           )}
         >
-          <span className="min-w-0 flex-1 break-words">{voice.notice.text}</span>
+          <span className="min-w-0 flex-1 break-words py-1">{voice.notice.text}</span>
+          {voice.notice.gate ? (
+            <button type="button" className="btn btn-sm btn-ink shrink-0" disabled={voice.granting} onClick={voice.grantAndRetry}>
+              {voice.granting ? <Loader2 size={13} className="animate-spin" aria-hidden /> : null}
+              {voice.notice.retry ? 'Allow & transcribe' : CONSENT_COPY[voice.notice.gate.consent_type].allow}
+            </button>
+          ) : null}
           <button type="button" onClick={voice.clearNotice} aria-label="Dismiss" className="grid h-8 w-8 shrink-0 place-items-center rounded-full opacity-70 transition-opacity hover:opacity-100">
             <X size={13} />
           </button>

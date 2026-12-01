@@ -3,7 +3,7 @@
 import type { SettingsDto } from '@cadence/contracts';
 import { Check, Copy, Loader2, Trash2, UserPlus } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { useState, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { api, ApiError, type InviteCreatedDto, type InviteDto, type ManagedUserDto } from '../../lib/client/api';
 import { fmtDate, fmtRelative, localDate } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
@@ -54,11 +54,28 @@ function ActionRow({ title, note, children }: { title: string; note: string; chi
   );
 }
 
-export function AccountSecurity({ account, username, isDemo }: { account: SettingsDto['account']; username?: string | null; isDemo: boolean }) {
+/** Mirrors the server's rules so most mistakes are caught before the request. */
+const MIN_PASSWORD_LENGTH = 12;
+const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{2,31}$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function AccountSecurity({
+  account,
+  username,
+  isDemo,
+  onChanged,
+}: {
+  account: SettingsDto['account'];
+  username?: string | null;
+  isDemo: boolean;
+  /** Called after the username or email changed, so the session and settings can be re-read. */
+  onChanged?: () => void;
+}) {
   const router = useRouter();
   const toast = useToast();
   const [busy, setBusy] = useState<'here' | 'everywhere' | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const [editing, setEditing] = useState<'details' | 'password' | null>(null);
 
   const signOut = async (everywhere: boolean) => {
     setBusy(everywhere ? 'everywhere' : 'here');
@@ -89,6 +106,27 @@ export function AccountSecurity({ account, username, isDemo }: { account: Settin
       </dl>
 
       <div className="mt-2">
+        <ActionRow title="Account details" note={isDemo ? 'The demo account cannot be edited.' : 'Your username and the email you sign in with.'}>
+          <button type="button" className="btn tactile" disabled={isDemo} aria-expanded={editing === 'details'} onClick={() => setEditing((e) => (e === 'details' ? null : 'details'))}>
+            {editing === 'details' ? 'Close' : 'Edit'}
+          </button>
+        </ActionRow>
+        {editing === 'details' ? (
+          <AccountDetailsForm
+            username={username ?? ''}
+            email={account.email ?? ''}
+            onDone={() => {
+              setEditing(null);
+              onChanged?.();
+            }}
+          />
+        ) : null}
+        <ActionRow title="Password" note={isDemo ? 'The demo account cannot be edited.' : 'Changing it signs out every other device.'}>
+          <button type="button" className="btn tactile" disabled={isDemo} aria-expanded={editing === 'password'} onClick={() => setEditing((e) => (e === 'password' ? null : 'password'))}>
+            {editing === 'password' ? 'Close' : 'Change password'}
+          </button>
+        </ActionRow>
+        {editing === 'password' ? <PasswordForm onDone={() => setEditing(null)} /> : null}
         <ActionRow title="Sign out" note="This browser only.">
           <button type="button" className="btn tactile" disabled={busy !== null} onClick={() => void signOut(false)}>
             {busy === 'here' ? <Loader2 size={14} className="animate-spin" /> : null} Sign out
@@ -112,6 +150,142 @@ export function AccountSecurity({ account, username, isDemo }: { account: Settin
         </ActionRow>
       </div>
     </div>
+  );
+}
+
+/** Inline detail under an action row: hangs off a left rule, never a box. */
+function InlineForm({ label, onSubmit, children }: { label: string; onSubmit: () => void; children: ReactNode }) {
+  return (
+    <form
+      aria-label={label}
+      className="animate-enter mb-4 border-l-2 border-line-strong pl-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSubmit();
+      }}
+    >
+      {children}
+    </form>
+  );
+}
+
+function AccountDetailsForm({ username, email, onDone }: { username: string; email: string; onDone: () => void }) {
+  const toast = useToast();
+  const [name, setName] = useState(username);
+  const [mail, setMail] = useState(email);
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+
+  const nextName = name.trim().toLowerCase();
+  const nextMail = mail.trim().toLowerCase();
+  const nameChanged = nextName !== username.toLowerCase();
+  const mailChanged = nextMail !== email.toLowerCase();
+  const nameBad = nameChanged && !USERNAME_RE.test(nextName);
+  const mailBad = mailChanged && !EMAIL_RE.test(nextMail);
+  const dirty = nameChanged || mailChanged;
+
+  const submit = async () => {
+    if (!dirty || nameBad || mailBad || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.auth.updateAccount({
+        ...(nameChanged ? { username: nextName } : {}),
+        ...(mailChanged ? { email: nextMail } : {}),
+        ...(mailChanged && password ? { current_password: password } : {}),
+      });
+      toast.push({ title: 'Account details saved', detail: [nameChanged ? `@${nextName}` : null, mailChanged ? nextMail : null].filter(Boolean).join(' · '), tone: 'ok' });
+      onDone();
+    } catch (cause) {
+      setError(cause);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <InlineForm label="Account details" onSubmit={() => void submit()}>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Username" hint={nameBad ? <span className="text-err">3–32 characters: letters, digits, . _ -</span> : 'Lowercase. You can sign in with it.'}>
+          <input className="input num text-[13.5px]" autoComplete="username" autoCapitalize="none" spellCheck={false} maxLength={32} aria-invalid={nameBad} value={name} onChange={(e) => setName(e.target.value)} />
+        </Field>
+        <Field label="Email" hint={mailBad ? <span className="text-err">Enter a valid email address.</span> : undefined}>
+          <input className="input text-[13.5px]" type="email" autoComplete="email" spellCheck={false} maxLength={254} aria-invalid={mailBad} value={mail} onChange={(e) => setMail(e.target.value)} />
+        </Field>
+        {mailChanged ? (
+          <Field label="Current password" hint="Needed to change your email. Leave blank if this account has no password." className="sm:col-span-2">
+            <input className="input" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+          </Field>
+        ) : null}
+      </div>
+      {error ? (
+        <div className="mt-3">
+          <InlineError error={error} />
+        </div>
+      ) : null}
+      <div className="mt-3 flex items-center gap-3">
+        <button type="submit" className="btn btn-primary tactile" disabled={!dirty || nameBad || mailBad || busy}>
+          {busy ? <Loader2 size={14} className="animate-spin" /> : null} Save details
+        </button>
+        <p className="text-[11.5px] text-ink-3">{dirty ? 'Unsaved changes' : 'Up to date'}</p>
+      </div>
+    </InlineForm>
+  );
+}
+
+function PasswordForm({ onDone }: { onDone: () => void }) {
+  const toast = useToast();
+  const hintId = useId();
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [again, setAgain] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+
+  const short = next !== '' && next.length < MIN_PASSWORD_LENGTH;
+  const mismatch = again !== '' && again !== next;
+  const ready = next.length >= MIN_PASSWORD_LENGTH && again === next;
+
+  const submit = async () => {
+    if (!ready || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.auth.changePassword({ ...(current ? { current_password: current } : {}), new_password: next });
+      toast.push({ title: 'Password changed', detail: 'Every other device was signed out', tone: 'ok' });
+      onDone();
+    } catch (cause) {
+      setError(cause);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <InlineForm label="Change password" onSubmit={() => void submit()}>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Current password" hint="Leave blank only if this account has no password yet." className="sm:col-span-2">
+          <input className="input" type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} />
+        </Field>
+        <Field label="New password" hint={<span id={hintId} className={short ? 'text-err' : undefined}>At least {MIN_PASSWORD_LENGTH} characters.</span>}>
+          <input className="input" type="password" autoComplete="new-password" minLength={MIN_PASSWORD_LENGTH} maxLength={1024} aria-invalid={short} aria-describedby={hintId} value={next} onChange={(e) => setNext(e.target.value)} />
+        </Field>
+        <Field label="Repeat new password" hint={mismatch ? <span className="text-err">The two passwords differ.</span> : undefined}>
+          <input className="input" type="password" autoComplete="new-password" maxLength={1024} aria-invalid={mismatch} value={again} onChange={(e) => setAgain(e.target.value)} />
+        </Field>
+      </div>
+      {error ? (
+        <div className="mt-3">
+          <InlineError error={error} />
+        </div>
+      ) : null}
+      <div className="mt-3">
+        <button type="submit" className="btn btn-primary tactile" disabled={!ready || busy}>
+          {busy ? <Loader2 size={14} className="animate-spin" /> : null} Change password
+        </button>
+      </div>
+    </InlineForm>
   );
 }
 

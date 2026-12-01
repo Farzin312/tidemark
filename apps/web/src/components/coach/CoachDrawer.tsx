@@ -12,6 +12,7 @@ import { SetStaging } from '../training/SetStaging';
 import { ClarificationCard, ConfirmationCard, diffSpecFrom, EngineBadge, ReceiptCard, RevisionDiffCard } from './Cards';
 import { COACH_MODES, useCoach, type CoachMode, type InstrumentKind, type ThreadItem } from './CoachProvider';
 import { Instrument } from './Instruments';
+import { AttachButton, AttachmentPreview, usePhotoAttachment, VisionGateNotice, VisionResultCard } from './VisionAttach';
 import { MicButton, useVoiceRecorder, VoicePanel } from './VoiceRecorder';
 
 interface Starter {
@@ -68,7 +69,8 @@ const STARTERS: Record<CoachMode, Starter[]> = {
 
 export function CoachDrawer() {
   const coach = useCoach();
-  const { open, setOpen, mode, setMode, thread, busy, engine, send, runInstrument, replace, clear, docked, setDocked, focusRef, draftRef } = coach;
+  const { open, setOpen, mode, setMode, thread, busy, engine, send, sendImage, retryImage, runInstrument, replace, clear, docked, setDocked, focusRef, draftRef } = coach;
+  const attachment = usePhotoAttachment();
   const [draft, setDraft] = useState('');
   const [voiceMeta, setVoiceMeta] = useState<{ confidence?: number } | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -112,12 +114,19 @@ export function CoachDrawer() {
     return () => window.removeEventListener('keydown', onKey);
   }, [open, setOpen]);
 
+  const photo = attachment.photo;
   const submit = () => {
     const text = draft.trim();
-    if (!text || busy) return;
+    if (busy || (!text && !photo)) return;
     setDraft('');
     const meta = voiceMeta;
     setVoiceMeta(null);
+    if (photo) {
+      // The thread keeps its own thumbnail, so the composer's copy can be released straight away.
+      void sendImage(photo.file, text);
+      attachment.clear();
+      return;
+    }
     void send(text, meta ? { via: 'voice', confidence: meta.confidence } : {});
   };
 
@@ -205,7 +214,7 @@ export function CoachDrawer() {
               {!engine.hasModel && !engine.loading ? (
                 <p className="mt-3 text-[12.5px] text-ink-3">
                   Local grammar active ·{' '}
-                  <Link href="/settings" onClick={() => setOpen(false)} className="font-medium text-ink-2 underline decoration-line-strong underline-offset-4 transition-colors hover:text-ink">
+                  <Link href="/settings#models" onClick={() => setOpen(false)} className="font-medium text-ink-2 underline decoration-line-strong underline-offset-4 transition-colors hover:text-ink">
                     Connect an AI model in Settings →
                   </Link>
                 </p>
@@ -221,6 +230,8 @@ export function CoachDrawer() {
               onRetry={(text) => void send(text)}
               onChoose={(runId, choice, original) => void send(original, { parentRunId: runId, choice })}
               onResolved={(id, text, result) => replace(id, { id, kind: 'result', text, result, preview: null })}
+              onRetryImage={(id, grant) => void retryImage(id, { grant })}
+              onNavigate={() => setOpen(false)}
             />
           ))}
           <div ref={endRef} />
@@ -248,9 +259,21 @@ export function CoachDrawer() {
         </div>
 
         {/* composer */}
-        <div className="border-t border-line bg-bg px-4 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] pt-3 sm:px-5">
+        <div className="relative border-t border-line bg-bg px-4 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] pt-3 sm:px-5" {...attachment.dropProps}>
+          {attachment.dragging ? (
+            <div className="pointer-events-none absolute inset-1 z-10 grid place-items-center rounded-[20px] border border-dashed border-accent bg-bg/90 text-[13px] font-semibold text-accent-ink" aria-hidden>
+              Drop the photo to attach it
+            </div>
+          ) : null}
           <VoicePanel voice={voice} />
-          <div className="aurora-focus flex items-end gap-1.5 rounded-[24px] p-1.5 pl-4">
+          {photo ? <AttachmentPreview photo={photo} onRemove={attachment.clear} hint="Meal, label, scale or workout — add a note if it helps." className="mb-2" /> : null}
+          {attachment.refusal ? (
+            <p role="alert" className="mb-2 text-[12px] text-attn">
+              {attachment.refusal}
+            </p>
+          ) : null}
+          <div className="aurora-focus flex items-end gap-1 rounded-[24px] p-1.5 pl-1.5">
+            <AttachButton onFile={(file) => attachment.attach(file)} disabled={busy} label="Attach a photo" />
             <textarea
               ref={inputRef}
               rows={1}
@@ -265,13 +288,13 @@ export function CoachDrawer() {
                   submit();
                 }
               }}
-              placeholder={engine.hasModel || mode !== 'quick' ? current.placeholder : 'rice 250g · w 78.9kg · 3x8 bench'}
+              placeholder={photo ? 'Add a note (optional)' : engine.hasModel || mode !== 'quick' ? current.placeholder : 'rice 250g · w 78.9kg · 3x8 bench'}
               aria-label="Command"
               className="scroll-quiet max-h-[148px] min-h-[40px] flex-1 resize-none bg-transparent py-2.5 text-[14.5px] leading-snug text-ink outline-none focus-visible:!outline-none placeholder:text-ink-3"
               style={{ height: Math.min(148, 40 + (draft.split('\n').length - 1) * 20) }}
             />
             <MicButton voice={voice} />
-            <button type="button" className="btn btn-primary btn-icon shrink-0" onClick={submit} disabled={busy || draft.trim() === ''} aria-label="Send">
+            <button type="button" className="btn btn-primary btn-icon shrink-0" onClick={submit} disabled={busy || (draft.trim() === '' && !photo)} aria-label={photo ? 'Send photo' : 'Send'}>
               <ArrowUp size={17} strokeWidth={2.6} />
             </button>
           </div>
@@ -291,22 +314,49 @@ function ThreadRow({
   onRetry,
   onChoose,
   onResolved,
+  onRetryImage,
+  onNavigate,
 }: {
   item: ThreadItem;
   busy: boolean;
   onRetry: (text: string) => void;
   onChoose: (runId: string, choice: string, original: string) => void;
   onResolved: (id: string, text: string, result: CommandResultDto) => void;
+  onRetryImage: (id: string, grant: boolean) => void;
+  /** Closes the drawer when a link inside a row leaves the page. */
+  onNavigate: () => void;
 }) {
   const { engine } = useCoach();
   switch (item.kind) {
     case 'user':
       return (
-        <div className="rise flex justify-end">
-          <p className="max-w-[88%] whitespace-pre-wrap break-words rounded-[18px] rounded-br-md bg-ink px-3.5 py-2 text-[14px] leading-snug text-bg">
-            {item.via === 'voice' ? <span className="mr-1.5 text-[10.5px] font-bold uppercase tracking-[0.1em] opacity-60">voice</span> : null}
-            {item.text}
-          </p>
+        <div className="rise flex flex-col items-end gap-1.5">
+          {item.image ? (
+            // The user's own photo from a local object URL: nothing to optimise.
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={item.image} alt="Photo you sent" className="max-h-44 max-w-[62%] rounded-[18px] rounded-br-md object-cover" />
+          ) : null}
+          {item.text ? (
+            <p className="max-w-[88%] whitespace-pre-wrap break-words rounded-[18px] rounded-br-md bg-ink px-3.5 py-2 text-[14px] leading-snug text-bg">
+              {item.via === 'voice' ? <span className="mr-1.5 text-[10.5px] font-bold uppercase tracking-[0.1em] opacity-60">voice</span> : null}
+              {item.text}
+            </p>
+          ) : null}
+        </div>
+      );
+    case 'vision':
+      if (item.state === 'done' && item.result) return <VisionResultCard result={item.result} date={item.date} onNavigate={onNavigate} className="animate-enter border-l-2 border-line-strong pl-3.5" />;
+      if (item.failure) {
+        return <VisionGateNotice failure={item.failure} busy={item.state === 'granting' || item.state === 'working'} onGrant={() => onRetryImage(item.id, true)} onRetry={() => onRetryImage(item.id, false)} onNavigate={onNavigate} />;
+      }
+      return (
+        <div className="rise flex items-center gap-2.5 text-[13px] text-ink-3" role="status">
+          <span className="flex gap-1">
+            {[0, 1, 2].map((i) => (
+              <span key={i} className="thinking-dot h-1.5 w-1.5 rounded-full bg-accent" style={{ animationDelay: `${i * 140}ms` }} />
+            ))}
+          </span>
+          Reading the photo…
         </div>
       );
     case 'pending':
