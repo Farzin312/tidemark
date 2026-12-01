@@ -12,7 +12,7 @@ export interface McpHttpHandlerOptions {
   oauth: OAuthService;
   executor: McpToolExecutorPort;
   catalog?: readonly McpToolDescriptor[];
-  /** Allowed `Origin` values (DNS-rebinding defence). Default: the Cadence public origin only. */
+  /** Allowed `Origin` values (DNS-rebinding defence). Default: the Tidemark public origin only. */
   allowedOrigins?: readonly string[];
   /** Per-token limits: 120 req/min overall, 30 writes/min, 10 `meals_preview_log`/min (04 §2.3 step 9). */
   rateLimiter?: RateLimiterPort;
@@ -32,7 +32,7 @@ interface SessionEntry {
 }
 
 export interface McpHttpHandler {
-  /** Web-standard handler for `POST|GET|DELETE /api/mcp` (Next.js route handlers, Hono, Workers…). */
+  /** Web-standard handler for `POST|GET|DELETE|OPTIONS /api/mcp` (Next.js route handlers, Hono, Workers…). */
   handle(req: Request): Promise<Response>;
   sessionCount(): number;
   closeAll(): Promise<void>;
@@ -43,6 +43,46 @@ function jsonRpcError(status: number, code: number, message: string, headers: Re
     status,
     headers: { 'content-type': 'application/json', ...headers },
   });
+}
+
+const MCP_METHODS = 'GET, POST, DELETE, OPTIONS';
+const OAUTH_METHODS = 'POST, OPTIONS';
+
+function createOriginCors(allowedOrigins: readonly string[], methods: string) {
+  const origins = new Set(allowedOrigins);
+  const allows = (origin: string | null) => origin === null || origins.has(origin);
+  const headers = (req: Request): { vary: string; [name: string]: string } => {
+    const origin = req.headers.get('origin');
+    if (origin === null || !allows(origin)) return { vary: 'Origin' };
+    return {
+      vary: 'Origin',
+      'access-control-allow-origin': origin,
+      'access-control-expose-headers': 'Mcp-Session-Id, WWW-Authenticate',
+    };
+  };
+  return {
+    allows,
+    headers,
+    preflight(req: Request): Response {
+      if (!allows(req.headers.get('origin'))) return new Response(null, { status: 403, headers: headers(req) });
+      return new Response(null, {
+        status: 204,
+        headers: {
+          ...headers(req),
+          'access-control-allow-methods': methods,
+          'access-control-allow-headers': 'Authorization, Content-Type, Mcp-Session-Id, MCP-Protocol-Version, Accept',
+          'access-control-max-age': '600',
+        },
+      });
+    },
+    decorate(req: Request, response: Response): Response {
+      const { vary, ...corsHeaders } = headers(req);
+      const responseHeaders = new Headers(response.headers);
+      responseHeaders.append('vary', vary);
+      for (const [name, value] of Object.entries(corsHeaders)) responseHeaders.set(name, value);
+      return new Response(response.body, { status: response.status, statusText: response.statusText, headers: responseHeaders });
+    },
+  };
 }
 
 function sessionRef(sessionId: string): string {
@@ -58,16 +98,16 @@ function messagesOf(body: unknown): JsonRpcLike[] {
 
 /**
  * Streamable HTTP Resource Server for `/api/mcp` (04 §2.3), built on the SDK's
- * `WebStandardStreamableHTTPServerTransport` (stateful sessions). Every request is authenticated
- * (OAuth bearer, RFC 8707 audience), session-bound to `(user_id, client_id, family)`, origin- and
- * protocol-version-checked, rate-limited and scope-checked BEFORE it reaches the MCP server.
+ * `WebStandardStreamableHTTPServerTransport`. Requests reaching the MCP server are authenticated,
+ * origin- and protocol-version-checked, rate-limited and scope-checked. Requests with session IDs
+ * are also bound to `(user_id, client_id, family)`.
  */
 export function createMcpHttpHandler(opts: McpHttpHandlerOptions): McpHttpHandler {
   const sessions = new Map<string, SessionEntry>();
   const catalog = opts.catalog ?? CADENCE_TOOL_CATALOG;
   const byName = new Map(catalog.map((d) => [d.name, d] as const));
   const supported = opts.supportedProtocolVersions ?? SUPPORTED_PROTOCOL_VERSIONS;
-  const allowedOrigins = new Set(opts.allowedOrigins ?? [new URL(opts.oauth.issuer).origin]);
+  const cors = createOriginCors(opts.allowedOrigins ?? [new URL(opts.oauth.issuer).origin], MCP_METHODS);
   const maxSessions = opts.maxSessions ?? 1000;
 
   const authInfoFor = (p: McpPrincipal, sid: string | null): AuthInfo => ({
@@ -115,12 +155,31 @@ export function createMcpHttpHandler(opts: McpHttpHandlerOptions): McpHttpHandle
     );
   }
 
-  async function handle(req: Request): Promise<Response> {
-    if (!['GET', 'POST', 'DELETE'].includes(req.method)) {
-      return new Response(null, { status: 405, headers: { allow: 'GET, POST, DELETE' } });
+  async function dispatchStateless(req: Request, body: unknown, principal: McpPrincipal, sessionId: string | null): Promise<Response> {
+    const server = createCadenceMcpServer({ executor: opts.executor, catalog });
+    const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
+    let transportRequest = req;
+    if (sessionId) {
+      // OAuth storage already validated the cold session. Keep its ID out of the stateless SDK transport.
+      const headers = new Headers(req.headers);
+      headers.delete('mcp-session-id');
+      transportRequest = new Request(req.url, { method: req.method, headers, signal: req.signal });
     }
-    const origin = req.headers.get('origin');
-    if (origin && !allowedOrigins.has(origin)) return jsonRpcError(403, -32000, 'Forbidden origin');
+    try {
+      await server.connect(transport);
+      const response = await transport.handleRequest(transportRequest, { parsedBody: body, authInfo: authInfoFor(principal, sessionId) });
+      if (sessionId) response.headers.set('mcp-session-id', sessionId);
+      return response;
+    } finally {
+      await server.close();
+    }
+  }
+
+  async function handle(req: Request): Promise<Response> {
+    if (!cors.allows(req.headers.get('origin'))) return jsonRpcError(403, -32000, 'Forbidden origin');
+    if (!['GET', 'POST', 'DELETE'].includes(req.method)) {
+      return new Response(null, { status: 405, headers: { allow: MCP_METHODS } });
+    }
 
     const auth = await opts.oauth.authenticateBearer(req.headers.get('authorization'));
     if (!auth.ok) {
@@ -175,21 +234,7 @@ export function createMcpHttpHandler(opts: McpHttpHandlerOptions): McpHttpHandle
         if (msgs.some((m) => isInitializeRequest(m))) {
           return jsonRpcError(400, -32600, 'Invalid Request: Server already initialized');
         }
-        // OAuth storage owns the session. A cold process only needs an SDK transport for this request.
-        const server = createCadenceMcpServer({ executor: opts.executor, catalog });
-        const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
-        const headers = new Headers(req.headers);
-        headers.delete('mcp-session-id');
-        const transportRequest = new Request(req.url, { method: req.method, headers, signal: req.signal });
-        try {
-          await server.connect(transport);
-          const response = await transport.handleRequest(transportRequest, { parsedBody: body, authInfo: authInfoFor(principal, sessionId) });
-          const responseHeaders = new Headers(response.headers);
-          responseHeaders.set('mcp-session-id', sessionId);
-          return new Response(response.body, { status: response.status, headers: responseHeaders });
-        } finally {
-          await server.close();
-        }
+        return dispatchStateless(req, body, principal, sessionId);
       }
       return entry.transport.handleRequest(req, {
         ...(req.method === 'POST' ? { parsedBody: body } : {}),
@@ -199,9 +244,10 @@ export function createMcpHttpHandler(opts: McpHttpHandlerOptions): McpHttpHandle
 
     const forbidden = scopeCheck(principal, msgs);
     if (forbidden) return forbidden;
-    if (req.method !== 'POST' || !msgs.some((m) => isInitializeRequest(m))) {
+    if (req.method !== 'POST') {
       return jsonRpcError(400, -32000, 'Bad Request: Mcp-Session-Id header is required');
     }
+    if (!msgs.some((m) => isInitializeRequest(m))) return dispatchStateless(req, body, principal, null);
     if (sessions.size >= maxSessions) return jsonRpcError(503, -32000, 'Too many active sessions');
 
     const initVersion = msgs.find((m) => m.method === 'initialize')?.params?.protocolVersion;
@@ -228,10 +274,11 @@ export function createMcpHttpHandler(opts: McpHttpHandlerOptions): McpHttpHandle
 
   return {
     handle: async (req) => {
+      if (req.method === 'OPTIONS') return cors.preflight(req);
       try {
-        return await handle(req);
+        return cors.decorate(req, await handle(req));
       } catch {
-        return jsonRpcError(500, -32603, 'Internal error');
+        return cors.decorate(req, jsonRpcError(500, -32603, 'Internal error'));
       }
     },
     sessionCount: () => sessions.size,
@@ -263,6 +310,7 @@ async function readForm(req: Request): Promise<URLSearchParams> {
 }
 
 export interface OAuthRoutes {
+  corsHeaders(req: Request): Record<string, string>;
   protectedResourceMetadata(req: Request): Response;
   authorizationServerMetadata(req: Request): Response;
   register(req: Request, ctx?: { ipKey?: string }): Promise<Response>;
@@ -275,17 +323,29 @@ export interface OAuthRoutes {
  * app (session cookie + consent screen) using `OAuthService.validateAuthorizationRequest` and
  * `OAuthService.decideAuthorization`.
  */
-export function createOAuthRoutes(oauth: OAuthService): OAuthRoutes {
+export function createOAuthRoutes(oauth: OAuthService, opts: { allowedOrigins?: readonly string[] } = {}): OAuthRoutes {
+  const cors = createOriginCors(opts.allowedOrigins ?? [new URL(oauth.issuer).origin], OAUTH_METHODS);
+
+  async function handle(req: Request, action: () => Promise<Response>): Promise<Response> {
+    if (req.method === 'OPTIONS') return cors.preflight(req);
+    try {
+      return cors.decorate(req, await action());
+    } catch (e) {
+      return cors.decorate(req, oauthErrorResponse(e));
+    }
+  }
+
   const metadataResponse = (body: Record<string, unknown>) =>
     new Response(JSON.stringify(body), {
       status: 200,
       headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=300' },
     });
   return {
+    corsHeaders: cors.headers,
     protectedResourceMetadata: () => metadataResponse(oauth.protectedResourceMetadata()),
     authorizationServerMetadata: () => metadataResponse(oauth.authorizationServerMetadata()),
-    async register(req, ctx = {}) {
-      try {
+    register(req, ctx = {}) {
+      return handle(req, async () => {
         let body: unknown;
         try {
           body = JSON.parse(await req.text()) as unknown;
@@ -294,25 +354,19 @@ export function createOAuthRoutes(oauth: OAuthService): OAuthRoutes {
         }
         const res = await oauth.registerClient(body, ctx);
         return new Response(JSON.stringify(res), { status: 201, headers: { 'content-type': 'application/json', ...NO_STORE } });
-      } catch (e) {
-        return oauthErrorResponse(e);
-      }
+      });
     },
-    async token(req) {
-      try {
+    token(req) {
+      return handle(req, async () => {
         const res = await oauth.exchangeToken(await readForm(req), req.headers.get('authorization'));
         return new Response(JSON.stringify(res), { status: 200, headers: { 'content-type': 'application/json', ...NO_STORE } });
-      } catch (e) {
-        return oauthErrorResponse(e);
-      }
+      });
     },
-    async revoke(req) {
-      try {
+    revoke(req) {
+      return handle(req, async () => {
         await oauth.revoke(await readForm(req), req.headers.get('authorization'));
         return new Response(null, { status: 200, headers: NO_STORE });
-      } catch (e) {
-        return oauthErrorResponse(e);
-      }
+      });
     },
   };
 }

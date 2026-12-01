@@ -379,9 +379,11 @@ describe('calendar', () => {
 describe('activity date filter', () => {
   it('returns only events whose local day (timezone + boundary) matches ?date=', async () => {
     const uid = await newUser();
-    await api.logMeasurement(uid, { metric: 'body_weight', value: 70, unit: 'kg' });
     await pool.query(
-      `INSERT INTO audit_events (user_id, actor_type, action, created_at) VALUES ($1, 'user', 'settings.update', '2026-11-29T15:00:00Z'), ($1, 'user', 'settings.update', '2026-11-30T03:00:00Z')`,
+      `INSERT INTO audit_events (user_id, actor_type, action, created_at) VALUES
+         ($1, 'user', 'body_measurement.log', '2026-11-30T15:00:00Z'),
+         ($1, 'user', 'settings.update', '2026-11-29T15:00:00Z'),
+         ($1, 'user', 'settings.update', '2026-11-30T03:00:00Z')`,
       [uid],
     );
     const today = await api.activity(uid, { date: TODAY });

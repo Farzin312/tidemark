@@ -1,12 +1,13 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import {
-  computeS256Challenge, createMcpHttpHandler, InMemoryOAuthStore, OAuthService,
+  computeS256Challenge, createMcpHttpHandler, createOAuthRoutes, InMemoryOAuthStore, OAuthService,
   type McpToolExecutorPort,
 } from '../index';
 
 const origin = 'https://fitness.example';
 const resource = origin + '/api/mcp';
 const redirect = 'https://client.example/callback';
+const chatgpt = 'https://chatgpt.com';
 const verifier = 'v'.repeat(43);
 const execute = vi.fn<McpToolExecutorPort['execute']>();
 let oauth: OAuthService;
@@ -19,7 +20,8 @@ beforeEach(() => {
   execute.mockReset().mockResolvedValue({ ok: true, structuredContent: { found: true } });
 });
 
-const handler = () => createMcpHttpHandler({ oauth, executor: { execute }, enableJsonResponse: true, allowedOrigins: ['https://chatgpt.com', 'https://claude.ai'] });
+const handler = (options: Partial<Parameters<typeof createMcpHttpHandler>[0]> = {}) =>
+  createMcpHttpHandler({ oauth, executor: { execute }, enableJsonResponse: true, allowedOrigins: [chatgpt, 'https://claude.ai'], ...options });
 
 async function tokenFor(userId: string) {
   const client = await oauth.registerClient({ client_name: 'Test client', redirect_uris: [redirect] });
@@ -36,7 +38,7 @@ async function tokenFor(userId: string) {
   })).access_token;
 }
 
-function request(token: string, method: string, sessionId?: string, body?: object, clientOrigin = 'https://chatgpt.com') {
+function request(token: string, method: string, sessionId?: string, body?: object, clientOrigin = chatgpt) {
   const headers = new Headers({
     authorization: `Bearer ${token}`, origin: clientOrigin, 'content-type': 'application/json',
     accept: 'application/json, text/event-stream',
@@ -56,11 +58,115 @@ async function initialized(token: string) {
   expect(response.status).toBe(200);
   const sessionId = response.headers.get('mcp-session-id');
   expect(sessionId).toBeTruthy();
+  expectCors(response);
   expect(warm.sessionCount()).toBe(1);
   return { warm, sessionId: sessionId! };
 }
 
 const list = { id: 2, method: 'tools/list' };
+const call = { id: 3, method: 'tools/call', params: { name: 'foods_search', arguments: { query: 'rice' } } };
+
+function expectCors(response: Response, allowedOrigin = chatgpt) {
+  expect(response.headers.get('access-control-allow-origin')).toBe(allowedOrigin);
+  expect(response.headers.get('vary')).toBe('Origin');
+  expect(response.headers.get('access-control-expose-headers')).toBe('Mcp-Session-Id, WWW-Authenticate');
+}
+
+it.each([
+  ['/api/mcp', 'GET, POST, DELETE, OPTIONS'],
+  ['/oauth/register', 'POST, OPTIONS'],
+  ['/oauth/token', 'POST, OPTIONS'],
+  ['/oauth/revoke', 'POST, OPTIONS'],
+] as const)('checks origins on %s preflight', async (path, methods) => {
+  const mcp = handler();
+  const routes = createOAuthRoutes(oauth, { allowedOrigins: [chatgpt] });
+  const handle = path === '/api/mcp' ? mcp.handle : routes[path === '/oauth/register' ? 'register' : path === '/oauth/token' ? 'token' : 'revoke'];
+  const preflight = (clientOrigin?: string) => handle(new Request(origin + path, {
+    method: 'OPTIONS',
+    headers: clientOrigin === undefined ? {} : { origin: clientOrigin },
+  }));
+
+  const accepted = await preflight(chatgpt);
+  expect(accepted.status).toBe(204);
+  expect(accepted.body).toBeNull();
+  expectCors(accepted);
+  expect(accepted.headers.get('access-control-allow-methods')).toBe(methods);
+  expect(accepted.headers.get('access-control-allow-headers')).toBe('Authorization, Content-Type, Mcp-Session-Id, MCP-Protocol-Version, Accept');
+  expect(accepted.headers.get('access-control-max-age')).toBe('600');
+
+  const foreign = await preflight('https://untrusted.example');
+  expect(foreign.status).toBe(403);
+  expect(foreign.headers.has('access-control-allow-origin')).toBe(false);
+
+  const omitted = await preflight();
+  expect(omitted.status).toBe(204);
+  expect(omitted.headers.get('vary')).toBe('Origin');
+  expect(omitted.headers.has('access-control-allow-origin')).toBe(false);
+});
+
+it('serves public discovery metadata and adds checked CORS to OAuth successes and errors', async () => {
+  const routes = createOAuthRoutes(oauth);
+  const metadata = [
+    routes.protectedResourceMetadata(new Request(origin + '/.well-known/oauth-protected-resource')),
+    routes.authorizationServerMetadata(new Request(origin + '/.well-known/oauth-authorization-server')),
+  ];
+  for (const response of metadata) {
+    expect(response.status).toBe(200);
+    expect(response.headers.get('access-control-allow-origin')).toBe('*');
+  }
+  const registered = await routes.register(new Request(origin + '/oauth/register', {
+    method: 'POST', headers: { origin }, body: JSON.stringify({ redirect_uris: [redirect] }),
+  }));
+  expect(registered.status).toBe(201);
+  expectCors(registered, origin);
+  const invalid = await routes.token(new Request(origin + '/oauth/token', {
+    method: 'POST', headers: { origin }, body: 'invalid',
+  }));
+  expect(invalid.status).toBe(400);
+  expectCors(invalid, origin);
+});
+
+it('lists and calls tools and answers ping without creating a session', async () => {
+  const token = await tokenFor('user-a');
+  const mcp = handler({ enableJsonResponse: false });
+  for (const [payload, result] of [
+    [list, { tools: expect.arrayContaining([expect.objectContaining({ name: 'foods_search' })]) }],
+    [call, { structuredContent: { found: true } }],
+    [{ id: 4, method: 'ping' }, {}],
+  ] as const) {
+    const response = await mcp.handle(request(token, 'POST', undefined, payload));
+    expect(response.status).toBe(200);
+    expect(response.headers.has('mcp-session-id')).toBe(false);
+    expectCors(response);
+    expect(await response.json()).toMatchObject({ id: payload.id, result });
+  }
+  expect(execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    sessionRef: null, principal: expect.objectContaining({ userId: 'user-a' }),
+  }));
+  expect(mcp.sessionCount()).toBe(0);
+});
+
+it('applies OAuth, scopes and rate limits to requests without a session', async () => {
+  const token = await tokenFor('user-a');
+  const mcp = handler();
+  const unauthenticated = await mcp.handle(request('invalid', 'POST', undefined, call));
+  expect(unauthenticated.status).toBe(401);
+  expectCors(unauthenticated);
+  const forbidden = await mcp.handle(request(token, 'POST', undefined, {
+    ...call, params: { name: 'meals_commit_log', arguments: {} },
+  }));
+  expect(forbidden.status).toBe(403);
+  expect(forbidden.headers.get('www-authenticate')).toContain('scope="nutrition:write"');
+  expectCors(forbidden);
+
+  const consume = vi.fn(async () => ({ allowed: false, remaining: 0, retryAfterS: 15 }));
+  const limited = await handler({ rateLimiter: { consume } }).handle(request(token, 'POST', undefined, call));
+  expect(limited.status).toBe(429);
+  expect(limited.headers.get('retry-after')).toBe('15');
+  expectCors(limited);
+  expect(consume).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^mcp:all:/), 120, 60_000);
+  expect(execute).not.toHaveBeenCalled();
+});
 
 it('dispatches initialized notifications, listing and calls on a fresh MCP instance', async () => {
   const token = await tokenFor('user-a');
@@ -71,9 +177,7 @@ it('dispatches initialized notifications, listing and calls on a fresh MCP insta
   expect(listed.status).toBe(200);
   expect(listed.headers.get('mcp-session-id')).toBe(sessionId);
   expect(await listed.json()).toMatchObject({ id: 2, result: { tools: expect.arrayContaining([expect.objectContaining({ name: 'foods_search' })]) } });
-  const called = await cold.handle(request(token, 'POST', sessionId, {
-    id: 3, method: 'tools/call', params: { name: 'foods_search', arguments: { query: 'rice' } },
-  }));
+  const called = await cold.handle(request(token, 'POST', sessionId, call));
   expect(called.status).toBe(200);
   expect(called.headers.get('mcp-session-id')).toBe(sessionId);
   expect(await called.json()).toMatchObject({ id: 3, result: { structuredContent: { found: true } } });

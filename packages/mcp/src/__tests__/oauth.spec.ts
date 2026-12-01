@@ -4,6 +4,7 @@ import {
   CADENCE_TOOL_CATALOG,
   InMemoryOAuthStore,
   InMemoryRateLimiter,
+  MCP_SCOPES,
   OAuthError,
   OAuthService,
   canonicalizeResourceUri,
@@ -168,6 +169,25 @@ describe('RFC 8707 resource / audience binding', () => {
     expect((await oauth.exchangeToken(form)).access_token).toBeTruthy();
   });
 
+  it('binds the issuer resource alias to the MCP endpoint through authorize, exchange and refresh', async () => {
+    const client = await registerClient();
+    const cv = verifier();
+    const result = await oauth.validateAuthorizationRequest({
+      response_type: 'code', client_id: client.client_id, redirect_uri: LOOPBACK,
+      code_challenge_method: 'S256', code_challenge: computeS256Challenge(cv), resource: PUBLIC_URL + '/',
+    });
+    if (!result.ok) throw result.error;
+    expect(result.request.resource).toBe(RESOURCE);
+    const { redirectTo } = await oauth.decideAuthorization({ request: result.request, userId: 'user-a', decision: 'approve' });
+    const code = new URL(redirectTo).searchParams.get('code')!;
+    const tokens = await oauth.exchangeToken(codeForm(client.client_id, code, cv, { resource: PUBLIC_URL }));
+    const rotated = await oauth.exchangeToken({
+      grant_type: 'refresh_token', client_id: client.client_id, refresh_token: tokens.refresh_token, resource: PUBLIC_URL,
+    });
+    expect((await oauth.authenticateBearer(`Bearer ${rotated.access_token}`)).ok).toBe(true);
+    expect([...store.tokens.values()].map((token) => token.resource)).toEqual(Array(store.tokens.size).fill(RESOURCE));
+  });
+
   it('offers read and write scopes to clients that omit scope, with inferred writes unchecked', async () => {
     const client = await registerClient();
     const result = await oauth.validateAuthorizationRequest({
@@ -257,6 +277,32 @@ describe('redirect URI validation', () => {
 // ─────────────────────────────────────────── consent
 
 describe('consent enforcement', () => {
+  it('ignores OAuth meta-scopes and pre-checks explicit MCP scopes', async () => {
+    const client = await registerClient([LOOPBACK], { scope: 'nutrition:read offline_access openid' });
+    expect(client.scope).toBe('nutrition:read');
+    const base = {
+      response_type: 'code', client_id: client.client_id, redirect_uri: LOOPBACK,
+      code_challenge_method: 'S256', code_challenge: computeS256Challenge(verifier()),
+    };
+    const requested = await oauth.validateAuthorizationRequest({ ...base, scope: [...MCP_SCOPES, 'offline_access', 'openid'].join(' ') });
+    if (!requested.ok) throw requested.error;
+    expect(requested.request.scopes).toEqual(MCP_SCOPES);
+    expect(requested.consent.requestedScopes).toEqual(MCP_SCOPES.map((scope) => ({
+      scope, kind: scope.endsWith(':write') ? 'write' : 'read', defaultChecked: true,
+    })));
+    const flagsOnly = await oauth.validateAuthorizationRequest({ ...base, scope: 'openid offline_access' });
+    expect(flagsOnly.ok && flagsOnly.request.scopes).toEqual(['nutrition:read']);
+    const flagsOnlyClient = await registerClient([LOOPBACK], { scope: 'offline_access openid' });
+    expect(flagsOnlyClient.scope).toBeUndefined();
+    const inferred = await oauth.validateAuthorizationRequest({ ...base, client_id: flagsOnlyClient.client_id, scope: 'offline_access openid' });
+    if (!inferred.ok) throw inferred.error;
+    expect(inferred.consent.requestedScopes.find(({ scope }) => scope === 'goals:write')?.defaultChecked).toBe(false);
+
+    await expect(registerClient([LOOPBACK], { scope: 'offline_access arbitrary' })).rejects.toMatchObject({ error: 'invalid_client_metadata' });
+    const unknown = await oauth.validateAuthorizationRequest({ ...base, scope: 'openid arbitrary' });
+    expect(!unknown.ok && unknown.error.error).toBe('invalid_scope');
+  });
+
   it('tokens carry the intersection of requested and granted scopes', async () => {
     const client = await registerClient();
     const cv = verifier();
@@ -421,7 +467,7 @@ describe('Streamable HTTP resource server', () => {
     expect(res.status).toBe(401);
     const h = res.headers.get('www-authenticate')!;
     expect(h).toContain(`resource_metadata="${PUBLIC_URL}/.well-known/oauth-protected-resource"`);
-    expect(h).toContain('scope="nutrition:read"');
+    expect(h).toContain(`scope="${MCP_SCOPES.join(' ')}"`);
     const bad = await handler.handle(mcpRequest('cad_at_bogus', INIT));
     expect(bad.status).toBe(401);
     expect(bad.headers.get('www-authenticate')).toContain('error="invalid_token"');

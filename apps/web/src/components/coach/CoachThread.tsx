@@ -1,0 +1,285 @@
+'use client';
+
+import { ArrowUpRight, RotateCcw } from 'lucide-react';
+import Link from 'next/link';
+import { useEffect, useRef, type ReactNode } from 'react';
+import type { CommandResultDto } from '@cadence/contracts';
+import { notifyDataChanged, runUndo } from '../../lib/client/api';
+import { StagingList } from '../nutrition/StagingList';
+import { SetStaging } from '../training/SetStaging';
+import { IconCoach, IconNutritionist, IconSpark, IconStrength, IconTdee, type CadenceIcon, type IconTone } from '../ui/CadenceIcons';
+import { cx } from '../ui/kit';
+import { ClarificationCard, ConfirmationCard, diffSpecFrom, ReceiptCard, RevisionDiffCard } from './Cards';
+import { useCoach, type CoachMode, type InstrumentKind, type ThreadItem } from './CoachProvider';
+import { Instrument } from './Instruments';
+import { VisionGateNotice, VisionResultCard } from './VisionAttach';
+
+/**
+ * The Coach conversation, shared by `/coach` and the drawer. User turns are soft tonal bubbles on the right;
+ * everything the Coach says or shows is frameless on the canvas beside a 20px Coach glyph.
+ */
+export function CoachThread({ onNavigate, className, endClassName }: { onNavigate?: () => void; className?: string; endClassName?: string }) {
+  const { thread, busy, send, retryImage, replace } = useCoach();
+  const endRef = useRef<HTMLDivElement>(null);
+  const seen = useRef<string | null>(null);
+
+  // Follow the conversation only when it moves: a new turn, or a pending turn that just resolved.
+  const last = thread[thread.length - 1];
+  const marker = last ? `${thread.length}:${last.id}:${last.kind}` : null;
+  useEffect(() => {
+    if (!marker) {
+      seen.current = null;
+      return;
+    }
+    const first = seen.current === null;
+    if (seen.current === marker) return;
+    seen.current = marker;
+    endRef.current?.scrollIntoView({ block: 'end', behavior: first ? 'auto' : 'smooth' });
+  }, [marker]);
+
+  return (
+    <div className={cx('space-y-7', className)} aria-live="polite">
+      {thread.map((item) => (
+        <Turn
+          key={item.id}
+          item={item}
+          busy={busy}
+          onRetry={(text) => void send(text)}
+          onChoose={(runId, choice, original) => void send(original, { parentRunId: runId, choice })}
+          onResolved={(id, text, result) => replace(id, { id, kind: 'result', text, result, preview: null })}
+          onRetryImage={(id, grant) => void retryImage(id, { grant })}
+          onNavigate={onNavigate}
+        />
+      ))}
+      <div ref={endRef} className={cx('h-px', endClassName)} aria-hidden />
+    </div>
+  );
+}
+
+/** The assistant column: a 20px glyph, then the content flush on the canvas. */
+function Assistant({ children, label = 'Coach' }: { children: ReactNode; label?: string }) {
+  return (
+    <div className="rise flex gap-3" aria-label={label} role="group">
+      <span className="mt-[3px] grid h-5 w-5 shrink-0 place-items-center text-ink" aria-hidden>
+        <IconCoach size={18} />
+      </span>
+      <div className="min-w-0 flex-1">{children}</div>
+    </div>
+  );
+}
+
+function Thinking({ label }: { label: string }) {
+  return (
+    <div className="flex min-h-6 items-center gap-2.5 text-[13px] text-ink-3" role="status">
+      <span className="flex gap-1">
+        {[0, 1, 2].map((i) => (
+          <span key={i} className="thinking-dot h-1.5 w-1.5 rounded-full bg-ink-3" style={{ animationDelay: `${i * 140}ms` }} />
+        ))}
+      </span>
+      {label}
+    </div>
+  );
+}
+
+function Turn({
+  item,
+  busy,
+  onRetry,
+  onChoose,
+  onResolved,
+  onRetryImage,
+  onNavigate,
+}: {
+  item: ThreadItem;
+  busy: boolean;
+  onRetry: (text: string) => void;
+  onChoose: (runId: string, choice: string, original: string) => void;
+  onResolved: (id: string, text: string, result: CommandResultDto) => void;
+  onRetryImage: (id: string, grant: boolean) => void;
+  /** Called when a link inside a turn leaves the page (the drawer closes itself). */
+  onNavigate?: () => void;
+}) {
+  const { engine } = useCoach();
+  switch (item.kind) {
+    case 'user':
+      return (
+        <div className="rise flex flex-col items-end gap-1.5" aria-label="You" role="group">
+          {item.image ? (
+            // The user's own photo from a local object URL: nothing to optimise.
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={item.image} alt="Photo you sent" className="max-h-52 max-w-[62%] rounded-2xl rounded-br-sm border border-line/60 object-cover" />
+          ) : null}
+          {item.text ? (
+            <p className="max-w-[82%] whitespace-pre-wrap break-words rounded-2xl rounded-br-sm bg-surface px-4 py-2.5 text-[14.5px] leading-relaxed text-ink">{item.text}</p>
+          ) : null}
+          {item.via === 'voice' ? <span className="pr-1 text-[10.5px] font-medium tracking-[0.02em] text-ink-3">voice</span> : null}
+        </div>
+      );
+    case 'vision':
+      return (
+        <Assistant>
+          {item.state === 'done' && item.result ? (
+            <VisionResultCard result={item.result} date={item.date} onNavigate={onNavigate} className="animate-enter" />
+          ) : item.failure ? (
+            <VisionGateNotice
+              failure={item.failure}
+              busy={item.state === 'granting' || item.state === 'working'}
+              onGrant={() => onRetryImage(item.id, true)}
+              onRetry={() => onRetryImage(item.id, false)}
+              onNavigate={onNavigate}
+            />
+          ) : (
+            <Thinking label="Reading the photo…" />
+          )}
+        </Assistant>
+      );
+    case 'pending':
+      return (
+        <Assistant>
+          <Thinking label={item.label} />
+        </Assistant>
+      );
+    case 'result': {
+      const diff = diffSpecFrom(item.preview);
+      const failed = item.result.status === 'failed' || item.result.status === 'timed_out';
+      return (
+        <Assistant>
+          <div className="space-y-3">
+            {item.result.status === 'awaiting_confirmation' && item.result.pending_confirmation ? (
+              <ConfirmationCard result={item.result} onResolved={(next) => onResolved(item.id, item.text, next)} />
+            ) : item.result.status === 'awaiting_clarification' && item.result.clarification ? (
+              <ClarificationCard
+                result={item.result}
+                disabled={busy}
+                onChoose={(choice) => (item.result.run_id ? onChoose(item.result.run_id, choice, item.text) : onRetry(`${item.text} (${choice})`))}
+              />
+            ) : (
+              <ReceiptCard result={item.result} engine={engine} />
+            )}
+            {diff && !failed ? <RevisionDiffCard spec={diff} result={item.result} /> : null}
+            {failed ? (
+              <button type="button" className="btn btn-quiet btn-sm -ml-2" onClick={() => onRetry(item.text)}>
+                <RotateCcw size={13} /> Retry
+              </button>
+            ) : null}
+          </div>
+        </Assistant>
+      );
+    }
+    case 'staging':
+      return (
+        <Assistant>
+          <section className="animate-enter">
+            <p className="eyebrow">Preview · nothing saved yet</p>
+            <p className="mb-3 mt-1 text-[15px] font-semibold tracking-[-0.01em] text-ink">
+              <span className="num">{item.rows.length}</span> meal items
+            </p>
+            <StagingList initialRows={item.rows} date={item.date} compact onUndo={(ref) => runUndo(ref).then(() => notifyDataChanged())} />
+          </section>
+        </Assistant>
+      );
+    case 'sets':
+      return (
+        <Assistant>
+          <section className="animate-enter">
+            <p className="eyebrow">Preview · nothing saved yet</p>
+            <p className="mb-3 mt-1 text-[15px] font-semibold tracking-[-0.01em] text-ink">Sets</p>
+            <SetStaging initialLines={item.lines} />
+          </section>
+        </Assistant>
+      );
+    case 'instrument':
+      return (
+        <Assistant>
+          <Instrument tool={item.tool} seed={item.seed} />
+        </Assistant>
+      );
+    case 'note':
+      return (
+        <Assistant>
+          <div
+            role={item.tone === 'err' ? 'alert' : 'status'}
+            className={cx('animate-enter rounded-r-xl border-l-2 bg-surface/55 px-4 py-3', item.tone === 'err' ? 'border-err' : item.tone === 'attn' ? 'border-attn' : 'border-line-strong')}
+          >
+            <p className="text-[13.5px] font-semibold text-ink">{item.title}</p>
+            <p className="mt-0.5 break-words text-[13px] leading-snug text-ink-2">{item.text}</p>
+            {item.retry ? (
+              <button type="button" className="btn btn-sm mt-2.5 bg-bg" onClick={() => onRetry(item.retry ?? '')}>
+                <RotateCcw size={13} /> Retry
+              </button>
+            ) : null}
+          </div>
+        </Assistant>
+      );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────── empty state
+
+interface Starter {
+  label: string;
+  hint: string;
+  mode: CoachMode;
+  tool: InstrumentKind;
+  seed: string;
+  icon: CadenceIcon;
+  tone: IconTone;
+}
+
+/** Each starter runs a local instrument straight away — read-only arithmetic, so it works with no model. */
+const STARTERS: Starter[] = [
+  { label: 'Fill my protein gap', hint: 'Foods that close it today', mode: 'nutritionist', tool: 'macro_gap', seed: 'Fill my protein gap', icon: IconNutritionist, tone: 'terracotta' },
+  { label: 'Build a 20-min finisher', hint: 'EMOM, AMRAP or intervals', mode: 'strength', tool: 'finisher', seed: '20', icon: IconStrength, tone: 'amber' },
+  { label: 'Show my TDEE math', hint: 'Why expenditure moved', mode: 'tdee', tool: 'tdee_math', seed: '', icon: IconTdee, tone: 'cobalt' },
+  { label: 'Recap my week', hint: 'Hype reel or gentle roast', mode: 'tdee', tool: 'week_recap', seed: 'hype', icon: IconSpark, tone: 'gold' },
+];
+
+/** Calm empty state: one question, four hairline-divided starters, and a one-line tip. */
+export function CoachEmptyState({ onNavigate, compact = false, className }: { onNavigate?: () => void; compact?: boolean; className?: string }) {
+  const { setMode, runInstrument, engine } = useCoach();
+  const linkClass = 'font-medium text-ink-2 underline decoration-line-strong underline-offset-4 transition-colors hover:text-ink';
+  return (
+    <div className={cx('animate-enter', className)}>
+      <h2 className={cx('display text-ink', compact ? 'text-[22px]' : 'text-[30px] sm:text-[34px]')}>What are we working on?</h2>
+      <p className={cx('mt-2 max-w-[46ch] text-ink-3', compact ? 'text-[13px]' : 'text-[14.5px]')}>Log a meal, a set or a weigh-in in plain words — or ask about your numbers.</p>
+      <ul className={cx('grid grid-cols-2 border-y border-line', compact ? 'mt-5' : 'mt-7')}>
+        {STARTERS.map((s, i) => (
+          <li key={s.label} className={cx('border-line', i % 2 === 1 && 'border-l', i >= 2 && 'border-t')}>
+            <button
+              type="button"
+              className={cx('group flex h-full w-full flex-col items-start gap-2 text-left transition-colors duration-150 hover:bg-surface/50', compact ? 'p-3' : 'p-4')}
+              onClick={() => {
+                setMode(s.mode);
+                runInstrument(s.tool, s.seed);
+              }}
+            >
+              <span className="flex w-full items-center justify-between">
+                <s.icon size={compact ? 18 : 20} tone={s.tone} />
+                <ArrowUpRight size={14} className="text-ink-3 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100" aria-hidden />
+              </span>
+              <span className="min-w-0">
+                <span className={cx('block font-semibold leading-snug tracking-[-0.01em] text-ink', compact ? 'text-[13.5px]' : 'text-[14.5px]')}>{s.label}</span>
+                <span className="mt-0.5 block text-[12px] leading-snug text-ink-3">{s.hint}</span>
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-4 text-[12px] leading-relaxed text-ink-3">
+        Tip: talk to Tidemark from ChatGPT, with voice and analytics, in{' '}
+        <Link href="/settings#apps" onClick={onNavigate} className={linkClass}>
+          Settings → Apps
+        </Link>
+        {!engine.hasModel && !engine.loading ? (
+          <>
+            {' '}· running on local grammar —{' '}
+            <Link href="/settings#models" onClick={onNavigate} className={linkClass}>
+              connect a model
+            </Link>
+          </>
+        ) : null}
+        .
+      </p>
+    </div>
+  );
+}

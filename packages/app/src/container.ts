@@ -197,11 +197,12 @@ function rateLimitedOAuthRoutes(inner: OAuthRoutes, limiter: PgRateLimiter): OAu
   return {
     ...inner,
     async token(req) {
+      if (req.method === 'OPTIONS') return inner.token(req);
       const r = await limiter.consume('oauth:token', limiter.hashIp(clientIpOf(req)));
       if (!r.allowed) {
         return new Response(JSON.stringify({ error: 'temporarily_unavailable', error_description: `Too many token requests; retry in ${r.retryAfterS}s` }), {
           status: 429,
-          headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...rateLimitHeaders(r) },
+          headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...rateLimitHeaders(r), ...inner.corsHeaders(req) },
         });
       }
       return withHeaders(await inner.token(req), rateLimitHeaders(r));
@@ -228,14 +229,15 @@ export function createAppContainer(options: AppContainerOptions = {}): AppContai
   const deps: CommandDeps = { ...base, breakers };
   const oauthStore = new PgOAuthStore(db);
   const oauth = new OAuthService({ publicUrl: config.publicUrl, resourcePath: '/api/mcp', resourceName: 'Tidemark', dcrMode: 'open', now, newId: () => uuidv7(now().getTime()) }, { store: oauthStore, rateLimiter });
+  const allowedOrigins = [
+    new URL(config.publicUrl).origin, 'https://chatgpt.com', 'https://chat.openai.com', 'https://claude.ai',
+    ...(process.env.CADENCE_MCP_ALLOWED_ORIGINS ?? '').split(',').map((origin) => origin.trim()).filter(Boolean),
+  ];
   const mcp = createMcpHttpHandler({
     oauth,
     executor: new McpToolExecutor(base),
     rateLimiter,
-    allowedOrigins: [
-      new URL(config.publicUrl).origin, 'https://chatgpt.com', 'https://chat.openai.com', 'https://claude.ai',
-      ...(process.env.CADENCE_MCP_ALLOWED_ORIGINS ?? '').split(',').map((origin) => origin.trim()).filter(Boolean),
-    ],
+    allowedOrigins,
     enableJsonResponse: Boolean(process.env.VERCEL) || options.mcpJsonResponse === true,
   });
   const auth = new AuthService(db, config, now);
@@ -258,7 +260,7 @@ export function createAppContainer(options: AppContainerOptions = {}): AppContai
     breakers,
     oauth,
     oauthStore,
-    oauthRoutes: rateLimitedOAuthRoutes(createOAuthRoutes(oauth), rateLimiter),
+    oauthRoutes: rateLimitedOAuthRoutes(createOAuthRoutes(oauth, { allowedOrigins }), rateLimiter),
     mcp,
     rateLimit: (bucket, subject) => rateLimiter.consume(bucket, subject),
     async enforceRateLimit(bucket, subject) {

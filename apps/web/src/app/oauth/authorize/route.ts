@@ -18,15 +18,15 @@ type ParamKey = (typeof PARAM_KEYS)[number];
 type AuthorizeParams = Partial<Record<ParamKey, string>>;
 
 const SCOPE_LABELS: Record<string, string> = {
-  'nutrition:read': 'Read your meals, foods and nutrition totals',
+  'nutrition:read': 'Meals, foods, and nutrition totals',
   'nutrition:write': 'Log and revise meals',
-  'training:read': 'Read workouts, templates and cardio',
-  'training:write': 'Log workouts, sets and cardio',
-  'metrics:read': 'Read body measurements and biometric coaching context',
+  'training:read': 'Workouts, templates, and cardio',
+  'training:write': 'Log workouts, sets, and cardio',
+  'metrics:read': 'Weight, body measurements, and biometric coaching data',
   'metrics:write': 'Log weight and body measurements',
-  'goals:read': 'Read your goals',
-  'goals:write': 'Propose goal changes (you approve them)',
-  'profile:read': 'Read profile settings and coaching preferences',
+  'goals:read': 'Fitness and nutrition goals',
+  'goals:write': 'Propose goal changes for your approval',
+  'profile:read': 'Profile settings and coaching preferences',
 };
 
 function esc(s: string): string {
@@ -56,25 +56,67 @@ function html(body: string, status = 200, headers: Record<string, string> = {}, 
   });
 }
 
+const WORDMARK = `<div class="brand">
+<svg width="36" height="36" viewBox="0 0 512 512" fill="none" aria-hidden="true" focusable="false">
+  <defs>
+    <mask id="tidemark-stem-cutout">
+      <rect width="512" height="512" fill="white"/>
+      <path d="M 88 334 C 166 334, 206 266, 286 254 C 344 245, 378 232, 424 204"
+        stroke="black" stroke-width="62" stroke-linecap="round"/>
+    </mask>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="#161513"/>
+  <g fill="#f6f3ec" mask="url(#tidemark-stem-cutout)">
+    <rect x="100" y="114" width="234" height="56" rx="10"/>
+    <rect x="223" y="148" width="66" height="252" rx="10"/>
+  </g>
+  <rect x="354" y="114" width="58" height="56" rx="10" fill="#c84b31"/>
+  <path d="M 104 330 C 178 330, 212 264, 290 252 C 342 244, 376 232, 408 208"
+    stroke="#c84b31" stroke-width="34" stroke-linecap="round"/>
+</svg>
+<span>Tidemark</span>
+</div>`;
+
 function page(title: string, inner: string): string {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title>
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(title)} · Tidemark</title>
 <style>
-:root{color-scheme:light dark;--bg:#f7f5f0;--fg:#1d1b17;--muted:#6b665c;--card:#fff;--line:#e2ddd2;--accent:#2f5d50}
-@media (prefers-color-scheme:dark){:root{--bg:#141311;--fg:#ece8df;--muted:#a39d90;--card:#1d1c19;--line:#34312b;--accent:#8cc2ae}}
-body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
-main{max-width:480px;margin:0 auto;padding:32px 16px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px}
-h1{font-size:20px;margin:0 0 4px}.muted{color:var(--muted);font-size:13px}
-ul{list-style:none;padding:0;margin:16px 0}li{padding:8px 0;border-top:1px solid var(--line)}
-label{display:flex;gap:10px;align-items:flex-start}.row{display:flex;gap:10px;margin-top:16px}
-button{flex:1;padding:10px 14px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--fg);font:inherit;cursor:pointer}
-button.primary{background:var(--accent);border-color:var(--accent);color:var(--bg)}
-.warn{font-size:13px;color:var(--muted);margin-top:12px}
-</style></head><body><main>${inner}</main></body></html>`;
+:root{color-scheme:light dark;--bg:#f7f5f0;--fg:#1d1b17;--muted:#625e55;--card:#fffcf7;--line:#ded8cc;--accent:#c84b31;--focus:#a13a26}
+@media (prefers-color-scheme:dark){:root{--bg:#141311;--fg:#f6f3ec;--muted:#b2aa9d;--card:#1e1c18;--line:#3b362f;--focus:#ea785d}}
+body{margin:0;background:var(--bg);color:var(--fg);font:1rem/1.5 Geist,system-ui,sans-serif}
+main{max-width:37rem;margin:auto;padding:clamp(1.5rem,5vw,3rem) clamp(1rem,4vw,2rem)}
+.brand{display:flex;align-items:center;gap:.65rem;margin-bottom:clamp(1.5rem,5vw,2.5rem);font-size:1.2rem;font-weight:700;letter-spacing:-.035em}
+h1{font-size:clamp(1.875rem,5vw,2.5rem);font-weight:650;line-height:1.08;letter-spacing:-.035em;margin:0}
+.intro{color:var(--muted);margin:.65rem 0 1.25rem}
+.details{margin:0 0 1.25rem;padding:.3rem 1rem;border:1px solid var(--line);border-radius:.75rem;background:var(--card)}
+.details div{display:grid;grid-template-columns:7rem minmax(0,1fr);gap:.75rem;padding:.55rem 0}
+.details div+div{border-top:1px solid var(--line)}
+dt{color:var(--muted);font-size:.875rem;align-self:baseline}
+dd{margin:0;font-weight:600;overflow-wrap:anywhere}
+dd small{display:block;color:var(--muted);font-weight:400}
+.permissions{display:grid;gap:1rem}
+fieldset{min-inline-size:0;margin:0;padding:0;border:0}
+legend{padding:0;font-weight:650;letter-spacing:-.02em}
+ul{list-style:none;margin:.4rem 0 0;padding:0}
+li{border-top:1px solid var(--line)}
+label{display:flex;gap:.65rem;align-items:center;min-height:44px;padding:.25rem 0;font-size:.875rem;cursor:pointer}
+input[type=checkbox]{flex:none;width:1rem;height:1rem;margin:0;accent-color:var(--accent);cursor:pointer}
+.note{color:var(--muted);font-size:.875rem;margin:.9rem 0 0}
+.actions{display:flex;justify-content:flex-end;gap:.65rem;margin-top:1.25rem;padding-top:1rem;border-top:1px solid var(--line)}
+button{min-height:44px;padding:.5rem 1rem;border:1px solid var(--line);border-radius:.5rem;background:transparent;color:var(--fg);font:inherit;font-weight:600;cursor:pointer}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button:hover{background:var(--card)}
+button.primary:hover{background:#ad3e29;border-color:#ad3e29}
+:focus-visible{outline:2px solid var(--focus);outline-offset:3px}
+@media (min-width:36rem){.permissions{grid-template-columns:repeat(auto-fit,minmax(14rem,1fr));gap:1.5rem}}
+@media (max-width:24rem){.details div{grid-template-columns:1fr;gap:.125rem}.actions button{flex:1}}
+</style></head>
+<body><main>${WORDMARK}${inner}</main></body></html>`;
 }
 
 function errorPage(message: string, status = 400): Response {
-  return html(page('Authorization error', `<div class="card"><h1>Can't authorize this app</h1><p>${esc(message)}</p></div>`), status);
+  return html(page('Authorization error', `<h1>Can’t authorize this app</h1><p class="intro">${esc(message)}</p>`), status);
 }
 
 export async function GET(req: NextRequest): Promise<Response> {
@@ -93,24 +135,32 @@ export async function GET(req: NextRequest): Promise<Response> {
   }
   const csrf = randomBytes(24).toString('base64url');
   const hidden = PARAM_KEYS.map((k) => (params[k] !== undefined ? `<input type="hidden" name="${k}" value="${esc(params[k] ?? '')}">` : '')).join('');
-  const scopes = v.consent.requestedScopes
-    .map(
-      (s) =>
-        `<li><label><input type="checkbox" name="grant_scope" value="${esc(s.scope)}"${s.defaultChecked ? ' checked' : ''}><span><strong>${esc(s.scope)}</strong> <span class="muted">(${s.kind})</span><br><span class="muted">${esc(SCOPE_LABELS[s.scope] ?? '')}</span></span></label></li>`,
-    )
-    .join('');
-  const body = page(
-    'Authorize app',
-    `<div class="card">
-<h1>${esc(v.consent.clientName)}</h1>
-<div class="muted">Name self-reported by the app · redirects to ${esc(v.consent.redirectHost)}${v.consent.clientUri ? ` · ${esc(v.consent.clientUri)}` : ''}</div>
-<p>wants to access your Tidemark data as <strong>${esc(session.user.username ?? session.user.email ?? session.user.id)}</strong>.</p>
-<form method="post" action="/oauth/authorize">${hidden}<input type="hidden" name="csrf" value="${csrf}">
-<ul>${scopes}</ul>
-<p class="warn">${esc(v.consent.riskSummary)} Writes from this app are logged and can be undone; risky changes still need your approval in Tidemark.</p>
-<div class="row"><button type="submit" name="decision" value="deny">Deny</button><button class="primary" type="submit" name="decision" value="approve">Allow</button></div>
-</form></div>`,
-  );
+  const permissions = (kind: 'read' | 'write', legend: string) => {
+    const items = v.consent.requestedScopes.filter((s) => s.kind === kind).map((s) =>
+      `<li><label><input type="checkbox" name="grant_scope" value="${esc(s.scope)}"${s.defaultChecked ? ' checked' : ''}>${esc(SCOPE_LABELS[s.scope] ?? s.scope)}</label></li>`,
+    ).join('');
+    return items ? `<fieldset><legend>${legend}</legend><ul>${items}</ul></fieldset>` : '';
+  };
+  const read = permissions('read', 'Read your data');
+  const write = permissions('write', 'Log &amp; modify on your behalf');
+  const account = session.user.username ? `@${session.user.username}` : session.user.email ?? 'Tidemark account';
+  const body = page('Connect an app', `
+<h1>Connect an app</h1>
+<p class="intro">Choose what this app can access in your Tidemark account.</p>
+<dl class="details">
+  <div><dt>Signed in as</dt><dd dir="auto">${esc(account)}</dd></div>
+  <div><dt>Requesting app</dt><dd><bdi>${esc(v.consent.clientName)}</bdi><small>Name provided by the app</small></dd></div>
+  <div><dt>Redirects to</dt><dd>${esc(v.consent.redirectHost)}</dd></div>
+</dl>
+<form method="post" action="/oauth/authorize">
+  ${hidden}<input type="hidden" name="csrf" value="${csrf}">
+  <div class="permissions">${read}${write}</div>
+  ${write ? `<p class="note">${esc(v.consent.riskSummary)}</p>` : ''}
+  <div class="actions">
+    <button type="submit" name="decision" value="deny">Deny</button>
+    <button class="primary" type="submit" name="decision" value="approve">Allow access</button>
+  </div>
+</form>`);
   const secure = c.auth.cookie.secure ? '; Secure' : '';
   const redirectOrigin = new URL(v.request.redirectUri).origin;
   return html(

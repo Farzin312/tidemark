@@ -10,10 +10,13 @@ import { outbox } from '../../lib/client/outbox';
 import { setPrefs, usePrefs } from '../../lib/client/prefs';
 import { CoachDrawer, CoachOrb } from '../coach/CoachDrawer';
 import { CoachProvider, useCoach } from '../coach/CoachProvider';
-import { CadenceMark, IconCardio, IconFuel, IconGoals, IconProgress, IconReceipts, IconSettings, IconSpark, IconToday, IconTrain, type CadenceIcon } from '../ui/CadenceIcons';
+import { CadenceMark, IconCardio, IconCoach, IconFuel, IconGoals, IconProgress, IconReceipts, IconSettings, IconSpark, IconToday, IconTrain, type CadenceIcon } from '../ui/CadenceIcons';
 import { CelebrateLayer } from '../ui/Celebrate';
 import { cx, EnvPill, Kbd, Sheet } from '../ui/kit';
 import { ToastProvider, useToast } from '../ui/Toast';
+// Side-effect import: attaches the `beforeinstallprompt` listener on every app route, so Chromium's one-shot
+// install prompt is captured even when the visit never opens Today's setup guide or Settings.
+import '../settings/install';
 
 interface NavItem {
   href: string;
@@ -24,6 +27,7 @@ interface NavItem {
 
 const NAV: NavItem[] = [
   { href: '/', label: 'Today', short: 'Today', icon: IconToday },
+  { href: '/coach', label: 'Coach', short: 'Coach', icon: IconCoach },
   { href: '/nutrition', label: 'Nutrition', short: 'Fuel', icon: IconFuel },
   { href: '/training', label: 'Training', short: 'Train', icon: IconTrain },
   { href: '/cardio', label: 'Cardio', short: 'Cardio', icon: IconCardio },
@@ -31,8 +35,10 @@ const NAV: NavItem[] = [
   { href: '/goals', label: 'Goals', short: 'Goals', icon: IconGoals },
   { href: '/activity', label: 'Activity', short: 'Activity', icon: IconReceipts },
 ];
-const TABS = [NAV[0]!, NAV[1]!, NAV[2]!, NAV[4]!];
-const APP_PATHS = ['/nutrition', '/training', '/cardio', '/progress', '/goals', '/activity', '/settings'];
+const navItem = (href: string): NavItem => NAV.find((n) => n.href === href)!;
+/** Five balanced phone tabs; everything else lives behind the top-bar menu. */
+const TABS = [navItem('/'), navItem('/nutrition'), navItem('/training'), navItem('/coach'), navItem('/progress')];
+const APP_PATHS = ['/coach', '/nutrition', '/training', '/cardio', '/progress', '/goals', '/activity', '/settings'];
 
 function isAppPath(pathname: string): boolean {
   return pathname === '/' || APP_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`));
@@ -148,10 +154,12 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
   const coach = useCoach();
   const { env } = useSession();
   const [moreOpen, setMoreOpen] = useState(false);
-  const isActive = (href: string) => (href === '/' ? pathname === '/' : pathname.startsWith(href));
+  const isActive = (href: string) => (href === '/' ? pathname === '/' : pathname === href || pathname.startsWith(`${href}/`));
+  // The full-canvas Coach page replaces the floating orb and drawer.
+  const onCoach = pathname === '/coach';
 
   return (
-    <div className={cx('min-h-dvh md:pl-[208px] lg:pl-[228px]', coach.open && coach.docked && 'xl:pr-[392px] 2xl:pr-[430px]')}>
+    <div className={cx('min-h-dvh md:pl-[208px] lg:pl-[228px]', !onCoach && coach.open && coach.docked && 'xl:pr-[440px] 2xl:pr-[500px]')}>
       {/* ── Desktop sidebar */}
       <aside className="fixed inset-y-0 left-0 z-40 hidden w-[208px] flex-col border-r border-line/70 bg-surface/40 md:flex lg:w-[228px]">
         <div className="flex items-center gap-2.5 px-5 pb-6 pt-6 lg:px-6">
@@ -206,22 +214,37 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
             </Link>
             <EnvPill env={env} />
           </div>
-          <button
-            type="button"
-            onClick={() => coach.setOpen(true)}
-            className="flex h-11 min-w-0 flex-1 items-center gap-2.5 rounded-full border border-line/80 bg-surface/50 px-3.5 text-left text-[13.5px] text-ink-3 transition-colors duration-150 hover:border-line-strong hover:text-ink-2 md:h-10 md:max-w-[400px]"
-            aria-label="Open Coach"
-          >
-            <IconSpark size={16} className="shrink-0" />
-            <span className="truncate">Ask or log…</span>
-            <span className="ml-auto hidden shrink-0 items-center gap-1 md:flex">
-              <Kbd>⌘</Kbd>
-              <Kbd>K</Kbd>
-            </span>
-          </button>
+          {onCoach ? (
+            <span className="flex-1" />
+          ) : (
+            <button
+              type="button"
+              onClick={() => coach.setOpen(true)}
+              className="flex h-11 min-w-0 flex-1 items-center gap-2.5 rounded-full border border-line/80 bg-surface/50 px-3.5 text-left text-[13.5px] text-ink-3 transition-colors duration-150 hover:border-line-strong hover:text-ink-2 md:h-10 md:max-w-[400px]"
+              aria-label="Open Coach"
+            >
+              <IconSpark size={16} className="shrink-0" />
+              <span className="truncate">Ask or log…</span>
+              <span className="ml-auto hidden shrink-0 items-center gap-1 md:flex">
+                <Kbd>⌘</Kbd>
+                <Kbd>K</Kbd>
+              </span>
+            </button>
+          )}
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
             <SyncBadge />
-            <ThemeToggle />
+            <span className="hidden md:contents">
+              <ThemeToggle />
+            </span>
+            <button
+              type="button"
+              onClick={() => setMoreOpen(true)}
+              aria-haspopup="dialog"
+              aria-label="More pages and settings"
+              className={cx('btn btn-quiet btn-icon !h-11 !w-11 !border-line md:hidden', !TABS.some((t) => isActive(t.href)) && 'text-ink')}
+            >
+              <Menu size={18} strokeWidth={1.8} aria-hidden />
+            </button>
           </div>
         </div>
         {status === 'unavailable' ? (
@@ -232,7 +255,14 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
       </header>
 
       {/* ── Page */}
-      <main id="main" className="mx-auto max-w-[1080px] pb-[calc(8.5rem+env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-6 md:px-6 md:pb-24 md:pt-9 lg:px-10">
+      <main
+        id="main"
+        className={cx(
+          'mx-auto max-w-[1080px] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] md:px-6 lg:px-10',
+          // `/coach` pins its own composer above the tab bar, so it takes no bottom clearance from the shell.
+          onCoach ? 'pb-0 pt-3 md:pt-5' : 'pb-[calc(8.5rem+env(safe-area-inset-bottom))] pt-6 md:pb-24 md:pt-9',
+        )}
+      >
         {children}
       </main>
 
@@ -250,17 +280,6 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
               </li>
             );
           })}
-          <li>
-            <button
-              type="button"
-              onClick={() => setMoreOpen(true)}
-              aria-haspopup="dialog"
-              className={cx('flex h-full min-h-[48px] w-full flex-col items-center justify-center gap-0.5 transition-colors duration-150', TABS.some((t) => isActive(t.href)) ? 'text-ink-3' : 'text-ink')}
-            >
-              <Menu size={21} strokeWidth={1.6} aria-hidden />
-              <span className="text-[10.5px] font-semibold leading-none">More</span>
-            </button>
-          </li>
         </ul>
       </nav>
 
@@ -275,13 +294,20 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
             </li>
           ))}
         </ul>
-        <div className="mt-4 border-t border-line pt-2">
-          <UserFoot />
+        <div className="mt-4 flex items-center gap-2 border-t border-line pt-2">
+          <div className="min-w-0 flex-1">
+            <UserFoot />
+          </div>
+          <ThemeToggle />
         </div>
       </Sheet>
 
-      <CoachOrb />
-      <CoachDrawer />
+      {onCoach ? null : (
+        <>
+          <CoachOrb />
+          <CoachDrawer />
+        </>
+      )}
     </div>
   );
 }

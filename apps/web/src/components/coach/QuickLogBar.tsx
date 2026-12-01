@@ -105,6 +105,8 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
   const [busy, setBusy] = useState(false);
   const [view, setView] = useState<View>({ kind: 'idle' });
   const [voiceMeta, setVoiceMeta] = useState<{ confidence?: number } | null>(null);
+  /** While the field has focus on a phone, the example row steps aside so the keyboard leaves room. */
+  const [focused, setFocused] = useState(false);
   const attachment = usePhotoAttachment();
   const vision = useVisionRun();
   const photo = attachment.photo;
@@ -223,7 +225,7 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
       ) : null}
 
       <form
-        className="aurora-focus flex h-12 items-center gap-1 rounded-2xl pl-3.5 pr-1.5"
+        className="aurora-focus flex h-[52px] items-center gap-0.5 rounded-2xl pl-3.5 pr-1 sm:h-12"
         onSubmit={(e) => {
           e.preventDefault();
           if (photo) void readPhoto();
@@ -242,6 +244,8 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
           placeholder={photo ? 'Add a note (optional)' : preset.placeholder}
           autoComplete="off"
           enterKeyHint="send"
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
           onChange={(e) => {
             setText(e.target.value);
             setVoiceMeta(null);
@@ -263,15 +267,15 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
           }}
           disabled={busy || reading}
           label="Attach a photo"
-          className="btn btn-icon btn-quiet !h-9 !w-9 !min-h-0 shrink-0 !border-transparent"
+          className="btn btn-icon btn-quiet !h-11 !w-11 !min-h-0 shrink-0 !rounded-full !border-transparent sm:!h-9 sm:!w-9"
         />
-        <MicButton voice={voice} className="!h-9 !w-9 !min-h-0 shrink-0 !border-transparent" />
+        <MicButton voice={voice} className="!h-11 !w-11 !min-h-0 shrink-0 !rounded-full !border-transparent sm:!h-9 sm:!w-9" />
         <button
           type="submit"
           disabled={busy || reading || (!typing && !photo)}
           aria-label={photo ? 'Read photo' : 'Log now'}
           title={photo ? 'Read photo (Enter)' : 'Log now (Enter)'}
-          className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-accent text-on-accent transition-[background-color,color,transform] duration-150 active:scale-95 disabled:bg-surface disabled:text-ink-3"
+          className="ml-0.5 grid h-11 w-11 shrink-0 place-items-center rounded-full bg-accent text-on-accent transition-[background-color,color,transform] duration-150 active:scale-95 disabled:bg-line/80 disabled:text-ink-3 sm:h-9 sm:w-9"
         >
           {busy || reading ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <ArrowUp size={16} strokeWidth={2.6} aria-hidden />}
         </button>
@@ -279,7 +283,10 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
 
       {/* one quiet row: examples while empty; the read-back + Review once there is text */}
       {view.kind === 'idle' ? (
-        <div className="no-scrollbar -mx-1 mt-2 flex min-h-8 items-center gap-1.5 overflow-x-auto px-1" aria-live={typing ? 'polite' : undefined}>
+        <div
+          className={cx('no-scrollbar -mx-1 mt-2 flex min-h-8 items-center gap-1.5 overflow-x-auto px-1', !typing && !photo && (focused || busy) && 'max-sm:hidden')}
+          aria-live={typing ? 'polite' : undefined}
+        >
           {photo ? (
             <p className="px-1 text-[12px] text-ink-3">Nothing is logged from a photo until you confirm the reading.</p>
           ) : typing ? (
@@ -302,7 +309,7 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
             </>
           ) : (
             preset.chips.map((chip) => (
-              <button key={chip} type="button" className="pill shrink-0 !min-h-8 !font-medium" onClick={() => pickChip(chip)}>
+              <button key={chip} type="button" className="pill shrink-0 !min-h-8 !border-line/80 !font-medium !text-ink-3 hover:!text-ink" onClick={() => pickChip(chip)}>
                 {chip}
               </button>
             ))
@@ -343,7 +350,7 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
       ) : null}
 
       {view.kind === 'receipts' ? (
-        <div className="animate-enter mt-2.5 space-y-2 rounded-2xl border border-line bg-elevated p-3" role="status" aria-live="polite">
+        <div className="animate-enter mt-2.5 space-y-2" role="status" aria-live="polite">
           {view.outcomes.map((o) => (
             <Receipt
               key={o.id}
@@ -369,7 +376,7 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
               }}
             />
           ))}
-          <div className="flex items-center justify-between gap-2">
+          <div className="-mx-2 flex items-center justify-between gap-2">
             <button type="button" className="btn btn-quiet btn-sm" onClick={() => coach.compose('', preset.drawerMode)}>
               <MessageCircle size={13} /> Continue in Coach
             </button>
@@ -412,22 +419,22 @@ function Review({
   }, [kept.length, onDiscard]);
 
   return (
-    <div className="animate-enter mt-2.5 rounded-2xl border border-line bg-elevated p-3">
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <p className="eyebrow">Preview</p>
+    <div className="animate-enter mt-2.5 border-t border-line pt-2.5">
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <p className="eyebrow">Preview · nothing saved yet</p>
         <button type="button" className="btn btn-quiet btn-sm" onClick={onDiscard}>
           <X size={13} /> Discard
         </button>
       </div>
 
       {direct.length > 0 ? (
-        <ul className="space-y-1.5">
+        <ul className="divide-y divide-line/70 border-y border-line/70">
           {direct.map((a) => {
             const label = describeAction(a);
             const blocked = a.kind === 'unsupported' || Boolean(a.problem);
             return (
-              <li key={a.id} className={cx('flex items-center gap-3 rounded-xl border px-3 py-2', blocked ? 'border-dashed border-line-strong' : 'border-line bg-surface')}>
-                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-sunken">{iconFor(a)}</span>
+              <li key={a.id} className={cx('flex items-center gap-3 py-2', blocked && 'opacity-80')}>
+                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-surface">{iconFor(a)}</span>
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[13.5px] font-semibold text-ink">{label.title}</p>
                   <p className={cx('truncate text-[12.5px]', blocked ? 'text-attn' : 'num text-ink-2')}>{a.problem ?? label.detail}</p>
@@ -494,16 +501,16 @@ function Receipt({ outcome, busy, onReplace, onChoose }: { outcome: QuickOutcome
 
   const tone = outcome.state === 'ok' ? 'ok' : outcome.state === 'failed' ? 'err' : 'attn';
   return (
-    <div className={cx('flex items-start gap-3 rounded-xl border px-3 py-2.5', tone === 'ok' ? 'border-line bg-surface' : tone === 'err' ? 'border-err/40 bg-err/5' : 'border-line bg-surface/60')}>
-      <span className={cx('mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full', tone === 'ok' ? 'bg-ink text-bg' : tone === 'err' ? 'bg-err text-bg' : 'bg-sunken text-ink-2')}>
-        {outcome.state === 'ok' ? <Check size={12} strokeWidth={3} /> : outcome.state === 'queued' ? <CloudOff size={11} /> : <X size={12} strokeWidth={3} />}
+    <div className={cx('flex items-start gap-2.5 rounded-xl border bg-surface/40 py-2 pl-3 pr-1.5', tone === 'err' ? 'border-err/35' : 'border-line/80')}>
+      <span className={cx('mt-[3px] grid h-4 w-4 shrink-0 place-items-center rounded-full', tone === 'ok' ? 'bg-ok text-bg' : tone === 'err' ? 'bg-err text-bg' : 'bg-sunken text-ink-2')}>
+        {outcome.state === 'ok' ? <Check size={10} strokeWidth={3} /> : outcome.state === 'queued' ? <CloudOff size={9} /> : <X size={10} strokeWidth={3} />}
       </span>
       <div className="min-w-0 flex-1">
-        <p className={cx('text-[13.5px] font-semibold', undone ? 'text-ink-3 line-through' : 'text-ink')}>{outcome.title}</p>
+        <p className={cx('text-[13.5px] font-medium', undone ? 'text-ink-3 line-through' : 'text-ink')}>{outcome.title}</p>
         {outcome.detail ? <p className="mt-0.5 whitespace-pre-line text-[12.5px] leading-snug text-ink-2">{outcome.detail}</p> : null}
         {r?.warnings.length ? <p className="mt-1 text-[11.5px] text-attn">{r.warnings.map((w) => w.message).join(' ')}</p> : null}
         {r?.coach_cards?.map((card, i) => (
-          <div key={i} className="mt-2 rounded-lg border border-line bg-sunken px-2.5 py-2">
+          <div key={i} className="mt-2 border-l-2 border-line-strong pl-2.5">
             <p className="text-[12px] font-semibold text-ink">{card.title}</p>
             {card.lines.map((line, j) => (
               <p key={j} className="num text-[12px] leading-snug text-ink-2">
@@ -516,7 +523,7 @@ function Receipt({ outcome, busy, onReplace, onChoose }: { outcome: QuickOutcome
       {outcome.undo && !undone ? (
         <button
           type="button"
-          className="btn btn-sm shrink-0"
+          className="btn btn-quiet btn-sm !min-h-8 shrink-0 !px-2.5"
           disabled={undoing}
           onClick={() => {
             setUndoing(true);
@@ -532,7 +539,7 @@ function Receipt({ outcome, busy, onReplace, onChoose }: { outcome: QuickOutcome
           {undoing ? <Loader2 size={13} className="animate-spin" /> : <Undo2 size={13} />} Undo
         </button>
       ) : undone ? (
-        <span className="chip shrink-0">Reverted</span>
+        <span className="shrink-0 self-center pr-1.5 text-[12px] font-medium text-ink-3">Reverted</span>
       ) : null}
     </div>
   );

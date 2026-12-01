@@ -958,43 +958,54 @@
     );
     pointer-events: none;
   }
-  /* The AI omnibar: a hairline capsule whose border lights up terracotta → gold → cobalt while focused. */
+  /* The AI omnibar (Quick-Log bar): a quiet hairline capsule. Focus is architectural, not decorative — the
+     hairline firms to `--line-strong` (then `--ink-3`) with one soft shadow. No gradient ring, no glow. */
   .aurora-focus {
     position: relative;
     border: 1px solid var(--line);
-    background: var(--elevated);
-    box-shadow: var(--shadow-panel);
+    background: color-mix(in oklab, var(--surface) 55%, var(--bg));
     transition:
-      border-color 200ms var(--ease-out),
-      box-shadow 260ms var(--ease-out);
+      border-color 180ms var(--ease-out),
+      background-color 180ms var(--ease-out),
+      box-shadow 220ms var(--ease-out);
   }
-  .aurora-focus::before {
-    content: "";
-    position: absolute;
-    inset: -1px;
-    padding: 1px;
-    border-radius: inherit;
-    background: linear-gradient(115deg, var(--accent) 0%, var(--gold) 46%, var(--cobalt) 100%);
-    -webkit-mask:
-      linear-gradient(#000 0 0) content-box,
-      linear-gradient(#000 0 0);
-    -webkit-mask-composite: xor;
-    mask-composite: exclude;
-    opacity: 0;
-    transition: opacity 260ms var(--ease-out);
-    pointer-events: none;
+  .aurora-focus:hover {
+    border-color: var(--line-strong);
   }
   .aurora-focus:focus-within {
-    border-color: transparent;
-    box-shadow:
-      0 0 0 4px color-mix(in oklab, var(--accent) 9%, transparent),
-      0 16px 40px -22px color-mix(in oklab, var(--accent) 60%, transparent);
-  }
-  .aurora-focus:focus-within::before {
-    opacity: 1;
+    border-color: var(--ink-3);
+    background: var(--bg);
+    box-shadow: 0 2px 16px -6px rgb(0 0 0 / 0.08);
   }
   .aurora-focus :is(input, textarea):focus-visible {
     outline: none;
+  }
+
+  /* ── Coach prose: safe Markdown replies (components/coach/Markdown.tsx), frameless on the canvas. */
+  .coach-prose {
+    font-size: 14.5px;
+    line-height: 1.62;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+  .coach-prose > * + * {
+    margin-top: 0.6em;
+  }
+  .coach-prose :is(ul, ol) {
+    padding-left: 1.25em;
+  }
+  .coach-prose ul {
+    list-style: disc;
+  }
+  .coach-prose ol {
+    list-style: decimal;
+  }
+  .coach-prose li + li {
+    margin-top: 0.25em;
+  }
+  .coach-prose li::marker {
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
   }
 
   /* ── Environment badge: shown only off production (DEV / STAGING) */

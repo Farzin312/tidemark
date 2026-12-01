@@ -54,6 +54,10 @@ function parseScopeString(scope: string | null | undefined): string[] {
   return (scope ?? '').split(/\s+/).filter(Boolean);
 }
 
+function withoutOAuthMetaScopes(scopes: readonly string[]): string[] {
+  return scopes.filter((scope) => scope !== 'offline_access' && scope !== 'openid');
+}
+
 type FormLike = URLSearchParams | Record<string, string | undefined>;
 function field(form: FormLike, key: string): string | undefined {
   if (form instanceof URLSearchParams) return form.get(key) ?? undefined;
@@ -181,7 +185,7 @@ export class OAuthService {
   // ─────────────────────────────────────────── WWW-Authenticate helpers (04 §2.3)
 
   wwwAuthenticate(opts: { error?: 'invalid_token' | 'invalid_request'; description?: string; scope?: string } = {}): string {
-    const parts = [`resource_metadata="${this.resourceMetadataUrl}"`, `scope="${opts.scope ?? 'nutrition:read'}"`];
+    const parts = [`resource_metadata="${this.resourceMetadataUrl}"`, `scope="${opts.scope ?? MCP_SCOPES.join(' ')}"`];
     if (opts.error) parts.unshift(`error="${opts.error}"`);
     if (opts.description) parts.push(`error_description="${opts.description.replace(/"/g, "'")}"`);
     return `Bearer ${parts.join(', ')}`;
@@ -230,7 +234,7 @@ export class OAuthService {
     if (!Array.isArray(responseTypes) || responseTypes.length !== 1 || responseTypes[0] !== 'code') {
       throw new OAuthError('invalid_client_metadata', 'response_types must be ["code"]');
     }
-    const scopes = parseScopeString(typeof b.scope === 'string' ? b.scope : undefined);
+    const scopes = withoutOAuthMetaScopes(parseScopeString(typeof b.scope === 'string' ? b.scope : undefined));
     if (!scopes.every(isMcpScope)) throw new OAuthError('invalid_client_metadata', 'Unknown scope requested');
 
     const rawName = typeof b.client_name === 'string' ? b.client_name.trim() : '';
@@ -259,7 +263,7 @@ export class OAuthService {
       grantTypes: grantTypes as OAuthClientRecord['grantTypes'],
       tokenEndpointAuthMethod: method,
       clientSecretHash: secret ? hashToken(secret) : null,
-      requestedScopes: scopes as McpScope[],
+      requestedScopes: scopes,
       // admin_approval: held (disabled) until an admin approves it in multi_user mode.
       status: this.dcrMode === 'admin_approval' ? 'disabled' : 'active',
       expiresAt: new Date(now.getTime() + DCR_UNUSED_TTL_MS),
@@ -318,15 +322,17 @@ export class OAuthService {
       return fail(new OAuthError('invalid_request', 'PKCE code_challenge_method must be S256 (plain is not supported)'));
     }
     if (!isValidCodeChallenge(params.code_challenge)) return fail(new OAuthError('invalid_request', 'Invalid code_challenge'));
-    if (canonicalizeResourceUri(params.resource ?? this.resource) !== this.resource) {
-      return fail(new OAuthError('invalid_target', 'resource does not identify this MCP server'));
-    }
-    const implicitScopes = params.scope === undefined && client.requestedScopes.length === 0;
-    const requested = params.scope !== undefined
-      ? parseScopeString(params.scope)
-      : implicitScopes ? MCP_SCOPES : client.requestedScopes;
+    const resource = this.canonicalMcpResource(params.resource);
+    if (resource === null) return fail(new OAuthError('invalid_target', 'resource does not identify this MCP server'));
+
+    const rawScopes = parseScopeString(params.scope);
+    const explicitScopes = withoutOAuthMetaScopes(rawScopes);
+    // A request with only OAuth meta-scopes has no explicit MCP scopes.
+    const useClientScopes = params.scope === undefined || (rawScopes.length > 0 && explicitScopes.length === 0);
+    const implicitScopes = useClientScopes && client.requestedScopes.length === 0;
+    const requested = implicitScopes ? MCP_SCOPES : useClientScopes ? client.requestedScopes : explicitScopes;
     if (requested.length === 0 || !requested.every(isMcpScope)) return fail(new OAuthError('invalid_scope', 'Unknown or empty scope'));
-    const scopes = [...new Set(requested)] as McpScope[];
+    const scopes = [...new Set(requested)];
 
     const request: ValidatedAuthorizationRequest = {
       client,
@@ -334,10 +340,15 @@ export class OAuthService {
       scopes,
       state: params.state ?? null,
       codeChallenge: params.code_challenge,
-      resource: this.resource,
+      resource,
     };
     const autoApprove = ctx.userId ? await this.priorConsentCovers(ctx.userId, request) : false;
     return { ok: true, request, consent: this.consentView(request, implicitScopes), autoApprove };
+  }
+
+  private canonicalMcpResource(input: string | undefined): string | null {
+    const target = canonicalizeResourceUri(input ?? this.resource);
+    return target === this.resource || target === this.issuer ? this.resource : null;
   }
 
   private consentView(req: ValidatedAuthorizationRequest, implicitScopes: boolean): ConsentView {
@@ -351,8 +362,7 @@ export class OAuthService {
         kind: WRITE_SCOPES.has(s) ? 'write' : 'read',
         defaultChecked: !implicitScopes || !WRITE_SCOPES.has(s),
       })),
-      riskSummary:
-        'This app can log meals and workouts (undoable). It cannot change your goals or delete data without your confirmation in Cadence.',
+      riskSummary: 'Tidemark records app activity and asks for your approval before applying goal changes or high-risk deletions.',
     };
   }
 
@@ -580,8 +590,8 @@ export class OAuthService {
     }
     if (rec.expiresAt.getTime() <= now.getTime()) throw new OAuthError('invalid_grant', 'Authorization code expired');
     if (field(form, 'redirect_uri') !== rec.redirectUri) throw new OAuthError('invalid_grant', 'redirect_uri mismatch');
-    const resource = field(form, 'resource') ?? this.resource;
-    if (canonicalizeResourceUri(resource) !== rec.resource) {
+    const resource = this.canonicalMcpResource(field(form, 'resource'));
+    if (resource === null || resource !== rec.resource) {
       throw new OAuthError('invalid_target', 'resource does not match the authorization request');
     }
     if (!rec.codeChallenge || !verifyPkceS256(field(form, 'code_verifier'), rec.codeChallenge)) {
@@ -606,8 +616,8 @@ export class OAuthService {
     if (rec.expiresAt.getTime() <= now.getTime()) throw new OAuthError('invalid_grant', 'Refresh token expired');
 
     // Validate request parameters BEFORE consuming, so a malformed request cannot burn a valid token.
-    const resource = field(form, 'resource') ?? this.resource;
-    if (canonicalizeResourceUri(resource) !== rec.resource) {
+    const resource = this.canonicalMcpResource(field(form, 'resource'));
+    if (resource === null || resource !== rec.resource) {
       throw new OAuthError('invalid_target', 'resource does not match the original grant');
     }
     const requested = field(form, 'scope');
