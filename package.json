@@ -41,6 +41,7 @@
     "db:seed": "tsx packages/db/src/seed.ts",
     "db:seed:catalog": "tsx packages/db/src/seed.ts --catalog-only",
     "auth:provision-owner": "tsx packages/app/src/cli/provision-owner.ts",
+    "auth:provision-user": "tsx packages/app/src/cli/provision-user.ts",
     "eval:ai": "tsx scripts/eval-ai.ts",
     "check:secrets": "node scripts/check-bundle-secrets.mjs"
   },

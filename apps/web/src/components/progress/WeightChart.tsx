@@ -1,5 +1,6 @@
 'use client';
 
+import { Plus } from 'lucide-react';
 import { useId, useMemo, useState, type CSSProperties } from 'react';
 import type { ProgressOverviewDto } from '../../lib/client/api';
 import { daysBetween, fmtDate, fmtTrim } from '../../lib/client/format';
@@ -20,7 +21,7 @@ const LAYERS: { key: Layer; label: string; tip: string }[] = [
  * Responsive weight chart: Kalman trend + confidence band + soft gradient wash + EWMA + raw weigh-ins.
  * Matches viewBox width 1:1 to measured CSS pixels so labels stay crisp and dots remain circular on phones.
  */
-export function WeightChart({ weight }: { weight: ProgressOverviewDto['weight'] }) {
+export function WeightChart({ weight, onOpenLog }: { weight: ProgressOverviewDto['weight']; onOpenLog?: () => void }) {
   const gradId = useId();
   const [wrapRef, measuredW] = useContainerWidth<HTMLDivElement>(880);
   const [on, setOn] = useState<Record<Layer, boolean>>({ band: true, ewma: true, raw: true });
@@ -49,8 +50,17 @@ export function WeightChart({ weight }: { weight: ProgressOverviewDto['weight'] 
 
   if (!model) {
     return (
-      <EmptyState title="Two weigh-ins start a trend">
-        Log your weight above or backfill a few days below.
+      <EmptyState
+        title="Two weigh-ins start a trend"
+        action={
+          onOpenLog ? (
+            <button type="button" className="btn btn-primary btn-sm tactile" onClick={onOpenLog}>
+              <Plus size={14} /> Log measurement
+            </button>
+          ) : undefined
+        }
+      >
+        Log your weight or backfill a few days to see the Kalman trend.
       </EmptyState>
     );
   }
@@ -75,8 +85,8 @@ export function WeightChart({ weight }: { weight: ProgressOverviewDto['weight'] 
   const rate = weight.rate_per_week;
 
   return (
-    <div className="panel px-3 py-4 sm:px-5 sm:py-5">
-      <div className="mb-4 flex flex-col gap-3 px-1 lg:flex-row lg:items-end lg:justify-between">
+    <div>
+      <div className="mb-5 flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
         <dl className="grid grid-cols-2 gap-x-6 gap-y-3 sm:flex sm:flex-wrap sm:items-end sm:gap-x-8">
           <div>
             <dt className="eyebrow !text-[10px]">Trend now</dt>
@@ -219,7 +229,7 @@ export function WeightChart({ weight }: { weight: ProgressOverviewDto['weight'] 
                       ) : (
                         <g key={o.measured_at}>
                           {hot ? <circle cx={ox} cy={oy} r={7.5} fill="var(--ink)" opacity={0.14} /> : null}
-                          <circle cx={ox} cy={oy} r={compact ? 2.8 : 3.3} fill="var(--elevated)" stroke={hot ? 'var(--ink)' : 'var(--ink-2)'} strokeWidth={1.5} />
+                          <circle cx={ox} cy={oy} r={compact ? 2.8 : 3.3} fill="var(--bg)" stroke={hot ? 'var(--ink)' : 'var(--ink-2)'} strokeWidth={1.5} />
                         </g>
                       );
                     })
@@ -228,7 +238,7 @@ export function WeightChart({ weight }: { weight: ProgressOverviewDto['weight'] 
                   <g>
                     <line x1={ax} x2={ax} y1={pad.t} y2={H - pad.b} stroke="var(--ink)" strokeWidth={1} opacity={0.35} />
                     <circle cx={ax} cy={y(at.value)} r={10} fill="var(--accent)" opacity={0.2} />
-                    <circle cx={ax} cy={y(at.value)} r={4.8} fill="var(--accent)" stroke="var(--elevated)" strokeWidth={2} />
+                    <circle cx={ax} cy={y(at.value)} r={4.8} fill="var(--accent)" stroke="var(--bg)" strokeWidth={2} />
                   </g>
                 ) : null}
               </>

@@ -115,8 +115,66 @@ describe('migrations', () => {
       `SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public' AND c.relkind = 'r' AND NOT c.relrowsecurity ORDER BY 1`,
     );
-    // Only the instance-level OAuth client registry is intentionally not tenant-scoped.
-    expect(rows.map((r) => r.relname)).toEqual(['mcp_oauth_clients']);
+    // 0012: even the instance-level OAuth client registry has RLS now — no public table is left unprotected.
+    expect(rows.map((r) => r.relname)).toEqual([]);
+  });
+});
+
+describe('Supabase Data API hardening (0012)', () => {
+  it('enables RLS on mcp_oauth_clients: cadence_app sees 0 rows without a user, and only clients it authorised with one', async () => {
+    const rls = await one<{ relrowsecurity: boolean }>(`SELECT relrowsecurity FROM pg_class WHERE oid = 'public.mcp_oauth_clients'::regclass`);
+    expect(rls.relrowsecurity).toBe(true);
+    const client = await one<{ id: string }>(
+      `INSERT INTO mcp_oauth_clients (client_id, registration_type, client_name, redirect_uris) VALUES ($1, 'dynamic', 'Schema test client', ARRAY['http://127.0.0.1:9/cb']) RETURNING id`,
+      [`schema-test-client-${process.pid}-${Date.now()}`],
+    );
+    await pool.query(
+      `INSERT INTO mcp_tokens (user_id, client_id, token_type, token_hash, family_id, scopes, resource, expires_at)
+       VALUES ($1, $2, 'access', gen_random_bytes(32), cadence_uuid_v7(), ARRAY['nutrition:read'], 'http://localhost:3000/api/mcp', now() + interval '1 hour')`,
+      [userA, client.id],
+    );
+    const visible = async (uid: string | null): Promise<number> => {
+      const c = await pool.connect();
+      try {
+        await c.query('BEGIN');
+        if (uid) await c.query(`SELECT set_config('cadence.user_id', $1, true)`, [uid]);
+        await c.query('SET LOCAL ROLE cadence_app');
+        return (await c.query<{ n: number }>(`SELECT count(*)::int AS n FROM mcp_oauth_clients`)).rows[0]!.n;
+      } finally {
+        await c.query('ROLLBACK').catch(() => {});
+        c.release();
+      }
+    };
+    expect(await visible(null)).toBe(0);
+    expect(await visible(userB)).toBe(0);
+    expect(await visible(userA)).toBe(1);
+    // The owning login role (system transactions: OAuth AS/RS) is unaffected.
+    expect((await one<{ n: number }>(`SELECT count(*)::int AS n FROM mcp_oauth_clients WHERE id = $1`, [client.id])).n).toBe(1);
+    // cadence_app can never write the registry.
+    const err = await pgError(`UPDATE mcp_oauth_clients SET client_name = 'pwned'`, [], async (c) => {
+      await c.query(`SELECT set_config('cadence.user_id', $1, true)`, [userA]);
+      await c.query('SET LOCAL ROLE cadence_app');
+    });
+    const after = await one<{ client_name: string }>(`SELECT client_name FROM mcp_oauth_clients WHERE id = $1`, [client.id]);
+    expect(err === null || err.code === '42501').toBe(true);
+    expect(after.client_name).toBe('Schema test client');
+  });
+
+  it('leaves Supabase anon / authenticated with no privileges on public or ops (skipped where the roles do not exist)', async () => {
+    const { rows: roles } = await pool.query<{ rolname: string }>(`SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated') ORDER BY 1`);
+    for (const { rolname } of roles) {
+      const priv = await one<{ tables: number; schema_usage: boolean; ops_usage: boolean }>(
+        `SELECT (SELECT count(*)::int FROM information_schema.role_table_grants WHERE grantee = $1 AND table_schema IN ('public', 'ops')) AS tables,
+                has_schema_privilege($1, 'public', 'USAGE') AS schema_usage,
+                has_schema_privilege($1, 'ops', 'USAGE') AS ops_usage`,
+        [rolname],
+      );
+      expect(priv.tables).toBe(0);
+      expect(priv.ops_usage).toBe(false);
+    }
+    // The migration itself is recorded (it ran cleanly on this cluster whether or not those roles exist).
+    const applied = await one<{ n: number }>(`SELECT count(*)::int AS n FROM ops._cadence_migrations WHERE name LIKE '0012_%'`);
+    expect(applied.n).toBe(1);
   });
 });
 

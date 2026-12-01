@@ -20,7 +20,10 @@ function undoFrom(res: unknown): UndoRef | null {
   return null;
 }
 
-/** Logged meal with inline, reversible edits. Every edit creates a new immutable revision server-side. */
+/**
+ * Logged meal with inline, reversible edits. Every edit creates a new immutable revision server-side.
+ * A quiet tonal block with hairline rows — no shadow, and nothing boxed inside it.
+ */
 export function MealCard({ entry }: { entry: MealEntryDto }) {
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
@@ -74,8 +77,8 @@ export function MealCard({ entry }: { entry: MealEntryDto }) {
   };
 
   return (
-    <article className="panel overflow-hidden">
-      <header className="flex items-center gap-3 border-b border-line py-2.5 pl-4 pr-2 sm:pl-5 sm:pr-3">
+    <article className="overflow-hidden rounded-xl border border-line/80 bg-elevated/70">
+      <header className="flex items-center gap-3 border-b border-line/70 py-2.5 pl-4 pr-2 sm:pl-5 sm:pr-3">
         <div className="min-w-0 flex-1">
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="text-[15px] font-semibold tracking-[-0.01em] text-ink">{entry.title ?? SLOT_LABEL[entry.meal_slot] ?? 'Meal'}</span>
@@ -106,7 +109,7 @@ export function MealCard({ entry }: { entry: MealEntryDto }) {
           {busy === 'entry' ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Trash2 size={14} aria-hidden />}
         </button>
       </header>
-      <ul className="divide-y divide-line">
+      <ul className="divide-y divide-line/70">
         {entry.items.map((item) => (
           <ItemRow key={item.id} item={item} busy={busy} nextRevision={entry.revision_number + 1} onRevise={revise} single={entry.items.length === 1} />
         ))}
@@ -219,7 +222,7 @@ function ItemRow({
 
       {/* Revision preview: before → after, nothing saved yet */}
       {dirty && grams !== null ? (
-        <div className="animate-enter mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl bg-accent-soft px-3 py-2">
+        <div className="animate-enter mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-2 border-l-2 border-accent pl-3">
           <span className="eyebrow !text-accent-ink">Preview · Rev #{nextRevision}</span>
           <span className="flex items-center gap-1.5 text-[12.5px] text-ink-2">
             <span className="num line-through decoration-ink-3">{fmt(item.grams)} g</span>
@@ -243,7 +246,7 @@ function ItemRow({
 
       {/* Cooked ↔ Raw swap */}
       {swap ? (
-        <div className="animate-enter mt-2.5 rounded-xl border border-line bg-surface px-3 py-2.5">
+        <div className="animate-enter mt-2.5 border-l-2 border-line-strong pl-3">
           <div className="flex items-center justify-between gap-2">
             <p className="eyebrow">
               Switch to {swap.target} · <span className="num">{fmt(item.grams)} g</span>
@@ -259,7 +262,7 @@ function ItemRow({
           ) : swap.options.length === 0 ? (
             <p className="mt-1.5 text-[12.5px] text-ink-3">No {swap.target} entry found.</p>
           ) : (
-            <ul className="mt-1.5 divide-y divide-line">
+            <ul className="mt-1.5 divide-y divide-line/70">
               {swap.options.map((opt) => {
                 const m = macrosFor(opt.per_100g as MacroLine, item.grams);
                 const delta = m.energy_kcal === null || item.nutrients.energy_kcal === null ? null : m.energy_kcal - item.nutrients.energy_kcal;

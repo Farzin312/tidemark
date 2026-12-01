@@ -82,7 +82,8 @@ export function useSession(): SessionState {
 
 /**
  * Root frame. Auth and OAuth pages render bare; every app route gets the persistent chrome —
- * navigation, the command pill, the sync badge and the Coach.
+ * navigation, the command pill, the sync badge and the Coach. The chrome is deliberately quiet: a tinted
+ * sidebar and soft hairlines, so each route's content reads as one open canvas (max 1080px) rather than a box.
  */
 export function ShellFrame({ children }: { children: ReactNode }) {
   const pathname = usePathname() ?? '/';
@@ -152,7 +153,7 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
   return (
     <div className={cx('min-h-dvh md:pl-[208px] lg:pl-[228px]', coach.open && coach.docked && 'xl:pr-[392px] 2xl:pr-[430px]')}>
       {/* ── Desktop sidebar */}
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-[208px] flex-col border-r border-line bg-bg md:flex lg:w-[228px]">
+      <aside className="fixed inset-y-0 left-0 z-40 hidden w-[208px] flex-col border-r border-line/70 bg-surface/40 md:flex lg:w-[228px]">
         <div className="flex items-center gap-2.5 px-5 pb-6 pt-6 lg:px-6">
           <Link href="/" aria-label="Tidemark — Today">
             <Wordmark />
@@ -170,7 +171,7 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
                     aria-current={on ? 'page' : undefined}
                     className={cx(
                       'flex h-10 items-center gap-3 rounded-xl px-3 text-[14px] font-medium transition-colors duration-150',
-                      on ? 'bg-surface text-ink' : 'text-ink-2 hover:bg-surface/60 hover:text-ink',
+                      on ? 'bg-elevated text-ink ring-1 ring-line/70' : 'text-ink-2 hover:bg-surface hover:text-ink',
                     )}
                   >
                     <item.icon size={19} tone={on ? 'terracotta' : 'ink'} active={on} />
@@ -181,13 +182,13 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
             })}
           </ul>
         </nav>
-        <div className="space-y-0.5 border-t border-line px-2.5 py-3 lg:px-3">
+        <div className="space-y-0.5 border-t border-line/70 px-2.5 py-3 lg:px-3">
           <Link
             href="/settings"
             aria-current={isActive('/settings') ? 'page' : undefined}
             className={cx(
               'flex h-10 items-center gap-3 rounded-xl px-3 text-[14px] font-medium transition-colors duration-150',
-              isActive('/settings') ? 'bg-surface text-ink' : 'text-ink-2 hover:bg-surface/60 hover:text-ink',
+              isActive('/settings') ? 'bg-elevated text-ink ring-1 ring-line/70' : 'text-ink-2 hover:bg-surface hover:text-ink',
             )}
           >
             <IconSettings size={19} tone={isActive('/settings') ? 'terracotta' : 'ink'} active={isActive('/settings')} /> Settings
@@ -197,8 +198,8 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
       </aside>
 
       {/* ── Top bar */}
-      <header className="safe-t sticky top-0 z-30 border-b border-line bg-bg/85 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-[1180px] items-center gap-2.5 px-4 md:px-6 lg:px-10">
+      <header className="safe-t sticky top-0 z-30 border-b border-line/65 bg-bg/85 backdrop-blur-md">
+        <div className="mx-auto flex h-14 max-w-[1080px] items-center gap-2.5 px-4 md:px-6 lg:px-10">
           <div className="flex shrink-0 items-center gap-2 md:hidden">
             <Link href="/" aria-label="Tidemark — Today">
               <Wordmark compact />
@@ -208,7 +209,7 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
           <button
             type="button"
             onClick={() => coach.setOpen(true)}
-            className="flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-full border border-line bg-surface/70 px-3.5 text-left text-[13.5px] text-ink-3 transition-colors duration-150 hover:border-line-strong hover:text-ink-2 md:max-w-[400px]"
+            className="flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-full border border-line/80 bg-surface/50 px-3.5 text-left text-[13.5px] text-ink-3 transition-colors duration-150 hover:border-line-strong hover:text-ink-2 md:max-w-[400px]"
             aria-label="Open Coach"
           >
             <IconSpark size={16} className="shrink-0" />
@@ -224,19 +225,19 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
           </div>
         </div>
         {status === 'unavailable' ? (
-          <p role="status" className="border-t border-line bg-surface px-4 py-1.5 text-center text-[12px] text-ink-2 md:px-6 lg:px-10">
+          <p role="status" className="border-t border-line/65 bg-surface/70 px-4 py-1.5 text-center text-[12px] text-ink-2 md:px-6 lg:px-10">
             Offline — API unreachable. Local calculators remain available.
           </p>
         ) : null}
       </header>
 
       {/* ── Page */}
-      <main id="main" className="mx-auto max-w-[1180px] px-4 pb-[calc(env(safe-area-inset-bottom)+132px)] pt-6 md:px-6 md:pb-24 md:pt-8 lg:px-10">
+      <main id="main" className="mx-auto max-w-[1080px] px-4 pb-[calc(env(safe-area-inset-bottom)+132px)] pt-6 md:px-6 md:pb-24 md:pt-9 lg:px-10">
         {children}
       </main>
 
       {/* ── Mobile tab bar */}
-      <nav aria-label="Primary" className="safe-b fixed inset-x-0 bottom-0 z-40 border-t border-line bg-bg/92 backdrop-blur-md md:hidden">
+      <nav aria-label="Primary" className="safe-b fixed inset-x-0 bottom-0 z-40 border-t border-line/70 bg-bg/92 backdrop-blur-md md:hidden">
         <ul className="mx-auto grid h-[58px] max-w-[520px] grid-cols-5">
           {TABS.map((item) => {
             const on = isActive(item.href);

@@ -108,12 +108,12 @@ export function StartCard({ overview, onStarted }: { overview: TrainingOverviewD
             <p className="text-[13px] text-ink-3">No planned exercises — log freely.</p>
           )}
           {lastDone ? (
-            <div className="mt-4 rounded-[4px] border border-dashed border-line p-3">
+            <div className="mt-4 border-t border-line pt-4">
               <p className="eyebrow !text-[10px]">Clone previous</p>
               <p className="mt-1 truncate text-[13px] text-ink-2">
                 {lastDone.title ?? 'Session'} · {fmtDate(lastDone.local_date)} · <span className="num">{lastDone.set_count}</span> sets
               </p>
-              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                 {[0, 2.5, 5].map((kg) => (
                   <button key={kg} type="button" data-on={overload === kg} className="pill num" onClick={() => setOverload(kg)}>
                     {kg === 0 ? 'same' : `+${kg} kg`}
@@ -171,15 +171,15 @@ export function MuscleSection({ overview, selected, onSelect }: { overview: Trai
   const daysSince = f ? daysBetween(f.date, today) : null;
 
   return (
-    <div className="grid gap-6 lg:grid-cols-12">
-      <div className="panel px-4 py-5 lg:col-span-5">
+    <div className="grid gap-8 lg:grid-cols-12">
+      <div className="rounded-2xl bg-surface/50 p-5 lg:col-span-5">
         <MuscleMap sets={load.sets} selected={selected} onSelect={onSelect} />
         <p className="mt-3 text-center text-[11.5px] text-ink-3">7-day working sets. Tap any group.</p>
       </div>
 
-      <div className="lg:col-span-7">
+      <div className="min-w-0 lg:col-span-7">
         {sel ? (
-          <div className="panel animate-enter px-5 py-5" key={sel}>
+          <div className="animate-enter border-t border-line pt-5 lg:border-l lg:border-t-0 lg:pl-7 lg:pt-1" key={sel}>
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="eyebrow">Inspecting</p>
@@ -189,7 +189,7 @@ export function MuscleSection({ overview, selected, onSelect }: { overview: Trai
                 <X size={15} />
               </button>
             </div>
-            <dl className="mt-4 grid grid-cols-3 gap-3">
+            <dl className="mt-5 grid grid-cols-3 gap-4 border-y border-line py-4">
               <Stat label="Sets · 7d">
                 <Num value={load.sets[sel]} />
               </Stat>
@@ -197,10 +197,10 @@ export function MuscleSection({ overview, selected, onSelect }: { overview: Trai
                 <Num value={load.volume[sel]} unit="kg" unknownTip="Primary mover volume not reported" />
               </Stat>
               <Stat label="Last trained">
-                <Num value={daysSince} unit={daysSince === 1 ? 'd ago' : 'd ago'} estimated why="Matched from your last five sessions" unknownTip={detail.loading ? 'Loading…' : 'Not in last five sessions'} />
+                <Num value={daysSince} unit="d ago" estimated why="Matched from your last five sessions" unknownTip={detail.loading ? 'Loading…' : 'Not in last five sessions'} />
               </Stat>
             </dl>
-            <p className="mt-3 text-[12.5px] leading-snug text-ink-2">
+            <p className="mt-4 text-[13px] leading-snug text-ink-2">
               {f ? (
                 <>
                   {fmtDate(f.date)} · {f.exercises.join(', ')}.{' '}
@@ -212,7 +212,7 @@ export function MuscleSection({ overview, selected, onSelect }: { overview: Trai
                 'No matching exercise in last five sessions.'
               )}
             </p>
-            <div className="mt-4 flex flex-wrap gap-2">
+            <div className="mt-5 flex flex-wrap gap-2">
               <button
                 type="button"
                 className="btn btn-primary tactile"
@@ -237,7 +237,7 @@ export function MuscleSection({ overview, selected, onSelect }: { overview: Trai
                 .sort((a, b) => load.sets[b] - load.sets[a])
                 .map((m) => (
                   <li key={m}>
-                    <button type="button" className="tactile flex w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left hover:bg-surface" onClick={() => onSelect(m)}>
+                    <button type="button" className="tactile flex w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left hover:bg-surface/70" onClick={() => onSelect(m)}>
                       <span className="w-[88px] shrink-0 text-[13.5px] font-medium sm:w-[92px]">{MUSCLE_LABEL[m]}</span>
                       <span className="relative h-2.5 flex-1 overflow-hidden rounded-full bg-sunken">
                         <span
@@ -252,7 +252,7 @@ export function MuscleSection({ overview, selected, onSelect }: { overview: Trai
                   </li>
                 ))}
             </ul>
-            <p className="mt-3 text-[12px] leading-snug text-ink-3">
+            <p className="mt-4 border-t border-line pt-3 text-[12px] leading-snug text-ink-3">
               <span className="num">{total}</span> working sets this week
               {load.other.length > 0 ? ` · ${load.other.map(([k, n]) => `${k.replace(/_/g, ' ')} ${n}`).join(', ')}` : ''}.
             </p>
@@ -323,7 +323,7 @@ export function CyclePlanner({ overview, onStarted }: { overview: TrainingOvervi
   }
 
   return (
-    <div className="grid items-start gap-6 md:grid-cols-12">
+    <div className="grid items-start gap-8 md:grid-cols-12">
       <div className="md:col-span-5">
         <CycleWheel
           days={template.days.map((d) => ({ position: d.cycle_position, name: d.name, focus: d.focus }))}
@@ -344,7 +344,7 @@ export function CyclePlanner({ overview, onStarted }: { overview: TrainingOvervi
         <p className="mt-2 text-center text-[11.5px] text-ink-3">Tap a segment to inspect.</p>
       </div>
 
-      <div className="min-w-0 md:col-span-7">
+      <div className="min-w-0 border-t border-line pt-6 md:col-span-7 md:border-l md:border-t-0 md:pl-8 md:pt-0">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div className="min-w-0">
             <p className="eyebrow">
@@ -548,7 +548,7 @@ function RotationForm({ template, onClose }: { template: Template | null; onClos
 
 const FLAG_ORDER: PrFlagKind[] = ['e1rm', 'load', 'reps_at_load', 'volume'];
 
-export function TrophyShelf({ overview, filter }: { overview: TrainingOverviewDto; filter: Muscle | null }) {
+export function TrophyShelf({ overview, filter, onClearFilter }: { overview: TrainingOverviewDto; filter: Muscle | null; onClearFilter?: () => void }) {
   const groups = useMemo(() => {
     const byExercise = new Map<string, { id: string; name: string; records: TrainingOverviewDto['personal_records']; latest: string }>();
     for (const pr of overview.personal_records) {
@@ -565,15 +565,30 @@ export function TrophyShelf({ overview, filter }: { overview: TrainingOverviewDt
 
   const shown = filter ? groups.filter((g) => groupsForExercise(g.name).includes(filter)) : groups;
   if (groups.length === 0) return <EmptyState title="No personal records yet">Beat your best e1RM, load, reps, or volume to earn a mark.</EmptyState>;
-  if (shown.length === 0) return <EmptyState title={`No records for ${filter ? MUSCLE_LABEL[filter].toLowerCase() : 'this filter'}`}>Clear the muscle filter to view all trophies.</EmptyState>;
+  if (shown.length === 0) {
+    return (
+      <EmptyState
+        title={`No records for ${filter ? MUSCLE_LABEL[filter].toLowerCase() : 'this filter'}`}
+        action={
+          onClearFilter ? (
+            <button type="button" className="btn btn-sm" onClick={onClearFilter}>
+              Show all records
+            </button>
+          ) : undefined
+        }
+      >
+        Clear the muscle filter to view all trophies.
+      </EmptyState>
+    );
+  }
 
   return (
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+    <div className="grid gap-x-8 gap-y-7 sm:grid-cols-2 lg:grid-cols-3">
       {shown.map((g) => {
         const trend = overview.e1rm_trends?.find((t) => t.exercise_id === g.id)?.points ?? [];
         const best = g.records.find((r) => r.flag === 'e1rm') ?? g.records[0];
         return (
-          <article key={g.id} className="panel tactile min-w-0 px-4 py-4">
+          <article key={g.id} className="min-w-0 border-t border-line pt-4">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <h4 className="truncate text-[14.5px] font-semibold text-ink">{g.name}</h4>
@@ -595,7 +610,7 @@ export function TrophyShelf({ overview, filter }: { overview: TrainingOverviewDt
             ) : null}
             <E1rmSpark points={trend} name={g.name} />
             {g.records.length > 1 ? (
-              <ul className="mt-2 flex flex-wrap gap-1.5">
+              <ul className="mt-2.5 flex flex-wrap gap-1.5">
                 {g.records
                   .filter((r) => r !== best)
                   .map((r) => (
@@ -669,12 +684,12 @@ function E1rmSpark({ points, name }: { points: readonly { date: string; e1rm_kg:
               style={{ ['--len' as string]: len } as CSSProperties}
             />
             {pts.map((p, i) => (
-              <circle key={i} cx={p.x} cy={p.y} r={2.4} fill="var(--elevated)" stroke="var(--gold)" strokeWidth={1.4} />
+              <circle key={i} cx={p.x} cy={p.y} r={2.4} fill="var(--bg)" stroke="var(--gold)" strokeWidth={1.4} />
             ))}
             {active !== null && pts[active] ? (
               <g>
                 <circle cx={pts[active].x} cy={pts[active].y} r={8} fill="var(--gold)" opacity={0.22} />
-                <circle cx={pts[active].x} cy={pts[active].y} r={3.8} fill="var(--gold)" stroke="var(--elevated)" strokeWidth={1.5} />
+                <circle cx={pts[active].x} cy={pts[active].y} r={3.8} fill="var(--gold)" stroke="var(--bg)" strokeWidth={1.5} />
               </g>
             ) : null}
           </>

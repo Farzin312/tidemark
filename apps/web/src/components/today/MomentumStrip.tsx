@@ -12,22 +12,34 @@ export interface MomentumDay {
 
 /**
  * Seven days at a glance. Terracotta ring = something was logged, gold core = a workout, shield = a recovery
- * day. There is no streak counter and nothing ever "breaks".
+ * day. There is no streak counter and nothing ever "breaks". Frameless: it sits directly on the canvas.
  */
-export function MomentumStrip({ days, today, onPick, selected }: { days: readonly MomentumDay[]; today: string; selected: string; onPick: (date: string) => void }) {
+export function MomentumStrip({
+  days,
+  today,
+  onPick,
+  selected,
+  className,
+}: {
+  days: readonly MomentumDay[];
+  today: string;
+  selected: string;
+  onPick: (date: string) => void;
+  className?: string;
+}) {
   const past = days.filter((d) => !d.future);
   const logged = past.filter((d) => d.logged).length;
   const workouts = past.filter((d) => d.workout).length;
 
   return (
-    <div className="panel px-4 py-4 sm:px-5">
+    <div className={className}>
       <div className="flex items-baseline justify-between gap-3">
-        <p className="text-[13px] text-ink-3">
-          <span className="num text-[20px] font-semibold tracking-[-0.03em] text-ink">{logged}</span>
-          <span className="num text-[14px]">/{past.length}</span> days logged
-        </p>
+        <p className="eyebrow">Momentum · 7 days</p>
         <p className="text-[12.5px] text-ink-3">
-          <span className="num font-semibold text-ink-2">{workouts}</span> workout{workouts === 1 ? '' : 's'}
+          <span className="num font-semibold text-ink">{logged}</span>
+          <span className="num">/{past.length}</span> logged
+          <span className="mx-1.5">·</span>
+          <span className="num font-semibold text-ink">{workouts}</span> workout{workouts === 1 ? '' : 's'}
         </p>
       </div>
 
@@ -48,7 +60,7 @@ export function MomentumStrip({ days, today, onPick, selected }: { days: readonl
                 data-tip={tip}
                 data-tip-align={i < 2 ? 'left' : i > 4 ? 'right' : undefined}
                 className={cx(
-                  'relative grid aspect-square w-full max-w-[44px] place-items-center rounded-full outline-offset-2 transition-transform duration-150 active:scale-95 sm:max-w-[56px] md:max-w-[62px]',
+                  'relative grid aspect-square w-full max-w-[44px] place-items-center rounded-full outline-offset-2 transition-transform duration-150 active:scale-95 sm:max-w-[48px]',
                   d.future && 'cursor-default opacity-50',
                 )}
               >
@@ -77,7 +89,7 @@ export function MomentumStrip({ days, today, onPick, selected }: { days: readonl
         })}
       </ol>
 
-      <ul className="mt-3.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-ink-3">
+      <ul className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-ink-3">
         <li className="flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 rounded-full border-2 border-accent" aria-hidden /> Logged
         </li>

@@ -2,33 +2,56 @@
 
 import type { SettingsDto } from '@cadence/contracts';
 import { Loader2 } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { api, notifyDataChanged, type ServerCoachMode, type SettingsPatch } from '../../../lib/client/api';
 import { toNumber } from '../../../lib/client/format';
 import { useApi } from '../../../lib/client/hooks';
 import { setPrefs, usePrefs, type Shell, type Theme } from '../../../lib/client/prefs';
-import { AccountSecurity, InvitesPanel, Row } from '../../../components/settings/Account';
+import { AccountSecurity, InvitesPanel, MembersPanel, Row } from '../../../components/settings/Account';
 import { McpPanel, ModelsPanel } from '../../../components/settings/Connections';
 import { ExportPanel, OutboxInspector } from '../../../components/settings/DataPanels';
 import { useSession } from '../../../components/shell/ShellFrame';
 import { useToast } from '../../../components/ui/Toast';
-import { cx, Field, Kbd, LoadError, PageHeader, SectionHead, Segmented, Skeleton, SkeletonRows } from '../../../components/ui/kit';
+import { cx, Field, Kbd, LoadError, PageHeader, Segmented, SkeletonRows, ViewTabs } from '../../../components/ui/kit';
 
 type Profile = SettingsDto['profile'];
 
-const NAV: { id: string; label: string; adminOnly?: boolean }[] = [
-  { id: 'profile', label: 'Profile' },
-  { id: 'units', label: 'Units' },
-  { id: 'appearance', label: 'Appearance' },
-  { id: 'coach', label: 'Coach' },
-  { id: 'models', label: 'AI models' },
-  { id: 'apps', label: 'Connected apps' },
-  { id: 'export', label: 'Export' },
-  { id: 'offline', label: 'Offline outbox' },
+/** Settings is six directed categories, one open at a time — never one long wall of sections. */
+type Category = 'general' | 'coach' | 'data' | 'account' | 'invites' | 'about';
+
+const CATEGORIES: { id: Category; label: string; adminOnly?: boolean }[] = [
+  { id: 'general', label: 'General' },
+  { id: 'coach', label: 'Coach & AI' },
+  { id: 'data', label: 'Data' },
   { id: 'account', label: 'Account' },
-  { id: 'invites', label: 'Invites', adminOnly: true },
+  { id: 'invites', label: 'Team & invites', adminOnly: true },
   { id: 'about', label: 'About' },
 ];
+
+/** Pre-category section anchors still resolve: they open the owning category and scroll to the section. */
+const LEGACY_ANCHORS: Record<string, Category> = {
+  profile: 'general',
+  units: 'general',
+  appearance: 'general',
+  models: 'coach',
+  apps: 'coach',
+  export: 'data',
+  offline: 'data',
+};
+
+interface Route {
+  category: Category;
+  /** A section inside the category to scroll to (legacy deep links only). */
+  anchor: string | null;
+}
+
+/** Only known ids are honoured; anything else in the hash is ignored. */
+function parseHash(hash: string): Route | null {
+  const raw = hash.replace(/^#/, '');
+  if (CATEGORIES.some((c) => c.id === raw)) return { category: raw as Category, anchor: null };
+  const owner = Object.hasOwn(LEGACY_ANCHORS, raw) ? LEGACY_ANCHORS[raw] : undefined;
+  return owner ? { category: owner, anchor: raw } : null;
+}
 
 const ACTIVITY: { value: NonNullable<Profile['activity_level']>; label: string; tip: string }[] = [
   { value: 'sedentary', label: 'Sedentary', tip: 'Desk job, little deliberate exercise' },
@@ -54,7 +77,25 @@ export default function SettingsPage() {
   const settings = useApi('settings', (signal) => api.settings.get(signal));
   const data = settings.data;
   const [saving, setSaving] = useState<string | null>(null);
-  const [activeNav, setActiveNav] = useState('profile');
+  const [route, setRoute] = useState<Route>({ category: 'general', anchor: null });
+
+  // The URL hash is the source of truth for the open category (`/settings#coach`), read after mount so the
+  // route stays statically renderable.
+  useEffect(() => {
+    const read = () => {
+      const next = parseHash(window.location.hash);
+      if (next) setRoute(next);
+    };
+    read();
+    window.addEventListener('hashchange', read);
+    return () => window.removeEventListener('hashchange', read);
+  }, []);
+
+  const select = useCallback((category: Category) => {
+    setRoute({ category, anchor: null });
+    window.history.replaceState(null, '', `#${category}`);
+    window.scrollTo({ top: 0 });
+  }, []);
 
   const save = async (key: string, patch: SettingsPatch, label: string) => {
     setSaving(key);
@@ -72,8 +113,18 @@ export default function SettingsPage() {
     }
   };
 
-  const isAdmin = data ? data.account.role === 'owner' || data.account.role === 'admin' : false;
-  const nav = NAV.filter((n) => !n.adminOnly || isAdmin);
+  const isOwner = data?.account.role === 'owner';
+  const isAdmin = data ? isOwner || data.account.role === 'admin' : false;
+  const categories = CATEGORIES.filter((c) => !c.adminOnly || isAdmin);
+  // A member who follows an `#invites` link lands on General instead of an empty view.
+  const active: Category = categories.some((c) => c.id === route.category) ? route.category : 'general';
+  const activeLabel = categories.find((c) => c.id === active)?.label ?? 'Settings';
+
+  // Legacy section anchors: once the category has rendered, bring the section into view.
+  const anchor = data ? route.anchor : null;
+  useEffect(() => {
+    if (anchor) document.getElementById(anchor)?.scrollIntoView({ block: 'start' });
+  }, [anchor]);
 
   return (
     <div>
@@ -87,82 +138,86 @@ export default function SettingsPage() {
       />
 
       {settings.initial ? (
-        <div className="space-y-6">
-          <Skeleton className="h-[260px] w-full rounded-3xl" />
-          <SkeletonRows rows={5} />
-        </div>
+        <SkeletonRows rows={6} />
       ) : !data ? (
         <LoadError error={settings.error} what="your settings" onRetry={settings.reload} />
       ) : (
-        <div className="grid gap-8 lg:grid-cols-[190px_1fr] lg:gap-10">
-          <nav
-            aria-label="Settings sections"
-            className="no-scrollbar sticky top-[56px] z-20 -mx-4 flex gap-1.5 overflow-x-auto border-b border-line bg-bg/92 px-4 py-2 backdrop-blur-md lg:top-24 lg:mx-0 lg:block lg:self-start lg:space-y-0.5 lg:overflow-visible lg:border-0 lg:bg-transparent lg:px-0 lg:py-0 lg:backdrop-blur-none"
-          >
-            {nav.map((n) => {
-              const on = activeNav === n.id;
-              return (
-                <a
-                  key={n.id}
-                  href={`#${n.id}`}
-                  onClick={() => setActiveNav(n.id)}
-                  className={cx(
-                    'shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors lg:block',
-                    on ? 'bg-surface text-ink' : 'text-ink-2 hover:bg-surface/60 hover:text-ink',
-                  )}
-                >
-                  {n.label}
-                </a>
-              );
-            })}
-          </nav>
+        <div className="grid gap-x-10 gap-y-6 lg:grid-cols-[176px_minmax(0,1fr)]">
+          {/* Phones and tablets: the underline tab bar, pinned under the header */}
+          <div className="sticky top-[56px] z-20 -mx-4 bg-bg/92 px-4 backdrop-blur-md md:-mx-6 md:px-6 lg:hidden">
+            <ViewTabs label="Settings categories" value={active} onChange={select} options={categories.map((c) => ({ value: c.id, label: c.label }))} />
+          </div>
 
-          <div className="min-w-0 space-y-12">
-            <Section id="profile" index="01" title="Profile">
-              <ProfileForm key={data.account.user_id} profile={data.profile} busy={saving === 'profile'} onSave={(patch) => save('profile', patch, 'Profile saved')} />
-            </Section>
+          {/* Desktop: the same tabs as a sticky rail */}
+          <CategoryRail categories={categories} active={active} onSelect={select} />
 
-            <Section id="units" index="02" title="Units">
-              <UnitsPanel profile={data.profile} saving={saving} onSave={(key, profile, label) => void save(key, { profile }, label)} />
-            </Section>
-
-            <Section id="appearance" index="03" title="Appearance">
-              <AppearancePanel onMirror={(ui) => void api.settings.patch({ ui }).catch(() => undefined)} />
-            </Section>
-
-            <Section id="coach" index="04" title="Coach">
-              <CoachPanel preferences={data.preferences} saving={saving} onSave={(key, patch, label) => void save(key, patch, label)} />
-            </Section>
-
-            <Section id="models" index="05" title="AI models">
-              <ModelsPanel />
-            </Section>
-
-            <Section id="apps" index="06" title="Connected apps">
-              <McpPanel publicUrl={data.instance.public_url || (typeof window !== 'undefined' ? window.location.origin : '')} />
-            </Section>
-
-            <Section id="export" index="07" title="Export">
-              <ExportPanel />
-            </Section>
-
-            <Section id="offline" index="08" title="Offline outbox">
-              <OutboxInspector />
-            </Section>
-
-            <Section id="account" index="09" title="Account & security">
-              <AccountSecurity account={data.account} username={session.user?.username ?? null} isDemo={session.user?.is_demo === true} />
-            </Section>
-
-            {isAdmin ? (
-              <Section id="invites" index="10" title="Multi-user & invites">
-                <InvitesPanel instance={data.instance} />
-              </Section>
+          <div role="tabpanel" aria-label={activeLabel} key={active} className="animate-enter min-w-0">
+            {active === 'general' ? (
+              <>
+                <Group id="profile" title="Profile" sub="Who you are, and the inputs behind your starting energy estimate.">
+                  <ProfileForm key={data.account.user_id} profile={data.profile} busy={saving === 'profile'} onSave={(patch) => save('profile', patch, 'Profile saved')} />
+                </Group>
+                <Group id="units" title="Units" sub="Applies across supported views.">
+                  <UnitsPanel profile={data.profile} saving={saving} onSave={(key, profile, label) => void save(key, { profile }, label)} />
+                </Group>
+                <Group id="appearance" title="Appearance">
+                  <AppearancePanel onMirror={(ui) => void api.settings.patch({ ui }).catch(() => undefined)} />
+                </Group>
+              </>
             ) : null}
 
-            <Section id="about" index={isAdmin ? '11' : '10'} title="About">
-              <AboutPanel data={data} />
-            </Section>
+            {active === 'coach' ? (
+              <>
+                <Group id="coach-preferences" title="Coach" sub="How the Coach behaves when you ask or log.">
+                  <CoachPanel preferences={data.preferences} saving={saving} onSave={(key, patch, label) => void save(key, patch, label)} />
+                </Group>
+                <Group id="models" title="AI models" sub="Bring your own model. Local grammar works without one.">
+                  <ModelsPanel />
+                </Group>
+                <Group id="apps" title="Connected apps" sub="MCP clients that can read or log on your behalf.">
+                  <McpPanel publicUrl={data.instance.public_url || (typeof window !== 'undefined' ? window.location.origin : '')} />
+                </Group>
+              </>
+            ) : null}
+
+            {active === 'data' ? (
+              <>
+                <Group id="export" title="Export" sub="Your data, in open formats.">
+                  <ExportPanel />
+                </Group>
+                <Group id="offline" title="Offline outbox" sub="Changes made offline wait here until they sync.">
+                  <OutboxInspector />
+                </Group>
+              </>
+            ) : null}
+
+            {active === 'account' ? (
+              <Group title="Account & security">
+                <AccountSecurity account={data.account} username={session.user?.username ?? null} isDemo={session.user?.is_demo === true} />
+              </Group>
+            ) : null}
+
+            {active === 'invites' ? (
+              <>
+                <Group title="Access">
+                  <AccessSummary instance={data.instance} />
+                </Group>
+                <Group title="Invites" sub={isOwner ? 'Invite a member or an admin. Each link works once.' : 'Invite a member. Each link works once.'}>
+                  <InvitesPanel instance={data.instance} isOwner={isOwner} />
+                </Group>
+                {isOwner ? (
+                  <Group title="Members" sub="Everyone with an account on this instance.">
+                    <MembersPanel currentUserId={data.account.user_id} />
+                  </Group>
+                ) : null}
+              </>
+            ) : null}
+
+            {active === 'about' ? (
+              <Group title="About">
+                <AboutPanel data={data} />
+              </Group>
+            ) : null}
           </div>
         </div>
       )}
@@ -170,10 +225,52 @@ export default function SettingsPage() {
   );
 }
 
-function Section({ id, index, title, sub, children }: { id: string; index: string; title: string; sub?: string; children: ReactNode }) {
+/** The desktop category rail: a vertical tab list with the same underline grammar turned on its side. */
+function CategoryRail({ categories, active, onSelect }: { categories: readonly { id: Category; label: string }[]; active: Category; onSelect: (category: Category) => void }) {
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const at = categories.findIndex((c) => c.id === active);
+    const last = categories.length - 1;
+    const to = event.key === 'ArrowDown' ? (at >= last ? 0 : at + 1) : event.key === 'ArrowUp' ? (at <= 0 ? last : at - 1) : event.key === 'Home' ? 0 : event.key === 'End' ? last : -1;
+    const next = categories[to];
+    if (!next) return;
+    event.preventDefault();
+    onSelect(next.id);
+    event.currentTarget.querySelector<HTMLElement>(`[data-category="${next.id}"]`)?.focus();
+  };
   return (
-    <section id={id} aria-label={title} className="scroll-mt-32 lg:scroll-mt-24">
-      <SectionHead index={index} title={title} sub={sub} />
+    <div role="tablist" aria-label="Settings categories" aria-orientation="vertical" onKeyDown={onKeyDown} className="sticky top-24 hidden self-start border-l border-line lg:block">
+      {categories.map((c) => {
+        const on = c.id === active;
+        return (
+          <button
+            key={c.id}
+            type="button"
+            role="tab"
+            aria-selected={on}
+            tabIndex={on ? 0 : -1}
+            data-category={c.id}
+            onClick={() => onSelect(c.id)}
+            className={cx(
+              '-ml-px flex min-h-9 w-full items-center border-l-2 pl-3.5 pr-2 text-left text-[13.5px] font-semibold transition-colors duration-150',
+              on ? 'border-accent text-ink' : 'border-transparent text-ink-3 hover:text-ink',
+            )}
+          >
+            {c.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** One titled band inside a category. Bands are separated by a hairline only — never framed. */
+function Group({ id, title, sub, children }: { id?: string; title: string; sub?: string; children: ReactNode }) {
+  return (
+    <section id={id} aria-label={title} className="band scroll-mt-32 py-8 first:border-t-0 first:pt-0 last:pb-0 lg:scroll-mt-24">
+      <header className="mb-5">
+        <h2 className="text-[16px] font-semibold tracking-[-0.015em] text-ink">{title}</h2>
+        {sub ? <p className="mt-0.5 text-[12.5px] leading-snug text-ink-3">{sub}</p> : null}
+      </header>
       {children}
     </section>
   );
@@ -220,7 +317,6 @@ function ProfileForm({ profile, busy, onSave }: { profile: Profile; busy: boolea
 
   return (
     <form
-      className="panel px-4 py-5 sm:px-5"
       onSubmit={(e) => {
         e.preventDefault();
         void submit();
@@ -246,7 +342,7 @@ function ProfileForm({ profile, busy, onSave }: { profile: Profile; busy: boolea
         </Field>
       </div>
 
-      <div className="mt-4 grid gap-4 sm:grid-cols-2">
+      <div className="mt-5 grid gap-x-4 gap-y-5 sm:grid-cols-2">
         <div>
           <span className="label">Sex (energy equation)</span>
           <Segmented
@@ -283,7 +379,7 @@ function ProfileForm({ profile, busy, onSave }: { profile: Profile; busy: boolea
       </div>
 
       {error ? <p className="mt-3 text-[12.5px] text-err">{error}</p> : null}
-      <div className="mt-5 flex items-center justify-between gap-3 border-t border-line pt-4">
+      <div className="mt-6 flex items-center justify-between gap-3">
         <p className="text-[11.5px] text-ink-3">{dirty ? 'Unsaved changes' : 'Up to date'}</p>
         <button type="submit" className="btn btn-primary tactile" disabled={!dirty || busy || birthBad || heightBad}>
           {busy ? <Loader2 size={14} className="animate-spin" /> : null} Save profile
@@ -300,11 +396,11 @@ function UnitsPanel({ profile, saving, onSave }: { profile: Profile; saving: str
     s === 'metric' ? { unit_system: s, body_weight_unit: 'kg', load_unit: 'kg', length_unit: 'cm', distance_unit: 'km' } : { unit_system: s, body_weight_unit: 'lb', load_unit: 'lb', length_unit: 'in', distance_unit: 'mi' };
 
   return (
-    <div className="panel px-4 py-5 sm:px-5">
+    <div>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
         <div>
-          <p className="text-[14px] font-semibold text-ink">System preset</p>
-          <p className="text-[12px] text-ink-3">Applies across supported views.</p>
+          <p className="text-[13.5px] font-medium text-ink">System preset</p>
+          <p className="text-[11.5px] text-ink-3">Sets every unit below at once.</p>
         </div>
         <Segmented
           label="Unit system"
@@ -400,10 +496,10 @@ function AppearancePanel({ onMirror }: { onMirror: (ui: { shell?: Shell; theme?:
   };
 
   return (
-    <div className="panel px-4 py-5 sm:px-5">
+    <div>
       <span className="label">Today layout</span>
       <div role="radiogroup" aria-label="Layout shell" className="grid gap-3 sm:grid-cols-2">
-        <ShellCard on={prefs.shell === 'atelier'} name="Atelier" blurb="Dashboard of dials, cards, and charts." onPick={() => pickShell('atelier')}>
+        <ShellCard on={prefs.shell === 'atelier'} name="Atelier" blurb="One horizon, then a view at a time." onPick={() => pickShell('atelier')}>
           <rect x={6} y={6} width={50} height={22} rx={4} fill="currentColor" opacity={0.75} />
           <rect x={60} y={6} width={34} height={22} rx={4} fill="currentColor" opacity={0.3} />
           <rect x={6} y={32} width={27} height={22} rx={4} fill="currentColor" opacity={0.3} />
@@ -435,7 +531,7 @@ function AppearancePanel({ onMirror }: { onMirror: (ui: { shell?: Shell; theme?:
       </div>
 
       <details className="mt-5 hidden border-t border-line pt-4 sm:block">
-        <summary className="eyebrow cursor-pointer list-none flex items-center justify-between">
+        <summary className="eyebrow flex cursor-pointer list-none items-center justify-between">
           <span>Keyboard shortcuts</span>
           <span className="text-[11px] font-medium normal-case tracking-normal text-ink-3">Show</span>
         </summary>
@@ -456,7 +552,7 @@ function AppearancePanel({ onMirror }: { onMirror: (ui: { shell?: Shell; theme?:
 
 function ShellCard({ on, name, blurb, onPick, children }: { on: boolean; name: string; blurb: string; onPick: () => void; children: ReactNode }) {
   return (
-    <button type="button" role="radio" aria-checked={on} onClick={onPick} className={cx('tactile flex items-center gap-3.5 rounded-2xl border px-3.5 py-3 text-left transition-colors', on ? 'border-accent bg-accent-soft/40' : 'border-line hover:border-line-strong')}>
+    <button type="button" role="radio" aria-checked={on} onClick={onPick} className={cx('tactile flex items-center gap-3.5 rounded-xl border px-3.5 py-3 text-left transition-colors', on ? 'border-accent bg-accent-soft/40' : 'border-line/80 hover:border-line-strong')}>
       <svg viewBox="0 0 100 60" className={cx('h-[54px] w-[90px] shrink-0 rounded-lg bg-surface', on ? 'text-accent' : 'text-ink-3')} aria-hidden>
         {children}
       </svg>
@@ -494,7 +590,7 @@ function CoachPanel({ preferences, saving, onSave }: { preferences: SettingsDto[
   const waterBad = water !== null && water.trim() !== '' && (waterN === null || !Number.isInteger(waterN) || waterN < 500 || waterN > 10000);
 
   return (
-    <div className="panel px-4 py-5 sm:px-5">
+    <div>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-[13.5px] font-medium text-ink">Default mode</p>
         <select
@@ -532,7 +628,7 @@ function CoachPanel({ preferences, saving, onSave }: { preferences: SettingsDto[
           disabled={saving === 'coach_auto'}
           onClick={() => onSave('coach_auto', { preferences: { 'agent.auto_execute_tier1': !auto } }, !auto ? 'Auto-log enabled' : 'Coach will ask first')}
           className={cx(
-            'relative inline-flex h-[26px] w-[44px] shrink-0 items-center rounded-full border transition-colors duration-200 ease-out focus-visible:outline-none disabled:opacity-50',
+            'relative inline-flex h-[26px] w-[44px] shrink-0 items-center rounded-full border transition-colors duration-200 ease-out disabled:opacity-50',
             auto ? 'border-accent bg-accent' : 'border-line-strong bg-sunken',
           )}
         >
@@ -569,12 +665,33 @@ function CoachPanel({ preferences, saving, onSave }: { preferences: SettingsDto[
   );
 }
 
+// ─────────────────────────────────────────────────────────────── team & invites
+
+/** How people get onto this instance, in one line. */
+function AccessSummary({ instance }: { instance: SettingsDto['instance'] }) {
+  const multi = instance.mode === 'multi_user';
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+      <span className={cx('chip', multi ? 'chip-accent' : 'chip-dashed')}>{multi ? 'Invite-only' : 'Single-user'}</span>
+      <p className="min-w-0 text-[13px] leading-snug text-ink-2">
+        {multi ? (
+          'New accounts need an invite from an owner or admin. There is no public sign-up.'
+        ) : (
+          <>
+            One account on this instance. Set <code className="num text-[12px] text-ink">CADENCE_MODE=multi_user</code> to invite others.
+          </>
+        )}
+      </p>
+    </div>
+  );
+}
+
 // ─────────────────────────────────────────────────────────────── about
 
 function AboutPanel({ data }: { data: SettingsDto }) {
   const i = data.instance;
   return (
-    <div className="panel px-4 py-5 sm:px-5">
+    <div>
       <dl className="divide-y divide-line">
         <Row label="Product">
           Tidemark <span className="num text-ink-3">{i.version}</span>

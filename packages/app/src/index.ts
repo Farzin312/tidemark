@@ -18,6 +18,7 @@ export {
   type AuthStatusDto,
   type CurrentUser,
   type InviteSummary,
+  type ManagedUserSummary,
   type ResolvedSession,
   type SessionIssue,
 } from './auth';

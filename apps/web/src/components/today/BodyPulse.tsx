@@ -18,8 +18,11 @@ const TDEE_METHOD: Record<string, string> = {
   energy_balance: 'From your intake and weight trend',
 };
 
-/** Body pulse: raw weigh-ins (hollow dots) against the smoothed trend, plus the expenditure estimate. */
-export function BodyPulse({ body, progress }: { body: TodayDashboardDto['body'] | null; progress: ApiState<ProgressOverviewDto> }) {
+/**
+ * Body pulse: raw weigh-ins (hollow dots) against the smoothed trend, plus the expenditure estimate.
+ * Frameless — it sits on the open canvas under whatever hairline its parent draws.
+ */
+export function BodyPulse({ body, progress, className }: { body: TodayDashboardDto['body'] | null; progress: ApiState<ProgressOverviewDto>; className?: string }) {
   const coach = useCoach();
   const p = progress.data;
   const unit = p?.weight.unit ?? 'kg';
@@ -39,7 +42,7 @@ export function BodyPulse({ body, progress }: { body: TodayDashboardDto['body'] 
   };
 
   return (
-    <div className="panel px-5 py-5 sm:px-6">
+    <div className={className}>
       <div className="grid grid-cols-[1fr_auto] items-start gap-4">
         <div className="min-w-0">
           <p className="eyebrow">Trend weight</p>
@@ -68,7 +71,7 @@ export function BodyPulse({ body, progress }: { body: TodayDashboardDto['body'] 
               />
             )}
           </p>
-          <button type="button" className="btn btn-quiet btn-sm mt-2 max-w-full" onClick={askWhy}>
+          <button type="button" className="btn btn-quiet btn-sm -mr-2 mt-1.5 max-w-full" onClick={askWhy}>
             <IconSpark size={15} /> <span className="truncate">Explain</span>
           </button>
         </div>

@@ -1,7 +1,7 @@
 'use client';
 
 import type { GoalDto, GoalOverviewDto } from '@cadence/contracts';
-import { Check, Loader2, X } from 'lucide-react';
+import { ArrowRight, Check, Loader2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { api, notifyDataChanged } from '../../lib/client/api';
 import { fmt, fmtDate, fmtRelative, fmtTrim, signed, titleCase } from '../../lib/client/format';
@@ -59,7 +59,7 @@ const channelOf = (by: GoalDto['proposed_by']) => (by === 'agent' ? 'agent' : by
 
 export function Proposals({ proposals, highlight }: { proposals: Proposal[]; highlight: string | null }) {
   return (
-    <ul className="space-y-4">
+    <ul className="space-y-6">
       {proposals.map((p) => (
         <ProposalCard key={p.id} proposal={p} highlighted={highlight === p.id} />
       ))}
@@ -105,7 +105,7 @@ function ProposalCard({ proposal: p, highlighted }: { proposal: Proposal; highli
   };
 
   return (
-    <li ref={ref} className={cx('panel scroll-mt-28 px-4 py-5 transition-shadow sm:px-5', highlighted && 'ring-2 ring-accent')}>
+    <li ref={ref} className={cx('scroll-mt-28 border-l-2 border-accent pl-4 transition-colors sm:pl-5', highlighted && 'rounded-r-xl bg-accent-soft/40 py-3.5 pr-4')}>
       <div className="flex flex-wrap items-center gap-2">
         <ChannelBadge channel={channelOf(p.proposed_by)} />
         <span className="chip chip-attn">Needs review</span>
@@ -113,11 +113,11 @@ function ProposalCard({ proposal: p, highlighted }: { proposal: Proposal; highli
           {fmtRelative(p.created_at)} · starts {fmtDate(p.effective_from, { weekday: false })}
         </span>
       </div>
-      <h3 className="mt-3 text-[18px] font-semibold tracking-[-0.02em] text-ink sm:text-[19px]">
+      <h3 className="mt-2.5 text-[18px] font-semibold tracking-[-0.02em] text-ink sm:text-[19px]">
         {KIND_LABEL[p.kind]}
         {changed.length > 0 ? <span className="font-normal text-ink-3"> · {changed.length} change{changed.length === 1 ? '' : 's'}</span> : null}
       </h3>
-      {p.rationale ? <p className="mt-2 max-w-[68ch] border-l-2 border-accent pl-3 text-[13.5px] leading-relaxed text-ink-2">{p.rationale}</p> : null}
+      {p.rationale ? <p className="mt-1.5 max-w-[68ch] text-[13.5px] leading-relaxed text-ink-2">{p.rationale}</p> : null}
 
       {rows.length > 0 ? (
         <div className="mt-4">
@@ -162,7 +162,7 @@ function ProposalCard({ proposal: p, highlighted }: { proposal: Proposal; highli
       )}
 
       {p.safety_notes.length > 0 ? (
-        <ul className="mt-4 space-y-1.5 rounded-xl border border-attn/50 px-3.5 py-3">
+        <ul className="mt-4 space-y-1.5 border-l-2 border-attn pl-3">
           {p.safety_notes.map((note) => (
             <li key={note} className="text-[12.5px] leading-snug text-attn">
               {note}
@@ -171,8 +171,12 @@ function ProposalCard({ proposal: p, highlighted }: { proposal: Proposal; highli
         </ul>
       ) : null}
 
-      {error ? <InlineError error={error} /> : null}
-      <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line pt-4">
+      {error ? (
+        <div className="mt-3">
+          <InlineError error={error} />
+        </div>
+      ) : null}
+      <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line pt-3.5">
         <button type="button" className="btn btn-primary tactile" disabled={busy !== null} onClick={() => void decide('accept')}>
           {busy === 'accept' ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />} Accept
         </button>
@@ -189,7 +193,7 @@ function ProposalCard({ proposal: p, highlighted }: { proposal: Proposal; highli
 
 // ─────────────────────────────────────────────────────────────── active + history
 
-export function ActiveGoals({ overview }: { overview: GoalOverviewDto }) {
+export function ActiveGoals({ overview, onNavigate }: { overview: GoalOverviewDto; onNavigate?: (tab: 'pace' | 'targets') => void }) {
   const toast = useToast();
   const training = overview.active.find((g) => g.kind === 'training_frequency') ?? null;
   const [busy, setBusy] = useState<number | null>(null);
@@ -208,20 +212,25 @@ export function ActiveGoals({ overview }: { overview: GoalOverviewDto }) {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-8">
       {overview.active.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-line-strong px-4 py-5 text-[13.5px] text-ink-2">No active goals yet. Set targets above.</p>
+        <div className="border-y border-line py-6">
+          <p className="text-[14px] text-ink-2">No active goals yet. Start by modeling a weight pace or dialing in daily macros.</p>
+        </div>
       ) : (
-        <ul className="grid gap-4 sm:grid-cols-2">
+        <ul className="divide-y divide-line border-y border-line">
           {overview.active.map((g) => (
-            <li key={g.id} className="panel min-w-0 px-5 py-4">
-              <div className="flex items-center justify-between gap-2">
+            <li key={g.id} className="min-w-0 py-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="eyebrow">{KIND_LABEL[g.kind]}</p>
-                <ChannelBadge channel={channelOf(g.proposed_by)} />
+                <div className="flex items-center gap-2.5">
+                  <ChannelBadge channel={channelOf(g.proposed_by)} />
+                  <span className="text-[11px] text-ink-3">Since {fmtDate(g.effective_from, { year: true })}</span>
+                </div>
               </div>
-              <p className="num mt-2 text-[17px] font-semibold leading-snug text-ink">{goalParts(g).join(' · ') || '—'}</p>
+              <p className="num mt-2 text-[18px] font-semibold leading-snug text-ink sm:text-[19px]">{goalParts(g).join(' · ') || '—'}</p>
               {g.progress_fraction !== null ? (
-                <div className="mt-3">
+                <div className="mt-3 max-w-[420px]">
                   <div className="mb-1 flex justify-between text-[11px] text-ink-3">
                     <span>Progress · est.</span>
                     <span className="num">~{Math.round(g.progress_fraction * 100)}%</span>
@@ -229,15 +238,36 @@ export function ActiveGoals({ overview }: { overview: GoalOverviewDto }) {
                   <Meter value={g.progress_fraction} max={1} tone="ok" height={5} label={`${KIND_LABEL[g.kind]} progress`} />
                 </div>
               ) : null}
-              {g.rationale ? <p className="mt-3 text-[12.5px] leading-snug text-ink-3">{g.rationale}</p> : null}
-              <p className="mt-3 text-[11px] text-ink-3">Since {fmtDate(g.effective_from, { year: true })}</p>
+              {g.rationale ? <p className="mt-2.5 max-w-[64ch] text-[12.5px] leading-snug text-ink-3">{g.rationale}</p> : null}
             </li>
           ))}
         </ul>
       )}
 
-      <div className="panel flex flex-wrap items-center justify-between gap-4 px-5 py-4">
-        <p className="eyebrow">Sessions per week</p>
+      {onNavigate ? (
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+          <button
+            type="button"
+            className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-accent-ink transition-opacity hover:opacity-80"
+            onClick={() => onNavigate('pace')}
+          >
+            Model weight pace <ArrowRight size={14} aria-hidden />
+          </button>
+          <button
+            type="button"
+            className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-accent-ink transition-opacity hover:opacity-80"
+            onClick={() => onNavigate('targets')}
+          >
+            Edit macro targets <ArrowRight size={14} aria-hidden />
+          </button>
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap items-center justify-between gap-4 border-t border-line pt-6">
+        <div>
+          <p className="eyebrow">Sessions per week</p>
+          <p className="mt-1 text-[12.5px] text-ink-3">Weekly strength frequency target.</p>
+        </div>
         <div role="radiogroup" aria-label="Sessions per week" className="flex flex-wrap gap-1.5">
           {[1, 2, 3, 4, 5, 6, 7].map((n) => (
             <button
@@ -258,7 +288,7 @@ export function ActiveGoals({ overview }: { overview: GoalOverviewDto }) {
       </div>
 
       {overview.history.length > 0 ? (
-        <details>
+        <details className="border-t border-line pt-5">
           <summary className="cursor-pointer text-[12.5px] font-semibold text-ink-2">Earlier goals · {overview.history.length}</summary>
           <ul className="mt-3 divide-y divide-line border-y border-line">
             {overview.history.map((g) => (

@@ -104,8 +104,8 @@ export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: Mac
   });
 
   return (
-    <div className="grid gap-6 lg:grid-cols-12">
-      <div className="panel flex min-w-0 flex-col items-center px-5 py-6 lg:col-span-5">
+    <div className="grid gap-8 lg:grid-cols-12">
+      <div className="flex min-w-0 flex-col items-center lg:col-span-5">
         <div
           className="surface-luminous relative w-full max-w-[236px]"
           style={
@@ -150,11 +150,11 @@ export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: Mac
           </svg>
         </div>
 
-        <ul className="mt-4 grid w-full grid-cols-3 gap-2">
+        <ul className="mt-5 grid w-full grid-cols-3 divide-x divide-line border-t border-line pt-4">
           {PARTS.map((p) => (
             <li
               key={p.key}
-              className={cx('min-w-0 rounded-xl border border-line px-2 py-2 text-center transition-colors', hover === p.key && 'border-line-strong bg-surface')}
+              className={cx('min-w-0 px-2 py-1 text-center transition-colors', hover === p.key && 'rounded-lg bg-surface/60')}
               onPointerEnter={() => setHover(p.key)}
               onPointerLeave={() => setHover(null)}
             >
@@ -180,7 +180,7 @@ export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: Mac
         ) : null}
       </div>
 
-      <div className="panel min-w-0 px-5 py-5 lg:col-span-7">
+      <div className="min-w-0 border-t border-line pt-6 lg:col-span-7 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
         <div className="mb-4">
           <AiPrefill example="Target 2350 kcal & 180g protein" onPlan={prefill} />
         </div>
@@ -256,7 +256,7 @@ export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: Mac
           foot={['15%', 'of energy', '45%']}
         />
 
-        <div className="mt-5 flex flex-wrap items-end justify-between gap-3 rounded-xl bg-surface px-4 py-3">
+        <div className="mt-5 flex flex-wrap items-end justify-between gap-3 rounded-xl bg-surface/60 px-4 py-3">
           <div>
             <p className="text-[10.5px] font-bold uppercase tracking-[0.1em] text-ink-3">Carbs · remainder</p>
             <p className="num mt-0.5 text-[22px] font-semibold leading-none text-ink">

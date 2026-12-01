@@ -78,19 +78,48 @@ export function assertSameOrigin(req: Request, publicUrl: string): void {
   throw new AppError('CSRF_ORIGIN_MISMATCH', 'Cross-origin request rejected', 403);
 }
 
-/** Extract trusted client IP: platform headers (`x-vercel-forwarded-for`, `cf-connecting-ip`, `fly-client-ip`), else `x-real-ip`, else rightmost trusted hop in `x-forwarded-for`. */
-export function clientIpOf(req: Request): string {
-  for (const h of ['x-vercel-forwarded-for', 'cf-connecting-ip', 'fly-client-ip', 'x-real-ip']) {
-    const val = req.headers.get(h)?.split(',')[0]?.trim();
-    if (val) return val.slice(0, 64);
-  }
+/** Rightmost trusted hop of `X-Forwarded-For` (honours `CADENCE_TRUSTED_PROXY_HOPS`, default 1), or null. */
+function forwardedForHop(req: Request): string | null {
   const fwd = req.headers.get('x-forwarded-for');
-  if (!fwd) return 'local';
+  if (!fwd) return null;
   const parts = fwd.split(',').map((s) => s.trim()).filter(Boolean);
-  if (parts.length === 0) return 'local';
+  if (parts.length === 0) return null;
   const rawHops = Number(process.env.CADENCE_TRUSTED_PROXY_HOPS ?? '1');
   const hops = Number.isFinite(rawHops) && rawHops >= 1 ? Math.floor(rawHops) : 1;
-  return (parts[Math.max(0, parts.length - hops)] ?? 'local').slice(0, 64);
+  return (parts[Math.max(0, parts.length - hops)] ?? '').slice(0, 64) || null;
+}
+
+/** First value of a single-valued client-IP header, or null. */
+function headerIp(req: Request, name: string): string | null {
+  return req.headers.get(name)?.split(',')[0]?.trim().slice(0, 64) || null;
+}
+
+/**
+ * Trusted client IP for rate limiting and audit hashing. Platform headers are honoured ONLY on the platform that
+ * sets them — anywhere else a client could send `x-vercel-forwarded-for` / `cf-connecting-ip` / `fly-client-ip`
+ * itself and rotate its rate-limit identity (MED-3):
+ *
+ *   - `CADENCE_CLIENT_IP_HEADER=<name>` (e.g. `cf-connecting-ip` behind Cloudflare): exactly that header;
+ *     `x-forwarded-for` uses the rightmost trusted hop.
+ *   - Vercel (`VERCEL=1`): `x-vercel-forwarded-for` → `x-real-ip` → rightmost `x-forwarded-for` hop.
+ *   - Fly.io (`FLY_APP_NAME`): `fly-client-ip` → `x-real-ip` → rightmost `x-forwarded-for` hop.
+ *   - Docker / Railway / bare Node / dev: rightmost `x-forwarded-for` hop (`CADENCE_TRUSTED_PROXY_HOPS`) → `x-real-ip`.
+ *
+ * Falls back to `'local'` when no usable header is present.
+ */
+export function clientIpOf(req: Request): string {
+  const configured = process.env.CADENCE_CLIENT_IP_HEADER?.trim().toLowerCase();
+  if (configured) {
+    if (configured === 'x-forwarded-for') return forwardedForHop(req) ?? 'local';
+    return headerIp(req, configured) ?? 'local';
+  }
+  if (process.env.VERCEL === '1') {
+    return headerIp(req, 'x-vercel-forwarded-for') ?? headerIp(req, 'x-real-ip') ?? forwardedForHop(req) ?? 'local';
+  }
+  if (process.env.FLY_APP_NAME) {
+    return headerIp(req, 'fly-client-ip') ?? headerIp(req, 'x-real-ip') ?? forwardedForHop(req) ?? 'local';
+  }
+  return forwardedForHop(req) ?? headerIp(req, 'x-real-ip') ?? 'local';
 }
 
 /** `{ ok: false, error }` JSON envelope with the error's status and headers (`Retry-After`, `X-RateLimit-*`). */

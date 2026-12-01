@@ -112,8 +112,8 @@ export function WeightCone({
   const targetLabelY = targetY - 7 < pad.t + 12 ? Math.min(H - pad.b - 6, targetY + 14) : Math.max(pad.t + 12, targetY - 7);
 
   return (
-    <div className="grid gap-6 lg:grid-cols-12">
-      <div className="panel min-w-0 px-3 py-4 sm:px-5 lg:col-span-8">
+    <div className="grid gap-8 lg:grid-cols-12">
+      <div className="min-w-0 lg:col-span-8">
         <div ref={wrapRef} className="w-full">
           {cone && target !== null && !targetBad ? (
             <ScrubChart
@@ -186,18 +186,18 @@ export function WeightCone({
                       strokeDashoffset={0}
                       style={{ ['--len' as string]: planLen } as CSSProperties}
                     />
-                    <circle cx={x(0)} cy={y(start)} r={4.5} fill="var(--elevated)" stroke="var(--ink)" strokeWidth={2} />
+                    <circle cx={x(0)} cy={y(start)} r={4.5} fill="var(--bg)" stroke="var(--ink)" strokeWidth={2} />
                     {cone.weeksToGoal !== null && cone.weeksToGoal <= horizon ? (
                       <g>
                         <circle cx={x(cone.weeksToGoal)} cy={targetY} r={10} fill="var(--ok)" opacity={0.2} />
-                        <circle cx={x(cone.weeksToGoal)} cy={targetY} r={5} fill="var(--ok)" stroke="var(--elevated)" strokeWidth={2} />
+                        <circle cx={x(cone.weeksToGoal)} cy={targetY} r={5} fill="var(--ok)" stroke="var(--bg)" strokeWidth={2} />
                       </g>
                     ) : null}
                     {at ? (
                       <g>
                         <line x1={x(at.week)} x2={x(at.week)} y1={pad.t} y2={H - pad.b} stroke="var(--ink)" opacity={0.35} />
                         <circle cx={x(at.week)} cy={y(at.plan)} r={9} fill="var(--accent)" opacity={0.22} />
-                        <circle cx={x(at.week)} cy={y(at.plan)} r={4.5} fill="var(--accent)" stroke="var(--elevated)" strokeWidth={2} />
+                        <circle cx={x(at.week)} cy={y(at.plan)} r={4.5} fill="var(--accent)" stroke="var(--bg)" strokeWidth={2} />
                       </g>
                     ) : null}
                   </>
@@ -223,8 +223,8 @@ export function WeightCone({
         </ul>
       </div>
 
-      <div className="min-w-0 lg:col-span-4">
-        <div className="panel px-5 py-5">
+      <div className="min-w-0 border-t border-line pt-6 lg:col-span-4 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
+        <div>
           <div className="mb-3">
             <AiPrefill example="Reach 76 kg at 0.4 kg/week" onPlan={prefill} />
           </div>
@@ -295,7 +295,7 @@ export function WeightCone({
 
           {suggested !== null && direction !== 0 ? (
             <button type="button" className="btn btn-sm tactile mt-4 w-full" onClick={() => onUseEnergy(suggested)} title="Estimated expenditure plus daily energy gap">
-              Use ~{fmt(suggested)} kcal in macro builder
+              Use ~{fmt(suggested)} kcal in targets
             </button>
           ) : null}
           {error ? <InlineError error={error} /> : null}

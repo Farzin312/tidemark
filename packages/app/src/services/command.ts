@@ -332,7 +332,7 @@ async function runByom(deps: CommandDeps, ctx: ActorContext, input: CommandInput
   const now = deps.now();
   const setup = await deps.db.withUserTransaction(ctx.userId, async (tx) => {
     const profile = await getProfileInfo(tx);
-    const connection = await resolveConnection(tx, deps.keyring, connectionId);
+    const connection = await resolveConnection(tx, deps.keyring, connectionId, deps.config);
     let history: ChatMessage[] | null = null;
     if (input.parent_run_id) {
       const p = await tx.query<{ plan_json: { messages?: ChatMessage[] } | null }>(`SELECT plan_json FROM agent_runs WHERE id = $1 AND user_id = $2`, [input.parent_run_id, tx.userId]);
@@ -360,7 +360,7 @@ async function runByom(deps: CommandDeps, ctx: ActorContext, input: CommandInput
     { role: 'system', content: `${buildSystemPrompt(context, registry, setup.capabilities.tools === false)}\n\n${MODE_HINTS[coachMode]}\n${COMPOUND_HINT}` },
     ...(input.history ?? []).map((m): ChatMessage => (m.role === 'user' ? { role: 'user', content: m.content } : { role: 'assistant', content: m.content })),
   ];
-  const provider = createChatProvider({ connection: setup.connection, fetchFn: modelFetch(deps.config) });
+  const provider = createChatProvider({ connection: setup.connection, fetchFn: modelFetch(deps.config, setup.connection) });
   const agentCtx: ActorContext = { userId: ctx.userId, actor: 'agent', channel: 'agent', agentRunId: setup.runId, ...(ctx.requestId ? { requestId: ctx.requestId } : {}) };
   const started = Date.now();
   let result: AgentRunResult;

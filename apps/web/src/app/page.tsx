@@ -21,11 +21,14 @@ import { FuelActions, FuelDial, HydrationBar, MacroColumns, MealSlotBar } from '
 import { MomentumStrip, weekEnding, type MomentumDay } from '../components/today/MomentumStrip';
 import { TrainingCard } from '../components/today/TrainingCard';
 import { Num, TotalNum } from '../components/ui/Num';
-import { EmptyState, LoadError, PageHeader, SectionHead, Skeleton, SkeletonRows } from '../components/ui/kit';
+import { EmptyState, LoadError, PageHeader, Skeleton, SkeletonRows, ViewTabs } from '../components/ui/kit';
 import { useToast } from '../components/ui/Toast';
 
 const LOGGED_KINDS = new Set(['meal_logged', 'meal_revised', 'weight_logged', 'measurement_logged', 'cardio_logged', 'sets_logged', 'workout_finished']);
 const WORKOUT_KINDS = new Set(['workout_finished', 'cardio_logged']);
+
+/** The three directed views under Today's horizon. One is open at a time. */
+type TodayView = 'fuel' | 'body' | 'activity';
 
 export default function TodayPage() {
   const mounted = useMounted();
@@ -38,6 +41,7 @@ export default function TodayPage() {
   const toast = useToast();
   const router = useRouter();
   const [repeating, setRepeating] = useState(false);
+  const [tab, setTab] = useState<TodayView>('fuel');
 
   const dash = useApi(date ? `today:${date}` : null, (s) => api.today(date ?? '', s));
   const hydration = useApi(date ? `hydration:${date}` : null, (s) => api.hydration.get(date ?? '', s));
@@ -114,9 +118,24 @@ export default function TodayPage() {
   const pendingInbox = (inbox.data ?? []).filter((i) => i.status === 'pending' || i.status === 'delivered' || i.status === 'read');
   const pick = (day: string) => setPicked(day === today ? null : day);
   const more = 'inline-flex min-h-9 items-center gap-1 text-[12.5px] font-semibold text-ink-2 transition-colors hover:text-ink';
+  const loggedMeals = view ? view.nutrition.meals.filter((m) => m.status === 'active').length : 0;
+  // The split used by the horizon and the views under it: content | hairline | content.
+  const split = 'grid gap-y-6 @3xl/today:grid-cols-[minmax(0,1.25fr)_1fr] @3xl/today:gap-x-8';
+  const splitAside = 'min-w-0 border-t border-line pt-6 @3xl/today:border-l @3xl/today:border-t-0 @3xl/today:pl-8 @3xl/today:pt-0';
+
+  const warnings =
+    view && view.warnings.length > 0 ? (
+      <ul className="mb-6 flex flex-wrap gap-1.5">
+        {view.warnings.map((w, i) => (
+          <li key={i} className="chip !h-auto !whitespace-normal !py-1" data-tip={w.code} data-tip-align="left">
+            {w.message}
+          </li>
+        ))}
+      </ul>
+    ) : null;
 
   return (
-    <div className="@container">
+    <div className="@container/today">
       <PageHeader
         eyebrow={
           <>
@@ -152,32 +171,24 @@ export default function TodayPage() {
         }
       />
 
-      <QuickLogBar context="today" date={date} className="mb-6" />
-
-      {view && view.warnings.length > 0 ? (
-        <ul className="-mt-2 mb-6 flex flex-wrap gap-1.5">
-          {view.warnings.map((w, i) => (
-            <li key={i} className="chip !h-auto !whitespace-normal !py-1" data-tip={w.code} data-tip-align="left">
-              {w.message}
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      <QuickLogBar context="today" date={date} className="mb-8" />
 
       {shell === 'chronicle' ? (
-        <div className="grid gap-x-6 gap-y-8 @4xl:grid-cols-12">
-          <div className="min-w-0 @4xl:col-span-8">
-            {view ? (
-              <ChronicleStream dash={view} hydration={hydration.data} cardio={cardioWeek.data?.activities ?? []} now={now} onLog={compose} onBulk={openBulk} />
-            ) : dash.error ? (
-              <LoadError error={dash.error} what="this day" onRetry={dash.reload} />
-            ) : (
-              <SkeletonRows rows={5} />
-            )}
-          </div>
-          <aside className="min-w-0 space-y-5 @4xl:col-span-4">
-            <div className="panel px-5 py-4">
-              <dl className="grid grid-cols-2 gap-x-4 gap-y-4">
+        <>
+          {warnings}
+          <div className="grid gap-y-8 @4xl/today:grid-cols-12 @4xl/today:gap-x-8">
+            <div className="min-w-0 @4xl/today:col-span-8">
+              {view ? (
+                <ChronicleStream dash={view} hydration={hydration.data} cardio={cardioWeek.data?.activities ?? []} now={now} onLog={compose} onBulk={openBulk} />
+              ) : dash.error ? (
+                <LoadError error={dash.error} what="this day" onRetry={dash.reload} />
+              ) : (
+                <SkeletonRows rows={5} />
+              )}
+            </div>
+            {/* Summary rail: hairline-separated bands beside the stream, never cards. */}
+            <aside aria-label="Day summary" className="min-w-0 border-t border-line pt-6 @4xl/today:col-span-4 @4xl/today:border-l @4xl/today:border-t-0 @4xl/today:pl-8 @4xl/today:pt-0">
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-4 pb-5">
                 <Ledger label="Eaten">{view ? <TotalNum totals={view.nutrition.totals} code="energy_kcal" /> : <Num value={null} unknownTip="Not loaded" />}</Ledger>
                 <Ledger label="Left">
                   <Num value={view?.nutrition.remaining.energy_kcal ?? null} unknownTip="No target, or energy unknown" />
@@ -187,81 +198,96 @@ export default function TodayPage() {
                   <Num value={hydration.data?.total_ml ?? null} unit="ml" unknownTip="Not loaded" />
                 </Ledger>
               </dl>
-              <div className="mt-4 border-t border-line pt-4">
+              <div className="band">
                 <HydrationBar date={date} hydration={hydration} />
               </div>
-              <div className="mt-4 border-t border-line pt-4">
+              <div className="band">
                 <FuelActions onBulkAdd={openBulk} onRepeat={() => void repeatYesterday()} repeating={repeating} />
               </div>
-            </div>
-            <BodyPulse body={view?.body ?? null} progress={progress} />
-          </aside>
-        </div>
+              <BodyPulse body={view?.body ?? null} progress={progress} className="band !pb-0" />
+            </aside>
+          </div>
+        </>
       ) : (
-        <div className="grid gap-x-6 gap-y-8 @4xl:grid-cols-12">
-          <section className="min-w-0 @4xl:col-span-7" aria-label="Fuel and hydration">
-            <SectionHead
-              title="Fuel"
-              aside={
-                <Link href={`/nutrition?date=${date}`} className={more}>
-                  Diary <ArrowRight size={13} aria-hidden />
-                </Link>
-              }
-            />
-            <div className="panel @container px-5 py-6 sm:px-7">
+        <>
+          {/* ── Hero horizon: fuel on the left, what is next on the right. Open canvas, one hairline between. */}
+          <section aria-label="Today at a glance" className={split}>
+            <div className="min-w-0">
               {view ? (
-                <div className="grid items-center gap-x-8 gap-y-6 @md:grid-cols-[minmax(0,236px)_1fr] @2xl:grid-cols-[minmax(0,272px)_1fr]">
-                  <FuelDial nutrition={view.nutrition} size={272} />
-                  <div className="min-w-0 space-y-6">
-                    <MacroColumns nutrition={view.nutrition} />
-                    <MealSlotBar meals={view.nutrition.meals} target={view.nutrition.targets?.energy_kcal ?? null} />
-                  </div>
+                <div className="grid items-center gap-x-8 gap-y-6 @md/today:grid-cols-[minmax(0,236px)_1fr] @3xl/today:grid-cols-1">
+                  <FuelDial nutrition={view.nutrition} size={264} />
+                  <MacroColumns nutrition={view.nutrition} />
                 </div>
               ) : dash.error ? (
                 <LoadError error={dash.error} what="today's fuel" onRetry={dash.reload} />
               ) : (
-                <div className="grid items-center gap-x-8 gap-y-6 @md:grid-cols-[minmax(0,236px)_1fr]">
+                <div className="grid items-center gap-x-8 gap-y-6 @md/today:grid-cols-[minmax(0,236px)_1fr] @3xl/today:grid-cols-1">
                   <Skeleton className="mx-auto aspect-square w-full max-w-[236px] !rounded-full" />
-                  <SkeletonRows rows={3} />
+                  <SkeletonRows rows={2} />
                 </div>
               )}
-              <div className="mt-6 border-t border-line pt-5">
-                <HydrationBar date={date} hydration={hydration} />
-              </div>
-              <div className="mt-5 border-t border-line pt-5">
-                <FuelActions onBulkAdd={openBulk} onRepeat={() => void repeatYesterday()} repeating={repeating} />
-              </div>
+            </div>
+            <div className={splitAside}>
+              <TrainingCard training={view?.training ?? null} overview={training} cardio={view?.cardio ?? null} cardioWeek={cardioWeek} date={date} />
+              <MomentumStrip days={momentum} today={today} selected={date} onPick={pick} className="mt-5 border-t border-line pt-4" />
             </div>
           </section>
 
-          <div className="grid min-w-0 content-start gap-x-6 gap-y-8 @2xl:grid-cols-2 @4xl:col-span-5 @4xl:grid-cols-1">
-            <section className="min-w-0" aria-label="Momentum">
-              <SectionHead title="Momentum" />
-              <MomentumStrip days={momentum} today={today} selected={date} onPick={pick} />
-            </section>
-            <section className="min-w-0" aria-label="Training">
-              <SectionHead title="Training" />
-              <TrainingCard training={view?.training ?? null} overview={training} cardio={view?.cardio ?? null} cardioWeek={cardioWeek} date={date} />
-            </section>
-          </div>
+          {/* ── Directed views: one open at a time */}
+          <ViewTabs
+            className="mt-9"
+            label="Today views"
+            value={tab}
+            onChange={setTab}
+            options={[
+              { value: 'fuel', label: 'Fuel & water' },
+              { value: 'body', label: 'Body & trend' },
+              { value: 'activity', label: 'Activity', badge: pendingInbox.length > 0 ? pendingInbox.length : undefined, badgeTone: 'attn' },
+            ]}
+          />
 
-          <section className="min-w-0 @4xl:col-span-7" aria-label="Body and expenditure">
-            <SectionHead title="Body" />
-            <BodyPulse body={view?.body ?? null} progress={progress} />
-          </section>
+          {tab === 'fuel' ? (
+            <div role="tabpanel" aria-label="Fuel and water" className="animate-enter pt-6">
+              {warnings}
+              <div className={split}>
+                <div className="min-w-0">
+                  <div className="mb-3 flex items-center justify-between gap-3">
+                    <p className="eyebrow">By meal</p>
+                    <Link href={`/nutrition?date=${date}`} className={more}>
+                      Diary <ArrowRight size={13} aria-hidden />
+                    </Link>
+                  </div>
+                  {view ? (
+                    <>
+                      <MealSlotBar meals={view.nutrition.meals} target={view.nutrition.targets?.energy_kcal ?? null} />
+                      {loggedMeals === 0 ? <p className="mt-3 text-[12.5px] text-ink-3">Nothing logged {isToday ? 'yet' : 'on this day'}. Type a meal above, or bulk add.</p> : null}
+                    </>
+                  ) : dash.error ? (
+                    <LoadError error={dash.error} what="meals" onRetry={dash.reload} compact />
+                  ) : (
+                    <SkeletonRows rows={2} />
+                  )}
+                </div>
+                <div className={splitAside}>
+                  <HydrationBar date={date} hydration={hydration} />
+                </div>
+              </div>
+              <div className="band mt-6 !pb-0">
+                <FuelActions onBulkAdd={openBulk} onRepeat={() => void repeatYesterday()} repeating={repeating} />
+              </div>
+            </div>
+          ) : null}
 
-          <section className="min-w-0 @4xl:col-span-5" aria-label="Activity">
-            <SectionHead
-              title="Activity"
-              aside={
-                <Link href="/activity" className={more}>
-                  All <ArrowRight size={13} aria-hidden />
-                </Link>
-              }
-            />
-            <div className="panel px-5 py-2 sm:px-6">
+          {tab === 'body' ? (
+            <div role="tabpanel" aria-label="Body and trend" className="animate-enter pt-6">
+              <BodyPulse body={view?.body ?? null} progress={progress} />
+            </div>
+          ) : null}
+
+          {tab === 'activity' ? (
+            <div role="tabpanel" aria-label="Activity" className="animate-enter pt-2">
               {inbox.error && !inbox.data ? (
-                <div className="py-3">
+                <div className="pt-4">
                   <LoadError error={inbox.error} what="the inbox" onRetry={inbox.reload} compact />
                 </div>
               ) : pendingInbox.length > 0 ? (
@@ -274,21 +300,24 @@ export default function TodayPage() {
               {view ? (
                 view.recent_activity.length > 0 ? (
                   <ul className="[&>li:first-child]:border-t-0">
-                    {view.recent_activity.slice(0, 5).map((item) => (
+                    {view.recent_activity.slice(0, 6).map((item) => (
                       <ReceiptRow key={item.id} item={item} now={now} dense />
                     ))}
                   </ul>
                 ) : (
-                  <div className="py-4">
-                    <EmptyState title="No activity yet">Logged actions appear here with quick Undo.</EmptyState>
-                  </div>
+                  <EmptyState title="No activity yet">Logged actions appear here with quick Undo.</EmptyState>
                 )
               ) : dash.error ? null : (
-                <SkeletonRows rows={3} className="py-3" />
+                <SkeletonRows rows={3} className="pt-4" />
               )}
+              <div className="mt-2 border-t border-line pt-2">
+                <Link href="/activity" className={more}>
+                  All activity <ArrowRight size={13} aria-hidden />
+                </Link>
+              </div>
             </div>
-          </section>
-        </div>
+          ) : null}
+        </>
       )}
     </div>
   );

@@ -10,11 +10,17 @@
  *   OWNER_PASSWORD      required   ≥ 12 characters (hashed with Argon2id; never logged)
  *   OWNER_DISPLAY_NAME  optional
  *   OWNER_TIMEZONE      optional   IANA zone (default UTC on create)
+ *   OWNER_EMAIL_VERIFIED optional  `true` marks the email verified (you control the mailbox). Required for a Gmail
+ *                                  owner who also wants "Sign in with Google" to auto-link to this password account.
+ *   OWNER_UNLINK_GOOGLE optional   `true` clears any linked Google identity
+ *   OWNER_GOOGLE_SUB    optional   pin a specific Google subject
  *
  * Behaviour (one system transaction under the shared bootstrap advisory lock):
  *   - no owner yet  → create the owner + profile
- *   - owner exists  → update its username/email/password, re-activate it, clear the lockout, and bump
- *                     `session_epoch` (signs out every device), then update the profile name/timezone
+ *   - owner exists  → update its username/email/password, re-activate it, clear the lockout, bump `session_epoch`
+ *                     (signs out every device) AND revoke every active MCP token, then update the profile
+ *                     name/timezone. A changed email resets verification (and unlinks Google) unless
+ *                     OWNER_EMAIL_VERIFIED=true re-asserts it.
  *   - another account already uses the requested username/email → abort without changes
  * Appends a `system` audit record and prints a non-secret summary.
  */
@@ -32,6 +38,8 @@ export interface ProvisionOwnerInput {
   timezone?: string | undefined;
   unlinkGoogle?: boolean | undefined;
   googleSub?: string | null | undefined;
+  /** Mark the email verified (`OWNER_EMAIL_VERIFIED=true`). */
+  emailVerified?: boolean | undefined;
 }
 
 export interface ProvisionOwnerResult {
@@ -85,22 +93,25 @@ export async function provisionOwner(pool: Pool, raw: ProvisionOwnerInput): Prom
         username: input.username,
         passwordHash,
         role: 'owner',
+        emailVerified: raw.emailVerified === true && input.email !== null,
         ...(input.displayName ? { displayName: input.displayName } : {}),
         timezone: input.timezone ?? 'UTC',
       });
-      await identityRepo.appendSystemAudit(tx, created.id, { actorType: 'system', action: 'auth.provision_owner', metadata: { action: 'created', via: 'cli' } });
+      await identityRepo.appendSystemAudit(tx, created.id, { actorType: 'system', action: 'auth.provision_owner', metadata: { action: 'created', via: 'cli', email_verified: raw.emailVerified === true && input.email !== null } });
       return { userId: created.id, action: 'created' as const, username: input.username };
     }
 
     const emailChanged = Boolean(input.email && owner.email && input.email !== owner.email.toLowerCase());
     const clearGoogle = raw.unlinkGoogle === true || emailChanged;
     const explicitGoogleSub = raw.googleSub?.trim() || null;
+    const verifyEmail = raw.emailVerified === true;
 
     const updated = await tx.query<{ username: string | null }>(
       `UPDATE users
           SET username = coalesce($2::citext, username),
               email = coalesce($3::citext, email),
-              email_verified_at = CASE WHEN $5 THEN NULL ELSE email_verified_at END,
+              email_verified_at = CASE WHEN $8 THEN (CASE WHEN $5 THEN now() ELSE coalesce(email_verified_at, now()) END)
+                                       WHEN $5 THEN NULL ELSE email_verified_at END,
               google_sub = CASE WHEN $6::text IS NOT NULL THEN $6 ELSE CASE WHEN $7 THEN NULL ELSE google_sub END END,
               password_hash = $4,
               status = 'active',
@@ -110,8 +121,10 @@ export async function provisionOwner(pool: Pool, raw: ProvisionOwnerInput): Prom
               session_epoch = session_epoch + 1
         WHERE id = $1
         RETURNING username::text AS username`,
-      [owner.id, input.username, input.email, passwordHash, emailChanged, explicitGoogleSub, clearGoogle],
+      [owner.id, input.username, input.email, passwordHash, emailChanged, explicitGoogleSub, clearGoogle, verifyEmail],
     );
+    // Sessions die with the epoch bump; MCP tokens are independent bearer credentials and must be revoked too.
+    const mcp = await tx.query(`UPDATE mcp_tokens SET revoked_at = now(), revoked_reason = 'password_change' WHERE user_id = $1 AND revoked_at IS NULL`, [owner.id]);
     const profile = await tx.query(
       `UPDATE profiles SET display_name = coalesce($2, display_name), timezone = coalesce($3, timezone) WHERE user_id = $1`,
       [owner.id, input.displayName, input.timezone],
@@ -122,7 +135,7 @@ export async function provisionOwner(pool: Pool, raw: ProvisionOwnerInput): Prom
     await identityRepo.appendSystemAudit(tx, owner.id, {
       actorType: 'system',
       action: 'auth.provision_owner',
-      metadata: { action: 'updated', via: 'cli', sessions_revoked: true, google_unlinked: clearGoogle && !explicitGoogleSub },
+      metadata: { action: 'updated', via: 'cli', sessions_revoked: true, mcp_tokens_revoked: mcp.rowCount ?? 0, google_unlinked: clearGoogle && !explicitGoogleSub, email_verified: verifyEmail },
     });
     return { userId: owner.id, action: 'updated' as const, username: updated.rows[0]?.username ?? null };
   });
@@ -139,6 +152,7 @@ async function main(): Promise<void> {
     timezone: env.OWNER_TIMEZONE,
     unlinkGoogle: /^(1|true|yes)$/i.test(env.OWNER_UNLINK_GOOGLE ?? ''),
     googleSub: env.OWNER_GOOGLE_SUB?.trim() || undefined,
+    emailVerified: /^(1|true|yes)$/i.test(env.OWNER_EMAIL_VERIFIED ?? ''),
   };
   const pool = createPool({ max: 1, applicationName: 'cadence-provision-owner' });
   try {

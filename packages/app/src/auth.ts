@@ -1,12 +1,19 @@
 /**
  * Authentication: Argon2id passwords, JWE-sealed session cookies (HttpOnly, SameSite=Lax, Path=/, Secure outside
- * local http dev), lockout after repeated failures, email-or-username login, the demo owner login, registration
- * (first owner / invite) and invitations. Session validity is tied to `users.session_epoch` so sign-out-everywhere
- * and password changes revoke every cookie.
+ * local http dev), email-or-username login, the demo login, registration (first owner / invite), invitations and
+ * owner-only user management. Session validity is tied to `users.session_epoch` so sign-out-everywhere and password
+ * changes revoke every cookie (sign-out-everywhere also revokes MCP tokens).
+ *
+ * Brute force: failed attempts are counted per (identifier, client IP) pair in `ops.rate_limit_buckets`
+ * (`auth:login_pair`, 5 / 15 min, HMAC-keyed subject). The pair bucket is checked BEFORE the account lookup, so real
+ * and unknown identifiers return the identical 429 and an attacker on one IP cannot lock the owner out of their own
+ * network. A per-account backstop (`MAX_DISTRIBUTED_FAILED` = 25 failures → 15-minute lock, answered with the generic
+ * 401) caps distributed credential stuffing.
  *
  * Bootstrap: creating the first (owner) account takes `pg_advisory_xact_lock(BOOTSTRAP_LOCK_KEY)` — shared with Google
- * sign-up and the `auth:provision-owner` CLI — and fails closed in production without a setup token.
+ * sign-up and the `auth:provision-owner` CLI — and outside `development` fails closed without a setup token.
  */
+import { createHmac, hkdfSync } from 'node:crypto';
 import { z } from 'zod/v4';
 import {
   deriveSessionKey,
@@ -22,10 +29,11 @@ import {
   verifyPassword,
   type SessionCookieOptions,
 } from '@cadence/crypto';
-import { DEMO_EMAIL, identityRepo, type ScopedDb, type SystemTx } from '@cadence/db';
+import { DEMO_EMAIL, identityRepo, mcpRepo, rateLimitRepo, type ScopedDb, type SystemTx } from '@cadence/db';
 import type { AppConfig, AppEnv } from './config';
 import { isValidTimezone } from './util/time';
 import { AppError, Errors } from './errors';
+import { RATE_LIMITS, rateLimitingDisabled } from './rate-limit';
 
 /** Login handle: 3–32 chars, ASCII letters/digits first, then letters/digits/`.`/`_`/`-` (matches users_username_chk). */
 export const USERNAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{2,31}$/;
@@ -112,6 +120,20 @@ export interface InviteSummary {
   consumed_at: string | null;
   revoked_at: string | null;
   created_at: string;
+  /** Username (or email) of the inviting owner/admin. */
+  invited_by?: string | null;
+}
+
+/** Owner-only user directory row (`GET /api/v1/auth/users`). */
+export interface ManagedUserSummary {
+  id: string;
+  username: string | null;
+  email: string | null;
+  display_name: string | null;
+  role: 'owner' | 'admin' | 'member';
+  status: 'active' | 'disabled' | 'pending_deletion';
+  created_at: string;
+  last_login_at: string | null;
 }
 
 export interface SessionIssue {
@@ -127,7 +149,9 @@ export interface ResolvedSession {
   reissue: SessionIssue | null;
 }
 
-const MAX_FAILED = 5;
+/** Per-account backstop against distributed credential stuffing (many IPs): lock for LOCK_MINUTES after this many. */
+const MAX_DISTRIBUTED_FAILED = 25;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 let dummyHashPromise: Promise<string> | null = null;
 /** A real Argon2id hash so unknown-email logins cost the same as wrong-password logins. */
 function dummyHash(): Promise<string> {
@@ -141,6 +165,8 @@ export class AuthService {
   readonly #db: ScopedDb;
   readonly #config: AppConfig;
   readonly #key: Uint8Array;
+  /** HMAC key for `auth:login_pair` subjects (never the raw identifier / IP in the table). */
+  readonly #pairKey: Buffer;
   readonly #now: () => Date;
   readonly cookie: SessionCookieOptions;
 
@@ -149,6 +175,7 @@ export class AuthService {
     this.#config = config;
     if (!config.sessionSecret) throw new Error('CADENCE_SESSION_SECRET is required');
     this.#key = deriveSessionKey(config.sessionSecret);
+    this.#pairKey = Buffer.from(hkdfSync('sha256', config.sessionSecret, 'cadence-login-pair', 'cadence auth:login_pair v1', 32));
     this.#now = now;
     this.cookie = sessionCookieOptions({ publicUrl: config.publicUrl, nodeEnv: config.nodeEnv });
   }
@@ -184,49 +211,79 @@ export class AuthService {
     return { user: pub, reissue };
   }
 
+  /** `auth:login_pair:<hmac(identifier, ipHash)>` — the per-(identifier, client IP) failed-attempt bucket. */
+  loginPairKey(identifierRaw: string, ipHash?: Buffer | null): string {
+    const normalized = identifierRaw.trim().toLowerCase();
+    const ip = ipHash && ipHash.length > 0 ? ipHash.toString('hex') : 'local';
+    return `auth:login_pair:${createHmac('sha256', this.#pairKey).update(`${normalized}:${ip}`).digest('hex').slice(0, 40)}`;
+  }
+
   /**
-   * Password login by email OR username (identifiers containing `@` are emails). The account row is locked
-   * `FOR UPDATE` so concurrent wrong-password attempts serialize and cannot slip past the 5-failure lockout.
-   * Unknown, disabled and passwordless (Google-only) accounts all run a dummy Argon2id verification so response
-   * timing does not reveal which identifiers exist.
+   * Password login by email OR username (identifiers containing `@` are emails).
+   *
+   *   1. Serialize on the (identifier, IP) pair and peek its `auth:login_pair` bucket: 5 failures in 15 minutes answer
+   *      429 `RATE_LIMITED` BEFORE the account is looked up — identical for real and unknown identifiers (no
+   *      enumeration, no Argon2id work for the attacker).
+   *   2. Look the account up `FOR UPDATE`. Unknown, disabled, distributed-locked (25 failures from any IPs) and
+   *      passwordless (Google-only) accounts all run a dummy Argon2id verification and answer the generic 401.
+   *   3. Every failure consumes one pair hit; wrong passwords also count toward the per-account backstop. Success
+   *      resets the account counters and clears the pair bucket.
    */
   async loginWithPassword(identifierRaw: string, password: string, meta: { ipHash?: Buffer | null } = {}): Promise<SessionIssue> {
     const raw = identifierRaw.trim();
     const identifier = raw.includes('@') ? raw.toLowerCase() : raw;
     const now = this.#now();
-    const outcome = await this.#db.withSystemTransaction(async (tx) => {
+    const pairPolicy = RATE_LIMITS['auth:login_pair'];
+    const pairKey = this.loginPairKey(raw, meta.ipHash ?? null);
+    const limited = !rateLimitingDisabled();
+    type Outcome = { ok: true; userId: string } | { ok: false; reason: 'pair_limited'; retryAfterS: number } | { ok: false; reason: 'invalid' | 'disabled' | 'locked'; userId: string | null };
+    const outcome = await this.#db.withSystemTransaction(async (tx): Promise<Outcome> => {
+      if (limited) {
+        // Concurrent attempts for the same pair serialize here, so the 5-attempt budget cannot be raced.
+        await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))', [pairKey]);
+        const peek = await rateLimitRepo.getRateLimit(tx, { key: pairKey, limit: pairPolicy.limit, windowSeconds: pairPolicy.windowS, now });
+        if (!peek.allowed) return { ok: false, reason: 'pair_limited', retryAfterS: peek.retryAfterS };
+      }
+      const fail = async (reason: 'invalid' | 'disabled' | 'locked', userId: string | null): Promise<Outcome> => {
+        if (limited) await rateLimitRepo.consumeRateLimit(tx, { key: pairKey, limit: pairPolicy.limit, windowSeconds: pairPolicy.windowS, now });
+        return { ok: false, reason, userId };
+      };
       const user = identifier ? await identityRepo.findUserByIdentifier(tx, identifier, { forUpdate: true }) : null;
-      // Always run a verification to keep timing similar for unknown users.
+      // Always run a verification to keep timing similar for unknown / disabled / locked / passwordless accounts.
       if (!user) {
         await verifyPassword(await dummyHash(), password).catch(() => false);
-        return { ok: false as const, reason: 'invalid' as const, userId: null };
+        return fail('invalid', null);
       }
       if (user.status !== 'active') {
         await verifyPassword(await dummyHash(), password).catch(() => false);
-        return { ok: false as const, reason: 'disabled' as const, userId: user.id };
+        return fail('disabled', user.id);
       }
-      if (user.locked_until && user.locked_until > now) return { ok: false as const, reason: 'locked' as const, userId: user.id, until: user.locked_until };
+      if (user.locked_until && user.locked_until > now) {
+        await verifyPassword(await dummyHash(), password).catch(() => false);
+        await identityRepo.appendSystemAudit(tx, user.id, { actorType: 'user', action: 'auth.login', outcome: 'denied', ipHash: meta.ipHash ?? null, metadata: { reason: 'locked' } });
+        return fail('locked', user.id);
+      }
       if (!user.password_hash) {
         // Google-only account: there is no password to guess, but keep the timing identical.
         await verifyPassword(await dummyHash(), password).catch(() => false);
-        return { ok: false as const, reason: 'invalid' as const, userId: user.id };
+        return fail('invalid', user.id);
       }
       const ok = await verifyPassword(user.password_hash, password);
       if (!ok) {
         const failures = user.failed_login_count + 1;
-        const lockUntil = failures >= MAX_FAILED ? new Date(now.getTime() + LOCK_MINUTES * 60_000) : null;
+        const lockUntil = failures >= MAX_DISTRIBUTED_FAILED ? new Date(now.getTime() + LOCK_MINUTES * 60_000) : null;
         await identityRepo.recordLoginResult(tx, user.id, false, lockUntil);
         await identityRepo.appendSystemAudit(tx, user.id, { actorType: 'user', action: 'auth.login', outcome: 'denied', ipHash: meta.ipHash ?? null, metadata: { reason: 'bad_password', locked: lockUntil !== null } });
-        return { ok: false as const, reason: 'invalid' as const, userId: user.id };
+        return fail('invalid', user.id);
       }
       await identityRepo.recordLoginResult(tx, user.id, true);
+      if (limited) await rateLimitRepo.clearRateLimit(tx, pairKey);
       await identityRepo.appendSystemAudit(tx, user.id, { actorType: 'user', action: 'auth.login', ipHash: meta.ipHash ?? null, metadata: { method: 'password', identifier: identifier.includes('@') ? 'email' : 'username' } });
-      return { ok: true as const, userId: user.id };
+      return { ok: true, userId: user.id };
     });
     if (!outcome.ok) {
-      if (outcome.reason === 'locked') {
-        const retry = Math.max(1, Math.ceil(((outcome.until?.getTime() ?? now.getTime()) - now.getTime()) / 1000));
-        throw new AppError('RATE_LIMITED', 'Too many failed attempts. Try again later.', 429, { retryAfterS: retry });
+      if (outcome.reason === 'pair_limited') {
+        throw new AppError('RATE_LIMITED', 'Too many failed attempts. Try again later.', 429, { retryAfterS: outcome.retryAfterS });
       }
       throw Errors.unauthenticated('Email, username, or password is incorrect');
     }
@@ -266,13 +323,20 @@ export class AuthService {
       google_auth_enabled: Boolean(c.googleClientId && c.googleClientSecret),
       has_owner: hasOwner,
       registration_mode: !hasOwner ? 'initial_owner' : c.mode === 'multi_user' ? 'invite_only' : 'closed',
-      setup_token_required: Boolean(c.setupToken) || c.appEnv === 'production',
+      setup_token_required: Boolean(c.setupToken) || c.appEnv !== 'development',
     };
   }
 
-  /** One-click demo login for the seeded owner (disabled in production unless CADENCE_DEMO_LOGIN=true). */
+  /**
+   * One-click demo login for the seeded demo account. Off unless `demoLoginEnabled` (default: development only), and
+   * on a multi-user instance outside development it additionally requires `CADENCE_ALLOW_MULTI_USER_DEMO=true` — a
+   * public demo account must never become a path around invite-only registration.
+   */
   async loginDemoOwner(): Promise<SessionIssue> {
     if (!this.#config.demoLoginEnabled) throw Errors.forbidden('Demo login is disabled on this instance');
+    if (this.#config.mode === 'multi_user' && this.#config.appEnv !== 'development' && process.env.CADENCE_ALLOW_MULTI_USER_DEMO !== 'true') {
+      throw Errors.forbidden('Demo login is disabled on multi-user instances');
+    }
     const user = await this.#db.withSystemTransaction(async (tx) => {
       const row = await identityRepo.findUserByEmail(tx, DEMO_EMAIL);
       if (!row || row.status !== 'active') return null;
@@ -286,8 +350,8 @@ export class AuthService {
 
   /**
    * First-owner setup or invite redemption. Runs under the shared bootstrap advisory lock; the setup token and invite
-   * are validated BEFORE the (expensive) Argon2id hash. In production an empty instance without `CADENCE_SETUP_TOKEN`
-   * fails closed — provision the owner with `npm run auth:provision-owner` instead.
+   * are validated BEFORE the (expensive) Argon2id hash. Outside `development` (staging AND production) an empty
+   * instance without `CADENCE_SETUP_TOKEN` fails closed — provision the owner with `npm run auth:provision-owner`.
    */
   async registerUser(input: RegisterInput): Promise<SessionIssue> {
     const tz = input.timezone && isValidTimezone(input.timezone) ? input.timezone : 'UTC';
@@ -300,8 +364,8 @@ export class AuthService {
       if (count === 0) {
         const expected = this.#config.setupToken;
         if (!expected) {
-          if (this.#config.appEnv === 'production') {
-            throw Errors.forbidden('A setup token or CLI provisioning is required to create the owner account in production');
+          if (this.#config.appEnv !== 'development') {
+            throw Errors.forbidden(`A setup token or CLI provisioning is required to create the owner account in ${this.#config.appEnv}`);
           }
         } else if (!input.setup_token || !timingSafeEqual(input.setup_token, expected)) {
           throw Errors.forbidden('A valid setup token is required to create the owner account');
@@ -332,39 +396,76 @@ export class AuthService {
     return this.#issue(user);
   }
 
-  /** Clears the cookie client-side; `everywhere` also bumps session_epoch (revokes every device). */
+  /** Clears the cookie client-side; `everywhere` also bumps session_epoch and revokes every MCP token (all devices + apps). */
   async logoutSession(userId: string, opts: { everywhere?: boolean } = {}): Promise<void> {
     await this.#db.withUserTransaction(userId, async (tx) => {
-      if (opts.everywhere) await identityRepo.bumpSessionEpoch(tx);
-      await identityRepo.appendAudit(tx, { actorType: 'user', action: 'auth.logout', metadata: { everywhere: opts.everywhere === true } });
+      let mcpTokensRevoked = 0;
+      if (opts.everywhere) {
+        await identityRepo.bumpSessionEpoch(tx);
+        mcpTokensRevoked = await mcpRepo.revokeAllTokensForUser(tx, 'user_revoked');
+      }
+      await identityRepo.appendAudit(tx, { actorType: 'user', action: 'auth.logout', metadata: { everywhere: opts.everywhere === true, ...(opts.everywhere ? { mcp_tokens_revoked: mcpTokensRevoked } : {}) } });
     });
   }
 
+  /**
+   * Invitations visible to the caller: the owner sees EVERY invitation on the instance (with its inviter) for
+   * oversight; an admin sees only their own (RLS-scoped).
+   */
   async listInvites(userId: string): Promise<InviteSummary[]> {
-    await this.#requireAdmin(userId);
+    const actor = await this.#requireAdmin(userId);
+    type Row = { id: string; email: string; role: string; expires_at: Date; consumed_at: Date | null; revoked_at: Date | null; created_at: Date; expired: boolean; invited_by: string | null };
+    const toSummary = (r: Row): InviteSummary => ({
+      id: r.id,
+      email: r.email,
+      role: r.role,
+      status: r.consumed_at ? 'consumed' : r.revoked_at ? 'revoked' : r.expired ? 'expired' : 'pending',
+      expires_at: r.expires_at.toISOString(),
+      consumed_at: r.consumed_at?.toISOString() ?? null,
+      revoked_at: r.revoked_at?.toISOString() ?? null,
+      created_at: r.created_at.toISOString(),
+      invited_by: r.invited_by,
+    });
+    if (actor.role === 'owner') {
+      return this.#db.withSystemTransaction(async (tx) => {
+        const { rows } = await tx.query<Row>(
+          `SELECT i.id, i.email, i.role, i.expires_at, i.consumed_at, i.revoked_at, i.created_at, i.expires_at <= now() AS expired,
+                  coalesce(u.username::text, u.email::text) AS invited_by
+             FROM user_invitations i LEFT JOIN users u ON u.id = i.invited_by_user_id
+            ORDER BY i.created_at DESC LIMIT 200`,
+        );
+        return rows.map(toSummary);
+      });
+    }
+    const invitedBy = actor.username ?? actor.email;
     return this.#db.withUserTransaction(userId, async (tx) => {
-      const { rows } = await tx.query<{ id: string; email: string; role: string; expires_at: Date; consumed_at: Date | null; revoked_at: Date | null; created_at: Date; expired: boolean }>(
-        `SELECT id, email, role, expires_at, consumed_at, revoked_at, created_at, expires_at <= now() AS expired
+      const { rows } = await tx.query<Row>(
+        `SELECT id, email, role, expires_at, consumed_at, revoked_at, created_at, expires_at <= now() AS expired, $2::text AS invited_by
            FROM user_invitations WHERE invited_by_user_id = $1 ORDER BY created_at DESC LIMIT 100`,
-        [tx.userId],
+        [tx.userId, invitedBy],
       );
-      return rows.map((r) => ({
-        id: r.id,
-        email: r.email,
-        role: r.role,
-        status: r.consumed_at ? 'consumed' : r.revoked_at ? 'revoked' : r.expired ? 'expired' : 'pending',
-        expires_at: r.expires_at.toISOString(),
-        consumed_at: r.consumed_at?.toISOString() ?? null,
-        revoked_at: r.revoked_at?.toISOString() ?? null,
-        created_at: r.created_at.toISOString(),
-      }));
+      return rows.map(toSummary);
     });
   }
 
-  /** Revoke an unused, unrevoked invitation this owner/admin issued. 404 when missing, not theirs, or already used. */
+  /**
+   * Revoke an unused, unrevoked invitation. The owner may revoke any invitation; an admin only their own.
+   * 404 when missing, not theirs, or already used / revoked.
+   */
   async revokeInvite(userId: string, inviteId: string): Promise<{ id: string; revoked: true }> {
-    await this.#requireAdmin(userId);
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(inviteId)) throw Errors.notFound('Invitation');
+    const actor = await this.#requireAdmin(userId);
+    if (!UUID_RE.test(inviteId)) throw Errors.notFound('Invitation');
+    if (actor.role === 'owner') {
+      return this.#db.withSystemTransaction(async (tx) => {
+        const r = await tx.query<{ id: string }>(
+          `UPDATE user_invitations SET revoked_at = now() WHERE id = $1 AND consumed_at IS NULL AND revoked_at IS NULL RETURNING id`,
+          [inviteId],
+        );
+        if (!r.rows[0]) throw Errors.notFound('Pending invitation');
+        await identityRepo.appendSystemAudit(tx, actor.id, { actorType: 'user', action: 'auth.invite_revoke', entityType: 'user_invitation', entityId: inviteId });
+        return { id: inviteId, revoked: true as const };
+      });
+    }
     return this.#db.withUserTransaction(userId, async (tx) => {
       const r = await tx.query<{ id: string }>(
         `UPDATE user_invitations SET revoked_at = now()
@@ -378,10 +479,15 @@ export class AuthService {
     });
   }
 
-  /** Returns the invite link once; only its SHA-256 hash is stored. */
+  /**
+   * Returns the invite link once; only its SHA-256 hash is stored. The token travels in the URL FRAGMENT
+   * (`/setup#invite=…`) so it never reaches server access logs, proxies or `Referer` headers. Only the owner may
+   * invite an admin (no admin → admin escalation chains).
+   */
   async createInvite(userId: string, input: z.infer<typeof InviteInput>): Promise<{ id: string; email: string; role: string; expires_at: string; invite_url: string }> {
     if (this.#config.mode !== 'multi_user') throw Errors.forbidden('Invitations require CADENCE_MODE=multi_user');
-    await this.#requireAdmin(userId);
+    const actor = await this.#requireAdmin(userId);
+    if (input.role === 'admin' && actor.role !== 'owner') throw Errors.forbidden('Only the owner can invite an admin');
     const token = generateOpaqueToken({ prefix: 'inv_', bytes: 32 });
     // Expiry comes from the database clock (the same clock that redeems it), not this process's clock.
     const created = await this.#db.withUserTransaction(userId, async (tx) => {
@@ -389,11 +495,111 @@ export class AuthService {
       await identityRepo.appendAudit(tx, { actorType: 'user', action: 'auth.invite', entityType: 'user_invitation', entityId: inv.id, metadata: { role: input.role } });
       return inv;
     });
-    return { id: created.id, email: input.email, role: input.role, expires_at: created.expires_at.toISOString(), invite_url: `${this.#config.publicUrl}/setup?invite=${encodeURIComponent(token)}&email=${encodeURIComponent(input.email)}` };
+    return {
+      id: created.id,
+      email: input.email,
+      role: input.role,
+      expires_at: created.expires_at.toISOString(),
+      invite_url: `${this.#config.publicUrl}/setup#invite=${encodeURIComponent(token)}&email=${encodeURIComponent(input.email)}`,
+    };
   }
 
-  async #requireAdmin(userId: string): Promise<void> {
-    const u = await this.#db.withSystemTransaction((tx) => this.#loadUser(tx, userId));
-    if (!u || (u.role !== 'owner' && u.role !== 'admin')) throw Errors.forbidden('Only the owner or an admin can manage invitations');
+  /** Owner-only: every account on the instance (owner first, then admins, then members; oldest first). */
+  async listUsers(ownerUserId: string): Promise<ManagedUserSummary[]> {
+    await this.#requireOwner(ownerUserId);
+    return this.#db.withSystemTransaction(async (tx) => {
+      const { rows } = await tx.query<ManagedUserRow>(
+        `${MANAGED_USER_SELECT}
+          ORDER BY CASE u.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.created_at ASC, u.id ASC
+          LIMIT 200`,
+      );
+      return rows.map(toManagedUser);
+    });
   }
+
+  /**
+   * Owner-only: enable or disable another account. Disabling bumps `session_epoch` (every cookie dies) and revokes
+   * every MCP token. The owner cannot change their own status or another owner's; pending-deletion accounts are left
+   * to the deletion workflow (409).
+   */
+  async setUserStatus(ownerUserId: string, targetUserId: string, status: 'active' | 'disabled'): Promise<ManagedUserSummary> {
+    const owner = await this.#requireOwner(ownerUserId);
+    if (status !== 'active' && status !== 'disabled') throw Errors.validation('status must be active or disabled', 'status');
+    if (!UUID_RE.test(targetUserId)) throw Errors.notFound('User');
+    if (targetUserId.toLowerCase() === owner.id.toLowerCase()) throw Errors.forbidden('You cannot change your own account status');
+    return this.#db.withSystemTransaction(async (tx) => {
+      const { rows } = await tx.query<{ id: string; role: ManagedUserSummary['role']; status: ManagedUserSummary['status'] }>(
+        `SELECT id, role, status FROM users WHERE id = $1 FOR UPDATE`,
+        [targetUserId],
+      );
+      const target = rows[0];
+      if (!target) throw Errors.notFound('User');
+      if (target.role === 'owner') throw Errors.forbidden('The owner account cannot be disabled');
+      if (target.status === 'pending_deletion') throw Errors.conflict('CONFLICT', 'This account is pending deletion');
+      let mcpTokensRevoked = 0;
+      if (status === 'disabled') {
+        await tx.query(`UPDATE users SET status = 'disabled', session_epoch = session_epoch + 1 WHERE id = $1`, [targetUserId]);
+        const revoked = await tx.query(`UPDATE mcp_tokens SET revoked_at = now(), revoked_reason = 'user_revoked' WHERE user_id = $1 AND revoked_at IS NULL`, [targetUserId]);
+        mcpTokensRevoked = revoked.rowCount ?? 0;
+      } else {
+        await tx.query(`UPDATE users SET status = 'active' WHERE id = $1`, [targetUserId]);
+      }
+      await identityRepo.appendSystemAudit(tx, owner.id, {
+        actorType: 'user',
+        action: 'auth.user_status',
+        entityType: 'user',
+        entityId: targetUserId,
+        metadata: { status, previous_status: target.status, ...(status === 'disabled' ? { mcp_tokens_revoked: mcpTokensRevoked } : {}) },
+      });
+      const updated = await tx.query<ManagedUserRow>(`${MANAGED_USER_SELECT} WHERE u.id = $1`, [targetUserId]);
+      return toManagedUser(updated.rows[0]!);
+    });
+  }
+
+  /**
+   * Loads the caller and requires `owner` or `admin`. Outside development the public demo account is never allowed to
+   * manage invitations, even if it holds an admin/owner role.
+   */
+  async #requireAdmin(userId: string): Promise<CurrentUser> {
+    const u = UUID_RE.test(userId) ? await this.#db.withSystemTransaction((tx) => this.#loadUser(tx, userId)) : null;
+    if (!u || u.status !== 'active' || (u.role !== 'owner' && u.role !== 'admin')) throw Errors.forbidden('Only the owner or an admin can manage invitations');
+    if (this.#config.appEnv !== 'development' && u.email?.toLowerCase() === DEMO_EMAIL) throw Errors.forbidden('The demo account cannot manage invitations');
+    const { epoch: _epoch, ...pub } = u;
+    return pub;
+  }
+
+  async #requireOwner(userId: string): Promise<CurrentUser> {
+    const u = UUID_RE.test(userId) ? await this.#db.withSystemTransaction((tx) => this.#loadUser(tx, userId)) : null;
+    if (!u || u.status !== 'active' || u.role !== 'owner') throw Errors.forbidden('Only the owner can manage users');
+    if (this.#config.appEnv !== 'development' && u.email?.toLowerCase() === DEMO_EMAIL) throw Errors.forbidden('The demo account cannot manage users');
+    const { epoch: _epoch, ...pub } = u;
+    return pub;
+  }
+}
+
+interface ManagedUserRow {
+  id: string;
+  username: string | null;
+  email: string | null;
+  display_name: string | null;
+  role: ManagedUserSummary['role'];
+  status: ManagedUserSummary['status'];
+  created_at: Date;
+  last_login_at: Date | null;
+}
+
+const MANAGED_USER_SELECT = `SELECT u.id, u.username::text AS username, u.email::text AS email, p.display_name, u.role, u.status, u.created_at, u.last_login_at
+   FROM users u LEFT JOIN profiles p ON p.user_id = u.id`;
+
+function toManagedUser(r: ManagedUserRow): ManagedUserSummary {
+  return {
+    id: r.id,
+    username: r.username,
+    email: r.email,
+    display_name: r.display_name,
+    role: r.role,
+    status: r.status,
+    created_at: r.created_at.toISOString(),
+    last_login_at: r.last_login_at?.toISOString() ?? null,
+  };
 }

@@ -2,12 +2,12 @@
 
 import type { McpClientDto, ModelConnectionDto, ModelConnectionUpsertDto } from '@cadence/contracts';
 import { Activity, Globe, HardDrive, KeyRound, Loader2, Plus, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { api, notifyDataChanged, type ProbeResultDto } from '../../lib/client/api';
 import { fmt, fmtRelative } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
 import { useToast } from '../ui/Toast';
-import { cx, Field, InlineError, LoadError, Segmented, SkeletonRows } from '../ui/kit';
+import { cx, Field, InlineError, LoadError, Segmented, Sheet, SkeletonRows } from '../ui/kit';
 import { CopyButton } from './Account';
 
 // ─────────────────────────────────────────────────────────────── bring your own model
@@ -71,22 +71,20 @@ export function ModelsPanel() {
   };
 
   return (
-    <div className="panel px-4 py-5 sm:px-5">
+    <div>
       {models.initial ? (
         <SkeletonRows rows={2} />
       ) : models.data === null ? (
         <LoadError error={models.error} what="your model connections" onRetry={models.reload} compact />
       ) : models.data.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-line-strong px-4 py-3">
-          <p className="text-[13px] leading-snug text-ink-2">No AI model connected. Local grammar still works; connect a model for chat and planning.</p>
-        </div>
+        <p className="text-[13px] leading-snug text-ink-3">No AI model connected. Local grammar still works; connect a model for chat and planning.</p>
       ) : (
-        <ul className="divide-y divide-line">
+        <ul className="divide-y divide-line border-y border-line">
           {models.data.map((m) => {
             const tier = m.compatibility_tier ?? 'untested';
             const result = probes[m.id];
             return (
-              <li key={m.id} className="py-3.5 first:pt-0">
+              <li key={m.id} className="py-3.5">
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
                   <p className="min-w-0 text-[14.5px] font-semibold text-ink">{m.display_name}</p>
                   <span className="chip">{PURPOSE[m.purpose]}</span>
@@ -121,11 +119,11 @@ export function ModelsPanel() {
                 </p>
                 {result ? (
                   'failed' in result ? (
-                    <p className="animate-enter mt-2 rounded-lg border border-err/50 px-3 py-2 text-[12.5px] text-err" role="status">
+                    <p className="animate-enter mt-2.5 border-l-2 border-err pl-3 text-[12.5px] text-err" role="status">
                       Probe failed — {result.failed}
                     </p>
                   ) : (
-                    <p className="animate-enter mt-2 rounded-lg border border-line px-3 py-2 text-[12.5px] leading-snug text-ink-2" role="status">
+                    <p className="animate-enter mt-2.5 border-l-2 border-line-strong pl-3 text-[12.5px] leading-snug text-ink-2" role="status">
                       <span className={cx('chip mr-2', TIER[result.compatibility_tier ?? 'untested'].cls)}>{result.compatibility_tier ?? 'untested'}</span>
                       {result.message ?? TIER[result.compatibility_tier ?? 'untested'].note}
                       {result.latency_ms != null ? <span className="num text-ink-3"> · {fmt(result.latency_ms)} ms</span> : null}
@@ -139,6 +137,10 @@ export function ModelsPanel() {
         </ul>
       )}
 
+      <button type="button" className="btn tactile mt-4" onClick={() => setAdding(true)}>
+        <Plus size={14} /> Connect a model
+      </button>
+      {/* The builder opens in a sheet; remounting on open gives it a clean form every time. */}
       {adding ? (
         <AddModel
           onDone={(created) => {
@@ -149,16 +151,13 @@ export function ModelsPanel() {
             }
           }}
         />
-      ) : (
-        <button type="button" className="btn tactile mt-4" onClick={() => setAdding(true)}>
-          <Plus size={14} /> Connect a model
-        </button>
-      )}
+      ) : null}
     </div>
   );
 }
 
 function AddModel({ onDone }: { onDone: (created: boolean) => void }) {
+  const formId = useId();
   const toast = useToast();
   const [preset, setPreset] = useState<Label>('anthropic');
   const [purpose, setPurpose] = useState<ModelConnectionDto['purpose']>('chat');
@@ -201,81 +200,94 @@ function AddModel({ onDone }: { onDone: (created: boolean) => void }) {
   };
 
   return (
-    <form
-      className="animate-enter mt-4 rounded-2xl border border-line-strong px-4 py-4"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (ready && !busy) void save();
-      }}
-    >
-      <span className="label">Provider</span>
-      <div role="radiogroup" aria-label="Provider" className="flex flex-wrap gap-1.5">
-        {PRESETS.map((p) => (
-          <button
-            key={p.label}
-            type="button"
-            role="radio"
-            aria-checked={preset === p.label}
-            data-on={preset === p.label}
-            className="pill tactile"
-            onClick={() => {
-              setPreset(p.label);
-              setBase(p.base);
-            }}
-          >
-            {p.local ? <HardDrive size={12} aria-hidden /> : null} {p.name}
+    <Sheet
+      open
+      onClose={() => onDone(false)}
+      eyebrow="AI models"
+      title="Connect a model"
+      footer={
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => onDone(false)}>
+            Cancel
           </button>
-        ))}
-      </div>
-
-      <div className="mt-4 grid gap-3 sm:grid-cols-2">
-        <Field label="Base URL" hint={chosen?.local ? 'Local network.' : undefined}>
-          <input className="input num text-[13px]" spellCheck={false} autoComplete="off" placeholder="https://…" value={base} onChange={(e) => setBase(e.target.value)} aria-invalid={base !== '' && !baseOk} />
-        </Field>
-        <Field label="Model ID">
-          <input className="input num text-[13px]" spellCheck={false} autoComplete="off" placeholder={chosen?.label === 'ollama' ? 'llama3.1:8b' : 'model id'} value={model} onChange={(e) => setModel(e.target.value)} />
-        </Field>
-        <Field label="API key" hint="Write-only, encrypted at rest.">
-          <input className="input num text-[13px]" type="password" autoComplete="off" spellCheck={false} placeholder={chosen?.local ? 'optional' : 'paste key'} value={key} onChange={(e) => setKey(e.target.value)} />
-        </Field>
-        <Field label="Label · optional">
-          <input className="input" maxLength={80} placeholder={chosen ? `${chosen.name} · ${model || 'model'}` : ''} value={name} onChange={(e) => setName(e.target.value)} />
-        </Field>
-      </div>
-
-      <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-3">
-        <div>
-          <span className="label">Purpose</span>
-          <Segmented
-            label="Purpose"
-            size="sm"
-            value={purpose}
-            onChange={setPurpose}
-            options={[
-              { value: 'chat', label: 'Coach' },
-              { value: 'stt', label: 'STT' },
-              { value: 'tts', label: 'TTS' },
-            ]}
-          />
+          <button type="submit" form={formId} className="btn btn-primary tactile" disabled={!ready || busy}>
+            {busy ? <Loader2 size={14} className="animate-spin" /> : null} Connect
+          </button>
         </div>
-        <label className="flex items-center gap-2 text-[13px] text-ink-2">
-          <input type="checkbox" className="h-4 w-4 accent-[var(--accent)]" checked={makeDefault} onChange={(e) => setMakeDefault(e.target.checked)} /> Default for this purpose
-        </label>
-      </div>
+      }
+    >
+      <form
+        id={formId}
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (ready && !busy) void save();
+        }}
+      >
+        <span className="label">Provider</span>
+        <div role="radiogroup" aria-label="Provider" className="flex flex-wrap gap-1.5">
+          {PRESETS.map((p) => (
+            <button
+              key={p.label}
+              type="button"
+              role="radio"
+              aria-checked={preset === p.label}
+              data-on={preset === p.label}
+              className="pill tactile"
+              onClick={() => {
+                setPreset(p.label);
+                setBase(p.base);
+              }}
+            >
+              {p.local ? <HardDrive size={12} aria-hidden /> : null} {p.name}
+            </button>
+          ))}
+        </div>
 
-      {!chosen?.local && purpose === 'chat' ? (
-        <p className="mt-3 text-[12px] text-ink-3">Prompts and diary context are sent to this provider.</p>
-      ) : null}
-      {error ? <InlineError error={error} /> : null}
-      <div className="mt-4 flex justify-end gap-2 border-t border-line pt-3">
-        <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => onDone(false)}>
-          Cancel
-        </button>
-        <button type="submit" className="btn btn-primary tactile" disabled={!ready || busy}>
-          {busy ? <Loader2 size={14} className="animate-spin" /> : null} Connect
-        </button>
-      </div>
-    </form>
+        <div className="mt-5 grid gap-4 sm:grid-cols-2">
+          <Field label="Base URL" hint={chosen?.local ? 'Local network.' : undefined}>
+            <input className="input num text-[13px]" spellCheck={false} autoComplete="off" placeholder="https://…" value={base} onChange={(e) => setBase(e.target.value)} aria-invalid={base !== '' && !baseOk} />
+          </Field>
+          <Field label="Model ID">
+            <input className="input num text-[13px]" spellCheck={false} autoComplete="off" placeholder={chosen?.label === 'ollama' ? 'llama3.1:8b' : 'model id'} value={model} onChange={(e) => setModel(e.target.value)} />
+          </Field>
+          <Field label="API key" hint="Write-only, encrypted at rest.">
+            <input className="input num text-[13px]" type="password" autoComplete="off" spellCheck={false} placeholder={chosen?.local ? 'optional' : 'paste key'} value={key} onChange={(e) => setKey(e.target.value)} />
+          </Field>
+          <Field label="Label · optional">
+            <input className="input" maxLength={80} placeholder={chosen ? `${chosen.name} · ${model || 'model'}` : ''} value={name} onChange={(e) => setName(e.target.value)} />
+          </Field>
+        </div>
+
+        <div className="mt-5 flex flex-wrap items-end gap-x-5 gap-y-3">
+          <div>
+            <span className="label">Purpose</span>
+            <Segmented
+              label="Purpose"
+              size="sm"
+              value={purpose}
+              onChange={setPurpose}
+              options={[
+                { value: 'chat', label: 'Coach' },
+                { value: 'stt', label: 'STT' },
+                { value: 'tts', label: 'TTS' },
+              ]}
+            />
+          </div>
+          <label className="flex min-h-9 items-center gap-2 text-[13px] text-ink-2">
+            <input type="checkbox" className="h-4 w-4 accent-[var(--accent)]" checked={makeDefault} onChange={(e) => setMakeDefault(e.target.checked)} /> Default for this purpose
+          </label>
+        </div>
+
+        {!chosen?.local && purpose === 'chat' ? (
+          <p className="mt-3 text-[12px] text-ink-3">Prompts and diary context are sent to this provider.</p>
+        ) : null}
+        {error ? (
+          <div className="mt-3">
+            <InlineError error={error} />
+          </div>
+        ) : null}
+      </form>
+    </Sheet>
   );
 }
 
@@ -303,7 +315,7 @@ export function McpPanel({ publicUrl }: { publicUrl: string }) {
   };
 
   return (
-    <div className="panel px-4 py-5 sm:px-5">
+    <div>
       <div className="grid gap-5 lg:grid-cols-2">
         <div className="min-w-0">
           <p className="eyebrow">Server URL</p>
@@ -322,16 +334,16 @@ export function McpPanel({ publicUrl }: { publicUrl: string }) {
         </div>
       </div>
 
-      <div className="mt-5 border-t border-line pt-4">
-        <p className="eyebrow mb-2">Connected apps</p>
+      <div className="mt-6">
+        <p className="eyebrow mb-2.5">Authorized clients</p>
         {clients.initial ? (
           <SkeletonRows rows={2} />
         ) : clients.data === null ? (
           <LoadError error={clients.error} what="connected apps" onRetry={clients.reload} compact />
         ) : clients.data.length === 0 ? (
-          <p className="text-[12.5px] text-ink-3">No apps connected.</p>
+          <p className="border-t border-line pt-4 text-[12.5px] text-ink-3">No apps connected.</p>
         ) : (
-          <ul className="divide-y divide-line">
+          <ul className="divide-y divide-line border-y border-line">
             {clients.data.map((c) => (
               <li key={c.id} className="py-3">
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">

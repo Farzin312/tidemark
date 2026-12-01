@@ -66,20 +66,21 @@ function rowsFor(day: NutritionDayDto): Row[] {
 
 /**
  * Micronutrient coverage. Two facts per nutrient: how much is known to have been eaten (bar, against an
- * informational reference) and how many logged items report it at all.
+ * informational reference) and how many logged items report it at all. Frameless: twelve hairline rows in
+ * two columns on the open canvas.
  */
 export function MicroPanel({ day }: { day: NutritionDayDto }) {
   const rows = rowsFor(day);
   return (
-    <div className="panel @container px-4 py-3 sm:px-6">
-      <ul className="grid grid-cols-1 gap-x-8 @lg:grid-cols-2">
+    <div className="@container">
+      <ul className="grid grid-cols-1 gap-x-10 @xl:grid-cols-2">
         {rows.map((r, i) => {
           const partial = r.total > 0 && r.known < r.total;
           const pct = r.amount !== null && r.reference ? (r.amount / r.reference) * 100 : null;
           const decimals = r.unit === 'mg' && (r.amount ?? 0) >= 100 ? 0 : r.unit === 'g' ? 1 : (r.amount ?? 0) >= 100 ? 0 : 1;
           const over = r.spec.limit && pct !== null && pct > 100;
           return (
-            <li key={r.spec.label} className="border-b border-line py-3">
+            <li key={r.spec.label} className="border-b border-line py-3.5">
               <div className="flex items-baseline justify-between gap-3">
                 <p className="flex min-w-0 items-center gap-2 text-[13.5px] font-semibold text-ink">
                   <span className="truncate">{r.spec.label}</span>

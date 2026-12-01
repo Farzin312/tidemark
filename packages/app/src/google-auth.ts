@@ -9,8 +9,11 @@
  *
  * Account resolution runs in ONE system transaction (bootstrap advisory lock when an account may be created):
  *   1. existing `google_sub`          → must be active → sign in
- *   2. existing verified email        → must be active → link `google_sub` → sign in
- *   3. empty instance, dev/staging, no setup token → create the owner
+ *   2. existing email                 → must be active, a Gmail/Googlemail address (Google is authoritative) AND the
+ *                                        local account must have a verified email or no password (a password-only,
+ *                                        never-verified account could have been pre-registered by an attacker) →
+ *                                        link `google_sub` → sign in; otherwise `account_conflict`
+ *   3. empty instance, development only, no setup token → create the owner (staging + production fail closed)
  *   4. multi_user + pending invite for the verified email → consume it, create with the invited role
  *   5. multi_user + CADENCE_GOOGLE_OPEN_SIGNUP → create a member
  *   6. otherwise a typed denial (`invite_required` / `registration_closed` / `account_disabled`)
@@ -270,9 +273,13 @@ export class GoogleAuthService {
       const byEmail = await identityRepo.findUserByEmail(tx, id.email, { forUpdate: true });
       if (byEmail) {
         if (byEmail.status !== 'active') throw new GoogleAuthError('account_disabled');
-        // Automatic linking is safe ONLY when Google is authoritative for the domain (gmail.com / googlemail.com).
-        // Non-Google mailbox domains require explicit authenticated linking to prevent cross-provider account takeover.
-        if (!/@(gmail|googlemail)\.com$/i.test(id.email)) throw new GoogleAuthError('account_conflict');
+        // Automatic linking is safe ONLY when Google is authoritative for the domain (gmail.com / googlemail.com) AND
+        // the local account proved control of that mailbox (verified email) or has no password at all. Otherwise an
+        // attacker could pre-register victim@gmail.com with a password, wait for the victim's Google sign-in to link,
+        // and keep a working password on the victim's account (pre-account hijack, MED-1).
+        const googleAuthoritative = /@(gmail|googlemail)\.com$/i.test(id.email);
+        const localProvenOrPasswordless = byEmail.email_verified_at !== null || byEmail.password_hash === null;
+        if (!googleAuthoritative || !localProvenOrPasswordless) throw new GoogleAuthError('account_conflict');
         if (!(await identityRepo.linkGoogleSub(tx, byEmail.id, id.sub))) throw new GoogleAuthError('account_conflict');
         await identityRepo.appendSystemAudit(tx, byEmail.id, { actorType: 'user', action: 'auth.google_link', ipHash, metadata: { method: 'google' } });
         return signIn(byEmail, 'linked');
@@ -292,7 +299,8 @@ export class GoogleAuthService {
     let role: UserRow['role'] | null = null;
     let via: 'bootstrap' | 'invite' | 'open_signup' | null = null;
     if (count === 0) {
-      if (!this.#config.setupToken && this.#config.appEnv !== 'production') {
+      // Google cannot carry a setup token: it may bootstrap the owner only on a tokenless DEVELOPMENT instance.
+      if (!this.#config.setupToken && this.#config.appEnv === 'development') {
         role = 'owner';
         via = 'bootstrap';
       }

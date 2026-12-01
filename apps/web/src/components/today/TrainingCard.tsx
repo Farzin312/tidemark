@@ -12,19 +12,27 @@ import { IconCardio } from '../ui/CadenceIcons';
 import { Num } from '../ui/Num';
 import { cx, Skeleton } from '../ui/kit';
 
-/** Cycle wheel and next session, with the week's cardio minutes and zone split underneath. */
+/**
+ * Next up: the active or next planned session with its Start / Resume action, then the week's cardio.
+ * `surface="bare"` (default) is the open hero slot on Today — no frame, the rotation drawn as a slim rail.
+ * `surface="panel"` keeps the framed card with the full cycle wheel.
+ */
 export function TrainingCard({
   training,
   overview,
   cardio,
   cardioWeek,
   date,
+  surface = 'bare',
+  className,
 }: {
   training: TodayDashboardDto['training'] | null;
   overview: ApiState<TrainingOverviewDto>;
   cardio: TodayDashboardDto['cardio'] | null;
   cardioWeek: ApiState<CardioOverviewDto>;
   date: string;
+  surface?: 'bare' | 'panel';
+  className?: string;
 }) {
   const template = overview.data?.template ?? null;
   const next = training?.next_planned ?? overview.data?.next_planned ?? null;
@@ -36,71 +44,120 @@ export function TrainingCard({
       : [];
   const nextPos = next?.cycle_position ?? template?.next_cycle_position ?? null;
   const span = template?.cycle_span_days ?? null;
+  const cycle = next?.cycle_number ?? template?.cycle_number ?? null;
+  const framed = surface === 'panel';
+  const loading = overview.initial && !training;
 
-  return (
-    <div className="panel @container flex h-full flex-col px-5 py-5 sm:px-6">
-      <div className="grid items-center gap-x-5 gap-y-4 @md:grid-cols-[auto_1fr]">
-        {overview.initial && !training ? (
-          <Skeleton className="mx-auto h-[168px] w-[168px] !rounded-full" />
-        ) : (
-          <CycleWheel
-            days={days}
-            next={nextPos}
-            size={168}
-            center={
-              days.length > 0 ? (
-                <>
-                  <p className="eyebrow !text-[9.5px]">Cycle {next?.cycle_number ?? template?.cycle_number ?? '—'}</p>
-                  <p className="num mt-0.5 text-[26px] font-medium leading-none tracking-[-0.04em] text-ink">
-                    {nextPos ?? '—'}
-                    <span className="text-[15px] text-ink-3">/{days.length}</span>
-                  </p>
-                  {span ? <p className="num mt-1 text-[10px] text-ink-3">{span} days</p> : null}
-                </>
-              ) : (
-                <p className="text-[11.5px] leading-snug text-ink-3">No rotation yet</p>
-              )
-            }
-          />
-        )}
-        <div className="min-w-0">
-          <p className="eyebrow">{active ? 'In progress' : 'Next up'}</p>
-          <p className="display mt-1.5 text-[26px] leading-[1.04] text-ink sm:text-[30px]">{active ? (active.title ?? 'Workout') : (next?.day_name ?? 'Nothing planned')}</p>
-          <p className="mt-1.5 text-[13px] leading-snug text-ink-2">
-            {active ? (
-              <>Started {fmtDate(active.started_at.slice(0, 10))}</>
-            ) : next ? (
-              <>
-                {next.focus ? <span>{next.focus} · </span> : null}
-                <span className="num">{next.planned_exercise_count}</span> exercises
-                {next.estimated_duration_min ? (
-                  <>
-                    {' '}
-                    · <Num value={next.estimated_duration_min} unit="min" estimated why="Planned duration" />
-                  </>
-                ) : null}
-              </>
-            ) : (
-              'Set up a rotation in Training.'
-            )}
-          </p>
-          <p className="mt-2 text-[12px] text-ink-3">
-            <span className="num text-ink-2">{training?.sessions_this_week ?? '—'}</span>
-            {training?.sessions_target_per_week ? (
+  const body = (
+    <div className="min-w-0">
+      <p className="eyebrow">{active ? 'In progress' : 'Next up'}</p>
+      {loading ? (
+        <Skeleton className="mt-2 h-8 w-3/5" />
+      ) : (
+        <p className="display mt-1.5 text-[26px] leading-[1.04] text-ink sm:text-[30px]">{active ? (active.title ?? 'Workout') : (next?.day_name ?? 'Nothing planned')}</p>
+      )}
+      <p className="mt-1.5 text-[13px] leading-snug text-ink-2">
+        {active ? (
+          <>Started {fmtDate(active.started_at.slice(0, 10))}</>
+        ) : next ? (
+          <>
+            {next.focus ? <span>{next.focus} · </span> : null}
+            <span className="num">{next.planned_exercise_count}</span> exercises
+            {next.estimated_duration_min ? (
               <>
                 {' '}
-                of <span className="num">{training.sessions_target_per_week}</span>
+                · <Num value={next.estimated_duration_min} unit="min" estimated why="Planned duration" />
               </>
-            ) : null}{' '}
-            sessions this week
-          </p>
-          <Link href={active ? '/training?session=active' : '/training?start=1'} className="btn btn-ink mt-3 max-w-full">
-            <Play size={14} className="shrink-0" aria-hidden /> <span className="truncate">{active ? 'Resume workout' : next ? `Start ${next.day_name}` : 'Open Training'}</span>
-          </Link>
-        </div>
+            ) : null}
+          </>
+        ) : loading ? (
+          'Loading…'
+        ) : (
+          'Set up a rotation in Training.'
+        )}
+      </p>
+      <div className="mt-3.5 flex flex-wrap items-center gap-x-4 gap-y-2">
+        <Link href={active ? '/training?session=active' : '/training?start=1'} className="btn btn-ink max-w-full">
+          <Play size={14} className="shrink-0" aria-hidden /> <span className="truncate">{active ? 'Resume workout' : next ? `Start ${next.day_name}` : 'Open Training'}</span>
+        </Link>
+        <p className="text-[12px] text-ink-3">
+          <span className="num text-ink-2">{training?.sessions_this_week ?? '—'}</span>
+          {training?.sessions_target_per_week ? (
+            <>
+              {' '}
+              of <span className="num">{training.sessions_target_per_week}</span>
+            </>
+          ) : null}{' '}
+          sessions this week
+        </p>
       </div>
+    </div>
+  );
 
+  if (framed) {
+    return (
+      <div className={cx('panel @container flex h-full flex-col px-5 py-5 sm:px-6', className)}>
+        <div className="grid items-center gap-x-5 gap-y-4 @md:grid-cols-[auto_1fr]">
+          {loading ? (
+            <Skeleton className="mx-auto h-[168px] w-[168px] !rounded-full" />
+          ) : (
+            <CycleWheel
+              days={days}
+              next={nextPos}
+              size={168}
+              center={
+                days.length > 0 ? (
+                  <>
+                    <p className="eyebrow !text-[9.5px]">Cycle {cycle ?? '—'}</p>
+                    <p className="num mt-0.5 text-[26px] font-medium leading-none tracking-[-0.04em] text-ink">
+                      {nextPos ?? '—'}
+                      <span className="text-[15px] text-ink-3">/{days.length}</span>
+                    </p>
+                    {span ? <p className="num mt-1 text-[10px] text-ink-3">{span} days</p> : null}
+                  </>
+                ) : (
+                  <p className="text-[11.5px] leading-snug text-ink-3">No rotation yet</p>
+                )
+              }
+            />
+          )}
+          {body}
+        </div>
+        <CardioMini cardio={cardio} week={cardioWeek} date={date} />
+      </div>
+    );
+  }
+
+  return (
+    <div className={className}>
+      {body}
+      {days.length > 0 ? <CycleRail days={days} next={nextPos} cycle={cycle} span={span} /> : null}
       <CardioMini cardio={cardio} week={cardioWeek} date={date} />
+    </div>
+  );
+}
+
+/** The rotation as one slim rail: ink = done this cycle, terracotta = next, hairline = still ahead. */
+function CycleRail({ days, next, cycle, span }: { days: readonly { position: number; name: string; focus?: string | null }[]; next: number | null; cycle: number | null; span: number | null }) {
+  return (
+    <div className="mt-4">
+      <ol className="flex gap-1" aria-label={`Rotation of ${days.length} sessions${next ? `, session ${next} is next` : ''}`}>
+        {days.map((d) => {
+          const isNext = next !== null && d.position === next;
+          const done = next !== null && d.position < next;
+          return (
+            <li
+              key={d.position}
+              title={`${d.position}. ${d.name}${d.focus ? ` — ${d.focus}` : ''} (${isNext ? 'next' : done ? 'done this cycle' : 'upcoming'})`}
+              className={cx('h-[5px] min-w-0 flex-1 rounded-full', isNext ? 'bg-accent' : done ? 'bg-ink/80' : 'bg-line')}
+            />
+          );
+        })}
+      </ol>
+      <p className="num mt-1.5 text-[11px] text-ink-3">
+        Cycle {cycle ?? '—'} · session {next ?? '—'}/{days.length}
+        {span ? ` · ${span} days` : ''}
+      </p>
     </div>
   );
 }

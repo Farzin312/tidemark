@@ -53,3 +53,38 @@ export async function pruneExpiredRateLimits(db: Queryable, now: Date = new Date
   );
   return res.rows[0]?.deleted ?? 0;
 }
+
+export interface PeekRateLimitInput {
+  readonly key: string;
+  readonly limit: number;
+  readonly windowSeconds: number;
+  readonly now?: Date;
+}
+
+/**
+ * Read-only view of the current fixed window for `key` — never increments `hits`. `allowed` answers "would ONE more
+ * hit still fit?" (`count < limit`), so callers can refuse work up front and only `consumeRateLimit` on failure.
+ */
+export async function getRateLimit(db: Queryable, opts: PeekRateLimitInput): Promise<RateLimitDecision> {
+  const now = opts.now ?? new Date();
+  const windowMs = Math.max(1, Math.floor(opts.windowSeconds)) * 1000;
+  const limit = Math.max(1, Math.floor(opts.limit));
+  const nowMs = now.getTime();
+  const windowStartMs = Math.floor(nowMs / windowMs) * windowMs;
+  const resetAt = new Date(windowStartMs + windowMs);
+  const { rows } = await db.query<{ hits: number }>(
+    `SELECT hits FROM ops.rate_limit_buckets WHERE bucket_key = $1 AND window_start = $2`,
+    [opts.key, new Date(windowStartMs).toISOString()],
+  );
+  const count = rows[0]?.hits ?? 0;
+  const allowed = count < limit;
+  const remaining = Math.max(0, limit - count);
+  const retryAfterS = allowed ? 0 : Math.max(1, Math.ceil((resetAt.getTime() - nowMs) / 1000));
+  return { allowed, count, limit, remaining, resetAt, retryAfterS };
+}
+
+/** Forget every window of `key` (e.g. a successful login clears its per-identifier failure bucket). */
+export async function clearRateLimit(db: Queryable, key: string): Promise<number> {
+  const res = await db.query(`DELETE FROM ops.rate_limit_buckets WHERE bucket_key = $1`, [key]);
+  return res.rowCount ?? 0;
+}

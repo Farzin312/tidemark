@@ -13,6 +13,8 @@ import { hashPassword, pkceChallengeS256, verifyGoogleIdToken } from '@cadence/c
 import { createPool, DEMO_EMAIL, identityRepo, resolveDatabaseUrl, runMigrations, seedDatabase, type Pool } from '@cadence/db';
 import { OpenFoodFactsClient } from '@cadence/food-sources';
 import { provisionOwner } from '../cli/provision-owner';
+import { normalizeUserInput, provisionUser } from '../cli/provision-user';
+import { modelEgressProfile } from '../services/models';
 import {
   AppError,
   assertSameOrigin,
@@ -60,6 +62,33 @@ async function expectAppError(p: Promise<unknown>, code: string, status: number)
   throw new Error(`expected ${code}`);
 }
 
+/** Invite links carry the token in the URL fragment (`/setup#invite=…&email=…`), never the query string. */
+function inviteParams(inviteUrl: string): URLSearchParams {
+  const u = new URL(inviteUrl);
+  expect(u.search).toBe('');
+  return new URLSearchParams(u.hash.slice(1));
+}
+
+const inviteTokenOf = (inviteUrl: string): string => inviteParams(inviteUrl).get('invite')!;
+
+/** A live MCP access token (and its client) for `uid`; returns the token row id. */
+async function seedMcpToken(p: Pool, uid: string): Promise<string> {
+  const client = await p.query<{ id: string }>(
+    `INSERT INTO mcp_oauth_clients (client_id, registration_type, client_name, redirect_uris) VALUES ($1, 'dynamic', 'Synthetic client', ARRAY['http://127.0.0.1:9/cb']) RETURNING id`,
+    [`synthetic-client-${randomBytes(8).toString('hex')}`],
+  );
+  const tok = await p.query<{ id: string }>(
+    `INSERT INTO mcp_tokens (user_id, client_id, token_type, token_hash, family_id, scopes, resource, expires_at)
+     VALUES ($1, $2, 'access', $3, cadence_uuid_v7(), ARRAY['nutrition:read'], 'http://localhost:3000/api/mcp', now() + interval '1 hour') RETURNING id`,
+    [uid, client.rows[0]!.id, randomBytes(32)],
+  );
+  return tok.rows[0]!.id;
+}
+
+async function activeMcpTokens(p: Pool, uid: string): Promise<number> {
+  return (await p.query<{ n: number }>(`SELECT count(*)::int AS n FROM mcp_tokens WHERE user_id = $1 AND revoked_at IS NULL`, [uid])).rows[0]!.n;
+}
+
 async function foodId(name: string): Promise<string> {
   const { rows } = await pool.query<{ id: string }>(`SELECT id FROM foods WHERE name = $1 AND user_id IS NULL LIMIT 1`, [name]);
   if (!rows[0]) throw new Error(`seed food missing: ${name}`);
@@ -82,6 +111,7 @@ beforeAll(async () => {
     pool,
     now: () => NOW,
     config: {
+      appEnv: 'development',
       databaseUrl: testUrl,
       publicUrl: 'http://localhost:3000',
       nodeEnv: 'test',
@@ -119,12 +149,19 @@ describe('auth', () => {
     await expectAppError(container.auth.loginWithPassword(DEMO_EMAIL, 'wrong-password-123'), 'UNAUTHENTICATED', 401);
   });
 
-  it('demo login issues a session for the seeded owner; logout-everywhere revokes it', async () => {
+  it('demo login issues a session for the seeded owner; logout-everywhere revokes it and every MCP token (MED-4)', async () => {
     const issue = await container.auth.loginDemoOwner();
     expect(issue.user.id).toBe(userId);
     expect((await container.auth.getCurrentUser(issue.token))?.user.id).toBe(userId);
+    await seedMcpToken(pool, userId);
+    expect(await activeMcpTokens(pool, userId)).toBeGreaterThan(0);
+    await container.auth.logoutSession(userId);
+    expect(await activeMcpTokens(pool, userId)).toBeGreaterThan(0); // a plain sign-out leaves connected apps alone
     await container.auth.logoutSession(userId, { everywhere: true });
     expect(await container.auth.getCurrentUser(issue.token)).toBeNull();
+    expect(await activeMcpTokens(pool, userId)).toBe(0);
+    const { rows } = await pool.query<{ reason: string }>(`SELECT DISTINCT revoked_reason AS reason FROM mcp_tokens WHERE user_id = $1`, [userId]);
+    expect(rows.map((r) => r.reason)).toEqual(['user_revoked']);
   });
 });
 
@@ -583,8 +620,9 @@ describe.each([['auto' as const], [false as const]])('multi-user isolation, invi
     const invite = await multi.auth.createInvite(owner, { email, role: 'member' });
     const url = new URL(invite.invite_url);
     expect(url.origin + url.pathname).toBe('http://localhost:3000/setup');
-    expect(url.searchParams.get('email')).toBe(email);
-    const inviteToken = url.searchParams.get('invite')!;
+    expect(invite.invite_url).toContain('/setup#invite=inv_');
+    expect(inviteParams(invite.invite_url).get('email')).toBe(email);
+    const inviteToken = inviteTokenOf(invite.invite_url);
     expect(inviteToken).toMatch(/^inv_/);
 
     await expectAppError(multi.auth.registerUser({ email, password: 'UserB-Password-2026!' }), 'POLICY_DENIED', 403);
@@ -650,13 +688,13 @@ describe.each([['auto' as const], [false as const]])('multi-user isolation, invi
     // Owner lists invites and revokes an unused one; consumed / already-revoked / foreign invites are 404.
     const pending = await multi.auth.createInvite(owner, { email: pendingEmail, role: 'member' });
     const listed = await multi.auth.listInvites(owner);
-    expect(listed.find((i) => i.id === invite.id)?.status).toBe('consumed');
+    expect(listed.find((i) => i.id === invite.id)).toMatchObject({ status: 'consumed', invited_by: DEMO_EMAIL });
     expect(listed.find((i) => i.id === pending.id)?.status).toBe('pending');
     await expectAppError(multi.auth.revokeInvite(owner, invite.id), 'NOT_FOUND', 404);
     expect(await multi.auth.revokeInvite(owner, pending.id)).toEqual({ id: pending.id, revoked: true });
     await expectAppError(multi.auth.revokeInvite(owner, pending.id), 'NOT_FOUND', 404);
     expect((await multi.auth.listInvites(owner)).find((i) => i.id === pending.id)?.status).toBe('revoked');
-    const revokedToken = new URL(pending.invite_url).searchParams.get('invite')!;
+    const revokedToken = inviteTokenOf(pending.invite_url);
     await expectAppError(multi.auth.registerUser({ email: pendingEmail, password: 'Pending-Password-2026!', invite_token: revokedToken }), 'POLICY_DENIED', 403);
   });
 });
@@ -800,11 +838,42 @@ describe('audit regressions', () => {
     expect(v3.autoApprove).toBe(false);
   });
 
-  it('extracts rightmost trusted X-Forwarded-For hop and prioritizes platform headers (M-3)', () => {
-    expect(clientIpOf(new Request('http://localhost/', { headers: { 'x-forwarded-for': '1.2.3.4, 203.0.113.9' } }))).toBe('203.0.113.9');
-    expect(
-      clientIpOf(new Request('http://localhost/', { headers: { 'x-forwarded-for': '1.2.3.4', 'x-vercel-forwarded-for': '198.51.100.22' } })),
-    ).toBe('198.51.100.22');
+  it('trusts platform client-IP headers only on their platform; spoofed headers cannot rotate the rate-limit identity (MED-3)', () => {
+    const keys = ['VERCEL', 'FLY_APP_NAME', 'CADENCE_CLIENT_IP_HEADER', 'CADENCE_TRUSTED_PROXY_HOPS'] as const;
+    const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+    const reqWith = (headers: Record<string, string>) => new Request('http://localhost/', { headers });
+    const spoofed = { 'x-forwarded-for': '1.2.3.4, 203.0.113.9', 'x-vercel-forwarded-for': '198.51.100.22', 'cf-connecting-ip': '198.51.100.23', 'fly-client-ip': '198.51.100.24' };
+    try {
+      for (const k of keys) delete process.env[k];
+      // Docker / Railway / bare Node: platform headers are client-controlled → ignored; rightmost XFF hop wins.
+      expect(clientIpOf(reqWith({ 'x-forwarded-for': '1.2.3.4, 203.0.113.9' }))).toBe('203.0.113.9');
+      expect(clientIpOf(reqWith(spoofed))).toBe('203.0.113.9');
+      expect(clientIpOf(reqWith({ 'x-vercel-forwarded-for': '198.51.100.22', 'x-real-ip': '192.0.2.7' }))).toBe('192.0.2.7');
+      expect(clientIpOf(reqWith({ 'cf-connecting-ip': '198.51.100.23' }))).toBe('local');
+      process.env.CADENCE_TRUSTED_PROXY_HOPS = '2';
+      expect(clientIpOf(reqWith({ 'x-forwarded-for': '9.9.9.9, 1.2.3.4, 203.0.113.9' }))).toBe('1.2.3.4');
+      delete process.env.CADENCE_TRUSTED_PROXY_HOPS;
+
+      process.env.VERCEL = '1';
+      expect(clientIpOf(reqWith(spoofed))).toBe('198.51.100.22');
+      expect(clientIpOf(reqWith({ 'x-real-ip': '192.0.2.8', 'x-forwarded-for': '1.2.3.4, 203.0.113.9' }))).toBe('192.0.2.8');
+      delete process.env.VERCEL;
+
+      process.env.FLY_APP_NAME = 'tidemark';
+      expect(clientIpOf(reqWith(spoofed))).toBe('198.51.100.24');
+      delete process.env.FLY_APP_NAME;
+
+      process.env.CADENCE_CLIENT_IP_HEADER = 'CF-Connecting-IP';
+      expect(clientIpOf(reqWith(spoofed))).toBe('198.51.100.23');
+      expect(clientIpOf(reqWith({ 'x-forwarded-for': '1.2.3.4' }))).toBe('local');
+      process.env.CADENCE_CLIENT_IP_HEADER = 'x-forwarded-for';
+      expect(clientIpOf(reqWith(spoofed))).toBe('203.0.113.9');
+    } finally {
+      for (const k of keys) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+    }
   });
 
   it('rejects fractional energy targets like 800.4 kcal with 422 GOAL_FLOOR_VIOLATION (Minor 8)', async () => {
@@ -922,33 +991,83 @@ describe('username login and lockout', () => {
     expect(unknown.message).toBe('Email, username, or password is incorrect');
   });
 
-  it('serializes concurrent wrong-password attempts so the 5-failure lockout cannot be bypassed (shared by both identifiers)', async () => {
+  it('limits failures per (identifier, IP) pair: 429 for real AND unknown identifiers, while another IP still signs in (MED-2, LOW-2)', async () => {
     const hex = randomBytes(3).toString('hex');
-    const username = `locked_${hex}`;
-    const email = `locked-${hex}@example.com`;
-    const id = await createPasswordUser(container, { email, username, password: 'Synthetic-Locked-Pass-1' });
-    const attempts = await Promise.allSettled(Array.from({ length: 5 }, (_, i) => container.auth.loginWithPassword(i % 2 ? email : username, `wrong-password-${i}`)));
-    for (const a of attempts) {
-      expect(a.status).toBe('rejected');
-      expect((a as PromiseRejectedResult).reason).toMatchObject({ code: 'UNAUTHENTICATED', message: 'Email, username, or password is incorrect' });
+    const username = `pair_${hex}`;
+    const email = `pair-${hex}@example.com`;
+    const id = await createPasswordUser(container, { email, username, password: 'Synthetic-Pair-Pass-1' });
+    const ipA = Buffer.from(container.hashClientIp(`198.51.100.${hex.length}`), 'hex');
+    const ipB = Buffer.from(container.hashClientIp('203.0.113.77'), 'hex');
+    const ghost = `ghost_${hex}`;
+    for (let i = 0; i < 5; i++) {
+      const real = await expectAppError(container.auth.loginWithPassword(username, `wrong-password-${i}`, { ipHash: ipA }), 'UNAUTHENTICATED', 401);
+      const unknown = await expectAppError(container.auth.loginWithPassword(ghost, `wrong-password-${i}`, { ipHash: ipA }), 'UNAUTHENTICATED', 401);
+      expect(real.message).toBe(unknown.message);
+    }
+    // 6th attempt from the same IP: refused BEFORE the account lookup — even with the right password — and the
+    // response for an unknown identifier is byte-identical (no enumeration through the lockout).
+    const realLimited = await expectAppError(container.auth.loginWithPassword(username, 'Synthetic-Pair-Pass-1', { ipHash: ipA }), 'RATE_LIMITED', 429);
+    const ghostLimited = await expectAppError(container.auth.loginWithPassword(ghost, 'Synthetic-Pair-Pass-1', { ipHash: ipA }), 'RATE_LIMITED', 429);
+    expect({ message: realLimited.message, retry: realLimited.retryAfterS }).toEqual({ message: ghostLimited.message, retry: ghostLimited.retryAfterS });
+    expect(realLimited.retryAfterS).toBeGreaterThan(0);
+    // The pair is (identifier, IP): the same account by email from IP A is a different pair, and so is IP B.
+    let row = (await pool.query<{ failed_login_count: number; locked_until: Date | null }>(`SELECT failed_login_count, locked_until FROM users WHERE id = $1`, [id])).rows[0]!;
+    expect(row).toEqual({ failed_login_count: 5, locked_until: null });
+    const fromB = await container.auth.loginWithPassword(username, 'Synthetic-Pair-Pass-1', { ipHash: ipB });
+    expect(fromB.user.id).toBe(id);
+    row = (await pool.query<{ failed_login_count: number; locked_until: Date | null }>(`SELECT failed_login_count, locked_until FROM users WHERE id = $1`, [id])).rows[0]!;
+    expect(row).toEqual({ failed_login_count: 0, locked_until: null });
+    // Bucket keys are HMACs: neither the identifier nor the IP hash is stored in clear.
+    const leaked = await pool.query<{ n: number }>(`SELECT count(*)::int AS n FROM ops.rate_limit_buckets WHERE bucket_key LIKE $1 OR bucket_key LIKE $2 OR bucket_key LIKE $3`, [`%${username}%`, `%${ghost}%`, `%${ipA.toString('hex')}%`]);
+    expect(leaked.rows[0]!.n).toBe(0);
+    expect(container.auth.loginPairKey(username.toUpperCase(), ipA)).toBe(container.auth.loginPairKey(` ${username} `, ipA));
+    expect(container.auth.loginPairKey(username, ipA)).not.toBe(container.auth.loginPairKey(username, ipB));
+  });
+
+  it('serializes concurrent attempts per pair so the 5-attempt budget cannot be raced', async () => {
+    const hex = randomBytes(3).toString('hex');
+    const username = `race_${hex}`;
+    const id = await createPasswordUser(container, { username, password: 'Synthetic-Race-Pass-1' });
+    const ip = Buffer.from(container.hashClientIp(`192.0.2.${hex.charCodeAt(0)}`), 'hex');
+    const attempts = await Promise.allSettled(Array.from({ length: 8 }, (_, i) => container.auth.loginWithPassword(username, `wrong-password-${i}`, { ipHash: ip })));
+    const codes = attempts.map((a) => (a.status === 'rejected' ? (a.reason as AppError).code : 'OK')).sort();
+    expect(codes).toEqual(['RATE_LIMITED', 'RATE_LIMITED', 'RATE_LIMITED', 'UNAUTHENTICATED', 'UNAUTHENTICATED', 'UNAUTHENTICATED', 'UNAUTHENTICATED', 'UNAUTHENTICATED']);
+    const { rows } = await pool.query<{ failed_login_count: number }>(`SELECT failed_login_count FROM users WHERE id = $1`, [id]);
+    expect(rows[0]!.failed_login_count).toBe(5);
+  });
+
+  it('locks an account after 25 distributed failures and answers the generic 401 while locked (no lock oracle)', async () => {
+    const hex = randomBytes(3).toString('hex');
+    const username = `spray_${hex}`;
+    const email = `spray-${hex}@example.com`;
+    const id = await createPasswordUser(container, { email, username, password: 'Synthetic-Spray-Pass-1' });
+    for (let ip = 0; ip < 5; ip++) {
+      const ipHash = Buffer.from(container.hashClientIp(`10.${ip}.0.${hex.charCodeAt(1)}`), 'hex');
+      for (let i = 0; i < 5; i++) await expectAppError(container.auth.loginWithPassword(i % 2 ? email : username, `wrong-${ip}-${i}`, { ipHash }), 'UNAUTHENTICATED', 401);
     }
     const { rows } = await pool.query<{ failed_login_count: number; locked_until: Date | null }>(`SELECT failed_login_count, locked_until FROM users WHERE id = $1`, [id]);
-    expect(rows[0]!.failed_login_count).toBe(5);
-    expect(rows[0]!.locked_until?.getTime()).toBeGreaterThan(NOW.getTime());
-    await expectAppError(container.auth.loginWithPassword(username, 'Synthetic-Locked-Pass-1'), 'RATE_LIMITED', 429);
-    await expectAppError(container.auth.loginWithPassword(email, 'Synthetic-Locked-Pass-1'), 'RATE_LIMITED', 429);
-  });
+    expect(rows[0]!.failed_login_count).toBe(25);
+    expect(rows[0]!.locked_until?.getTime()).toBe(NOW.getTime() + 15 * 60_000);
+    // A fresh IP with the RIGHT password still gets the same generic 401 as an unknown identifier.
+    const fresh = Buffer.from(container.hashClientIp('203.0.113.250'), 'hex');
+    const locked = await expectAppError(container.auth.loginWithPassword(username, 'Synthetic-Spray-Pass-1', { ipHash: fresh }), 'UNAUTHENTICATED', 401);
+    const unknown = await expectAppError(container.auth.loginWithPassword(`nobody_${hex}`, 'Synthetic-Spray-Pass-1', { ipHash: fresh }), 'UNAUTHENTICATED', 401);
+    expect(locked.message).toBe(unknown.message);
+    expect(locked.retryAfterS).toBeUndefined();
+    const audit = await pool.query<{ n: number }>(`SELECT count(*)::int AS n FROM audit_events WHERE user_id = $1 AND action = 'auth.login' AND metadata_json->>'reason' = 'locked'`, [id]);
+    expect(audit.rows[0]!.n).toBe(1);
+  }, 60_000);
 
   it('registers with an optional lowercase username and rejects a taken one', async () => {
     const m = createAppContainer({ pool, now: () => NOW, enforceRls: false, config: { ...container.config, mode: 'multi_user' } });
     try {
       const hex = randomBytes(3).toString('hex');
       const invite1 = await m.auth.createInvite(userId, { email: `u1-${hex}@example.com`, role: 'member' });
-      const t1 = new URL(invite1.invite_url).searchParams.get('invite')!;
+      const t1 = inviteTokenOf(invite1.invite_url);
       const r = await m.auth.registerUser({ email: `u1-${hex}@example.com`, username: `member_${hex}`, password: 'Synthetic-Member-Pass-1', invite_token: t1 });
       expect(r.user.username).toBe(`member_${hex}`);
       const invite2 = await m.auth.createInvite(userId, { email: `u2-${hex}@example.com`, role: 'member' });
-      const t2 = new URL(invite2.invite_url).searchParams.get('invite')!;
+      const t2 = inviteTokenOf(invite2.invite_url);
       await expectAppError(m.auth.registerUser({ email: `u2-${hex}@example.com`, username: `MEMBER_${hex}`.toLowerCase(), password: 'Synthetic-Member-Pass-2', invite_token: t2 }), 'USERNAME_TAKEN', 409);
       // The failed registration rolled back: the invite is still redeemable.
       expect((await m.auth.listInvites(userId)).find((i) => i.id === invite2.id)?.status).toBe('pending');
@@ -980,8 +1099,17 @@ describe('auth status (GET /api/v1/auth/status)', () => {
       });
       expect((await new CadenceApi(prod).health()).env).toBe('production');
       if (process.env.CADENCE_DEMO_LOGIN === undefined) {
+        // HIGH-1: demo login defaults ON only in development.
         expect(loadConfig({ appEnv: 'production' }).demoLoginEnabled).toBe(false);
-        expect(loadConfig({ appEnv: 'staging' }).demoLoginEnabled).toBe(true);
+        expect(loadConfig({ appEnv: 'staging' }).demoLoginEnabled).toBe(false);
+        expect(loadConfig({ appEnv: 'development' }).demoLoginEnabled).toBe(true);
+      }
+      // LOW-4: staging requires a setup token even when none is configured.
+      const stagingNoToken = mk({ appEnv: 'staging', mode: 'multi_user', setupToken: undefined });
+      try {
+        expect((await new CadenceApi(stagingNoToken).authStatus()).setup_token_required).toBe(true);
+      } finally {
+        await stagingNoToken.close();
       }
     } finally {
       await Promise.all([dev.close(), staging.close(), prod.close()]);
@@ -1030,15 +1158,31 @@ describe('Google OAuth 2.0 + PKCE + OIDC sign-in', () => {
     expect(start.stateCookieValue).not.toContain(url.searchParams.get('state')!);
   });
 
-  it('links an authoritative Gmail account, blocks unlinked third-party email takeover, and signs returning google_sub in', async () => {
+  it('links a verified Gmail account, blocks third-party and pre-registered (unverified) takeover, and signs returning google_sub in (MED-1)', async () => {
     const hex = randomBytes(3).toString('hex');
     const thirdPartyEmail = `third-${hex}@example.com`;
-    await createPasswordUser(g, { email: thirdPartyEmail, password: 'Synthetic-Linker-Pass-1' });
+    const thirdId = await createPasswordUser(g, { email: thirdPartyEmail, password: 'Synthetic-Linker-Pass-1' });
+    await pool.query(`UPDATE users SET email_verified_at = now() WHERE id = $1`, [thirdId]);
     await expectGoogleDenied(fakeGoogle.signIn(g, { sub: `1001${hex}`, email: thirdPartyEmail }), 'account_conflict');
+
+    // Pre-account hijack: an attacker pre-registers victim@gmail.com with a password and never verifies it. The
+    // victim's Google sign-in must NOT link into that account (the attacker's password would keep working).
+    const preEmail = `victim-${hex}@gmail.com`;
+    const preId = await createPasswordUser(g, { email: preEmail, password: 'Attacker-Chosen-Pass-1' });
+    await expectGoogleDenied(fakeGoogle.signIn(g, { sub: `1002${hex}`, email: preEmail }), 'account_conflict');
+    expect((await pool.query<{ google_sub: string | null }>(`SELECT google_sub FROM users WHERE id = $1`, [preId])).rows[0]!.google_sub).toBeNull();
+
+    // A passwordless account (e.g. provisioned for Google-only use) has nothing to hijack: it links.
+    const passwordlessEmail = `nopass-${hex}@googlemail.com`;
+    const passwordlessId = await g.db.withSystemTransaction(async (tx) => (await identityRepo.createUser(tx, { email: passwordlessEmail, role: 'member' })).id);
+    const linkedPasswordless = await fakeGoogle.signIn(g, { sub: `1003${hex}`, email: passwordlessEmail });
+    expect(linkedPasswordless).toMatchObject({ outcome: 'linked' });
+    expect(linkedPasswordless.issue.user.id).toBe(passwordlessId);
 
     const email = `linker-${hex}@gmail.com`;
     const sub = `1000${hex}`;
     const id = await createPasswordUser(g, { email, password: 'Synthetic-Linker-Pass-1' });
+    await pool.query(`UPDATE users SET email_verified_at = now() WHERE id = $1`, [id]);
     const linked = await fakeGoogle.signIn(g, { sub, email: email.toUpperCase() }, { next: 'https://evil.example/x' });
     expect(linked.outcome).toBe('linked');
     expect(linked.issue.user.id).toBe(id);
@@ -1063,14 +1207,18 @@ describe('Google OAuth 2.0 + PKCE + OIDC sign-in', () => {
   it('requires the single-use invite token for Google invited signup and rejects uninvited sign-ups cleanly', async () => {
     const hex = randomBytes(3).toString('hex');
     const invitedEmail = `invited-${hex}@example.com`;
-    const invite = await g.auth.createInvite(userId, { email: invitedEmail, role: 'admin' });
-    const inviteToken = new URL(invite.invite_url).searchParams.get('invite')!;
+    // On staging the seeded demo owner may not manage invitations (HIGH-1) — mint the invite from a dev container.
+    await expectAppError(g.auth.createInvite(userId, { email: invitedEmail, role: 'admin' }), 'POLICY_DENIED', 403);
+    const inviter = createAppContainer({ pool, now: () => NOW, enforceRls: false, config: { ...container.config, mode: 'multi_user', appEnv: 'development' } });
+    const invite = await inviter.auth.createInvite(userId, { email: invitedEmail, role: 'admin' });
+    const inviteToken = inviteTokenOf(invite.invite_url);
     // Having an email matching an invite without holding the invite token must NOT consume or redeem it.
     await expectGoogleDenied(fakeGoogle.signIn(g, { sub: `2000${hex}`, email: invitedEmail, name: 'Invited Admin' }), 'invite_required');
     const created = await fakeGoogle.signIn(g, { sub: `2000${hex}`, email: invitedEmail, name: 'Invited Admin' }, { inviteToken });
     expect(created.outcome).toBe('created');
     expect(created.issue.user).toMatchObject({ role: 'admin', email: invitedEmail, display_name: 'Invited Admin', username: null });
-    expect((await g.auth.listInvites(userId)).find((i) => i.id === invite.id)?.status).toBe('consumed');
+    expect((await inviter.auth.listInvites(userId)).find((i) => i.id === invite.id)?.status).toBe('consumed');
+    await inviter.close();
     // Google-only accounts have no password: password login fails with the generic error (timing-equalised).
     await expectAppError(g.auth.loginWithPassword(invitedEmail, 'any-password-at-all'), 'UNAUTHENTICATED', 401);
 
@@ -1162,6 +1310,13 @@ describe('empty instance: bootstrap, fail-closed production setup, owner provisi
 
     await expectGoogleDenied(fakeGoogle.signIn(mk({ appEnv: 'production' }), { sub: '9000001', email: 'g-owner@example.com' }), 'registration_closed');
     await expectGoogleDenied(fakeGoogle.signIn(tokened, { sub: '9000001', email: 'g-owner@example.com' }), 'registration_closed');
+
+    // LOW-4: staging WITHOUT a setup token fails closed too (web setup and Google bootstrap).
+    const stagingNoToken = mk({ appEnv: 'staging', mode: 'multi_user' });
+    expect(await new CadenceApi(stagingNoToken).authStatus()).toMatchObject({ registration_mode: 'initial_owner', setup_token_required: true });
+    const stagingDenied = await expectAppError(stagingNoToken.auth.registerUser({ email: 'owner@example.com', password: 'Synthetic-Owner-Pass-1' }), 'POLICY_DENIED', 403);
+    expect(stagingDenied.message).toBe('A setup token or CLI provisioning is required to create the owner account in staging');
+    await expectGoogleDenied(fakeGoogle.signIn(stagingNoToken, { sub: '9000003', email: 'g-owner@gmail.com' }), 'registration_closed');
     expect(await userCount()).toBe(0);
   });
 
@@ -1219,5 +1374,235 @@ describe('empty instance: bootstrap, fail-closed production setup, owner provisi
     expect((short as Error).message).toMatch(/at least 12/);
     expect((short as Error).message).not.toContain('short-pass');
     await expect(provisionOwner(ePool, { password: 'Synthetic-Owner-Pass-3' })).rejects.toThrow(/OWNER_USERNAME/);
+  });
+
+  it('re-provisioning the owner revokes MCP tokens and OWNER_EMAIL_VERIFIED marks the email verified (MED-1, MED-4)', async () => {
+    const dev = mk({});
+    const { rows } = await ePool.query<{ id: string; email_verified_at: Date | null }>(`SELECT id, email_verified_at FROM users WHERE role = 'owner'`);
+    const ownerId = rows[0]!.id;
+    expect(rows[0]!.email_verified_at).toBeNull(); // the email was rotated in the previous test → verification reset
+    await seedMcpToken(ePool, ownerId);
+    const s1 = await dev.auth.loginWithPassword('owner_main', 'Synthetic-Owner-Pass-2');
+    const r = await provisionOwner(ePool, { username: 'owner_main', password: 'Synthetic-Owner-Pass-4', emailVerified: true });
+    expect(r).toMatchObject({ action: 'updated', userId: ownerId });
+    expect(await dev.auth.getCurrentUser(s1.token)).toBeNull();
+    expect(await activeMcpTokens(ePool, ownerId)).toBe(0);
+    const after = await ePool.query<{ email_verified_at: Date | null; reasons: string[] }>(
+      `SELECT u.email_verified_at, array(SELECT DISTINCT revoked_reason FROM mcp_tokens WHERE user_id = u.id) AS reasons FROM users u WHERE u.id = $1`,
+      [ownerId],
+    );
+    expect(after.rows[0]!.email_verified_at).not.toBeNull();
+    expect(after.rows[0]!.reasons).toEqual(['password_change']);
+  });
+
+  it('provisions members and admins from env-style input, never touching the owner (auth:provision-user)', async () => {
+    const dev = mk({});
+    expect(normalizeUserInput({ username: 'Some_Member', password: 'Synthetic-Member-Pass-1' })).toMatchObject({ username: 'some_member', role: 'member', emailVerified: false });
+    expect(() => normalizeUserInput({ username: 'x_owner', password: 'Synthetic-Member-Pass-1', role: 'owner' })).toThrow(/auth:provision-owner/);
+    expect(() => normalizeUserInput({ username: 'x_root', password: 'Synthetic-Member-Pass-1', role: 'superuser' })).toThrow(/USER_ROLE/);
+    expect(() => normalizeUserInput({ password: 'Synthetic-Member-Pass-1' })).toThrow(/USER_USERNAME/);
+    const short = (() => {
+      try {
+        normalizeUserInput({ username: 'shorty', password: 'tiny-pass' });
+        return null;
+      } catch (e) {
+        return e as Error;
+      }
+    })();
+    expect(short?.message).toMatch(/at least 12/);
+    expect(short?.message).not.toContain('tiny-pass');
+
+    const c1 = await provisionUser(ePool, { username: 'Household_One', email: 'Household@Example.com', password: 'Synthetic-House-Pass-1', displayName: 'House', timezone: 'Europe/Paris', emailVerified: true });
+    expect(c1).toMatchObject({ action: 'created', username: 'household_one', role: 'member' });
+    const s1 = await dev.auth.loginWithPassword('household_one', 'Synthetic-House-Pass-1');
+    expect(s1.user).toMatchObject({ id: c1.userId, role: 'member', email: 'household@example.com', timezone: 'Europe/Paris', display_name: 'House' });
+    expect((await ePool.query<{ v: Date | null }>(`SELECT email_verified_at AS v FROM users WHERE id = $1`, [c1.userId])).rows[0]!.v).not.toBeNull();
+
+    // Re-provision: promote to admin + new password → every session and MCP token is revoked, the lockout cleared.
+    await seedMcpToken(ePool, c1.userId);
+    await ePool.query(`UPDATE users SET failed_login_count = 25, locked_until = $2 WHERE id = $1`, [c1.userId, new Date(NOW.getTime() + 3600_000)]);
+    const u1 = await provisionUser(ePool, { email: 'household@example.com', password: 'Synthetic-House-Pass-2', role: 'admin' });
+    expect(u1).toMatchObject({ action: 'updated', userId: c1.userId, username: 'household_one', role: 'admin' });
+    expect(await dev.auth.getCurrentUser(s1.token)).toBeNull();
+    expect(await activeMcpTokens(ePool, c1.userId)).toBe(0);
+    await expectAppError(dev.auth.loginWithPassword('household_one', 'Synthetic-House-Pass-1'), 'UNAUTHENTICATED', 401);
+    expect((await dev.auth.loginWithPassword('household_one', 'Synthetic-House-Pass-2')).user.role).toBe('admin');
+
+    // Never modifies the owner; never merges two different accounts.
+    await expect(provisionUser(ePool, { username: 'owner_main', password: 'Synthetic-House-Pass-3' })).rejects.toThrow(/instance owner/);
+    await expect(provisionUser(ePool, { username: 'household_one', email: 'member@example.com', password: 'Synthetic-House-Pass-3' })).rejects.toThrow(/two different accounts/);
+    const audit = await ePool.query<{ n: number }>(`SELECT count(*)::int AS n FROM audit_events WHERE user_id = $1 AND action = 'auth.provision_user'`, [c1.userId]);
+    expect(audit.rows[0]!.n).toBe(2);
+    expect((await ePool.query<{ n: number }>(`SELECT count(*)::int AS n FROM users WHERE role = 'owner'`)).rows[0]!.n).toBe(1);
+  });
+
+  it('seeds the demo account as a MEMBER once an owner exists, so it can never manage invitations (HIGH-1)', async () => {
+    const seeded = await seedDatabase(ePool, { today: TODAY });
+    expect(seeded.createdUser).toBe(true);
+    const { rows } = await ePool.query<{ role: string }>(`SELECT role FROM users WHERE id = $1`, [seeded.userId]);
+    expect(rows[0]!.role).toBe('member');
+    const m = mk({ mode: 'multi_user' });
+    await expectAppError(m.auth.createInvite(seeded.userId, { email: 'x@example.com', role: 'member' }), 'POLICY_DENIED', 403);
+  }, 180_000);
+});
+
+// ─────────────────────────────────────────── Track 1: demo guards, invite oversight, user management, model egress
+
+describe('demo login cannot bypass invite-only registration (HIGH-1)', () => {
+  it('refuses demo login on multi-user staging unless explicitly allowed, and the demo account can never manage invites or users', async () => {
+    const off = createAppContainer({ pool, now: () => NOW, enforceRls: false, config: { ...container.config, demoLoginEnabled: false } });
+    const staging = createAppContainer({ pool, now: () => NOW, enforceRls: false, config: { ...container.config, mode: 'multi_user', appEnv: 'staging', demoLoginEnabled: true } });
+    const saved = process.env.CADENCE_ALLOW_MULTI_USER_DEMO;
+    try {
+      await expectAppError(off.auth.loginDemoOwner(), 'POLICY_DENIED', 403);
+      delete process.env.CADENCE_ALLOW_MULTI_USER_DEMO;
+      await expectAppError(staging.auth.loginDemoOwner(), 'POLICY_DENIED', 403);
+      process.env.CADENCE_ALLOW_MULTI_USER_DEMO = 'true';
+      const demo = await staging.auth.loginDemoOwner();
+      expect(demo.user.email).toBe(DEMO_EMAIL);
+      // Even holding the owner role, the demo account cannot mint, list or revoke invitations — or manage users.
+      const denied = await expectAppError(staging.auth.createInvite(demo.user.id, { email: 'friend@example.com', role: 'member' }), 'POLICY_DENIED', 403);
+      expect(denied.message).toBe('The demo account cannot manage invitations');
+      await expectAppError(staging.auth.listInvites(demo.user.id), 'POLICY_DENIED', 403);
+      await expectAppError(staging.auth.listUsers(demo.user.id), 'POLICY_DENIED', 403);
+    } finally {
+      if (saved === undefined) delete process.env.CADENCE_ALLOW_MULTI_USER_DEMO;
+      else process.env.CADENCE_ALLOW_MULTI_USER_DEMO = saved;
+      await Promise.all([off.close(), staging.close()]);
+    }
+  });
+
+  it('treats template placeholders (REPLACE_WITH_… / CHANGE_ME…) as unset secrets', () => {
+    const keys = ['CADENCE_SETUP_TOKEN', 'GOOGLE_CLIENT_ID'] as const;
+    const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+    try {
+      process.env.CADENCE_SETUP_TOKEN = 'REPLACE_WITH_STAGING_SETUP_TOKEN';
+      process.env.GOOGLE_CLIENT_ID = 'REPLACE_WITH_STAGING_CLIENT_ID.apps.googleusercontent.com';
+      expect(loadConfig().setupToken).toBeUndefined();
+      expect(loadConfig().googleClientId).toBeUndefined();
+      process.env.CADENCE_SETUP_TOKEN = 'change_me_please';
+      expect(loadConfig().setupToken).toBeUndefined();
+      process.env.CADENCE_SETUP_TOKEN = 'synthetic-real-setup-token';
+      expect(loadConfig().setupToken).toBe('synthetic-real-setup-token');
+    } finally {
+      for (const k of keys) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+    }
+  });
+});
+
+describe('owner oversight of invitations and owner-only user management (MED-5)', () => {
+  let m: AppContainer;
+  beforeAll(() => {
+    // `auto` → Postgres RLS (cadence_app) backs the admin-scoped invitation queries when the role is assumable.
+    m = createAppContainer({ pool, now: () => NOW, config: { ...container.config, mode: 'multi_user', appEnv: 'development' } });
+  });
+  afterAll(async () => {
+    await m?.close();
+  });
+
+  it('owner sees and revokes every invitation; admins see/revoke only their own and cannot invite admins', async () => {
+    const hex = randomBytes(3).toString('hex');
+    const adminName = `admin_${hex}`;
+    const adminId = await createPasswordUser(m, { username: adminName, email: `admin-${hex}@example.com`, password: 'Synthetic-Admin-Pass-1', role: 'admin' });
+    const memberId = await createPasswordUser(m, { username: `member_${hex}`, password: 'Synthetic-Member-Pass-1' });
+
+    const escalation = await expectAppError(m.auth.createInvite(adminId, { email: `boss-${hex}@example.com`, role: 'admin' }), 'POLICY_DENIED', 403);
+    expect(escalation.message).toBe('Only the owner can invite an admin');
+    await expectAppError(m.auth.createInvite(memberId, { email: `x-${hex}@example.com`, role: 'member' }), 'POLICY_DENIED', 403);
+    const byAdmin = await m.auth.createInvite(adminId, { email: `friend-${hex}@example.com`, role: 'member' });
+    expect(byAdmin.invite_url).toMatch(/\/setup#invite=inv_/);
+    const byOwner = await m.auth.createInvite(userId, { email: `colleague-${hex}@example.com`, role: 'admin' });
+
+    const adminView = await m.auth.listInvites(adminId);
+    expect(adminView.map((i) => i.id)).toContain(byAdmin.id);
+    expect(adminView.map((i) => i.id)).not.toContain(byOwner.id);
+    expect(adminView.find((i) => i.id === byAdmin.id)?.invited_by).toBe(adminName);
+
+    const ownerView = await m.auth.listInvites(userId);
+    expect(ownerView.find((i) => i.id === byAdmin.id)).toMatchObject({ status: 'pending', invited_by: adminName });
+    expect(ownerView.find((i) => i.id === byOwner.id)).toMatchObject({ status: 'pending', invited_by: DEMO_EMAIL, role: 'admin' });
+
+    await expectAppError(m.auth.revokeInvite(adminId, byOwner.id), 'NOT_FOUND', 404);
+    expect(await m.auth.revokeInvite(userId, byAdmin.id)).toEqual({ id: byAdmin.id, revoked: true });
+    await expectAppError(m.auth.revokeInvite(adminId, byAdmin.id), 'NOT_FOUND', 404);
+    expect((await m.auth.listInvites(adminId)).find((i) => i.id === byAdmin.id)?.status).toBe('revoked');
+    const audit = await pool.query<{ user_id: string }>(`SELECT user_id FROM audit_events WHERE action = 'auth.invite_revoke' AND entity_id = $1`, [byAdmin.id]);
+    expect(audit.rows.map((r) => r.user_id)).toEqual([userId]);
+    expect(await m.auth.revokeInvite(userId, byOwner.id)).toEqual({ id: byOwner.id, revoked: true });
+  });
+
+  it('lists users for the owner only and disables/re-enables accounts (sessions + MCP tokens die on disable)', async () => {
+    const hex = randomBytes(3).toString('hex');
+    const adminId = await createPasswordUser(m, { username: `mgr_${hex}`, password: 'Synthetic-Admin-Pass-2', role: 'admin' });
+    const memberName = `fam_${hex}`;
+    const memberId = await createPasswordUser(m, { username: memberName, password: 'Synthetic-Family-Pass-1' });
+    const session = await m.auth.loginWithPassword(memberName, 'Synthetic-Family-Pass-1');
+    await seedMcpToken(pool, memberId);
+
+    await expectAppError(m.auth.listUsers(adminId), 'POLICY_DENIED', 403);
+    await expectAppError(m.auth.listUsers(memberId), 'POLICY_DENIED', 403);
+    const users = await m.auth.listUsers(userId);
+    expect(users[0]).toMatchObject({ id: userId, role: 'owner', status: 'active' });
+    const roles = users.map((u) => u.role);
+    expect(roles.lastIndexOf('admin')).toBeLessThan(roles.indexOf('member'));
+    expect(users.find((u) => u.id === memberId)).toMatchObject({ username: memberName, role: 'member', status: 'active', email: null });
+    expect(JSON.stringify(users)).not.toMatch(/argon2|password_hash|session_epoch/);
+
+    await expectAppError(m.auth.setUserStatus(adminId, memberId, 'disabled'), 'POLICY_DENIED', 403);
+    await expectAppError(m.auth.setUserStatus(userId, userId, 'disabled'), 'POLICY_DENIED', 403);
+    await expectAppError(m.auth.setUserStatus(userId, 'not-a-uuid', 'disabled'), 'NOT_FOUND', 404);
+    await expectAppError(m.auth.setUserStatus(userId, '00000000-0000-4000-8000-000000000000', 'disabled'), 'NOT_FOUND', 404);
+
+    const disabled = await m.auth.setUserStatus(userId, memberId, 'disabled');
+    expect(disabled).toMatchObject({ id: memberId, status: 'disabled', role: 'member' });
+    expect(await m.auth.getCurrentUser(session.token)).toBeNull();
+    expect(await activeMcpTokens(pool, memberId)).toBe(0);
+    await expectAppError(m.auth.loginWithPassword(memberName, 'Synthetic-Family-Pass-1', { ipHash: Buffer.from(m.hashClientIp('192.0.2.200'), 'hex') }), 'UNAUTHENTICATED', 401);
+    const audit = await pool.query<{ user_id: string; status: string }>(
+      `SELECT user_id, metadata_json->>'status' AS status FROM audit_events WHERE action = 'auth.user_status' AND entity_id = $1 ORDER BY created_at, id`,
+      [memberId],
+    );
+    expect(audit.rows).toEqual([{ user_id: userId, status: 'disabled' }]);
+
+    expect(await m.auth.setUserStatus(userId, memberId, 'active')).toMatchObject({ status: 'active' });
+    expect((await m.auth.loginWithPassword(memberName, 'Synthetic-Family-Pass-1')).user.id).toBe(memberId);
+
+    await pool.query(`UPDATE users SET status = 'pending_deletion', deletion_requested_at = now() WHERE id = $1`, [adminId]);
+    await expectAppError(m.auth.setUserStatus(userId, adminId, 'active'), 'CONFLICT', 409);
+  });
+});
+
+describe('model egress is role-scoped on multi-user instances', () => {
+  it('only the owner or an admin may reach private / LAN model hosts; members always get strict public egress', async () => {
+    const multiPrivate = { ...container.config, mode: 'multi_user' as const, allowPrivateModelHosts: true };
+    expect(modelEgressProfile(multiPrivate, 'owner')).toBe('model_provider');
+    expect(modelEgressProfile(multiPrivate, 'admin')).toBe('model_provider');
+    expect(modelEgressProfile(multiPrivate, 'member')).toBe('strict_public');
+    expect(modelEgressProfile({ ...multiPrivate, allowPrivateModelHosts: false }, 'owner')).toBe('strict_public');
+    expect(modelEgressProfile({ ...multiPrivate, mode: 'single_user' }, 'member')).toBe('model_provider');
+
+    const pm = createAppContainer({ pool, now: () => NOW, enforceRls: false, config: multiPrivate });
+    const pmApi = new CadenceApi(pm);
+    const hex = randomBytes(3).toString('hex');
+    const memberId = await createPasswordUser(pm, { username: `egress_${hex}`, password: 'Synthetic-Egress-Pass-1' });
+    const local = { display_name: 'Local Ollama', purpose: 'chat', provider_kind: 'openai_compatible', provider_label: 'ollama', base_url: 'http://127.0.0.1:11434/v1', model_id: 'llama-test' };
+    try {
+      const denied = await expectAppError(pmApi.createModel(memberId, local), 'POLICY_DENIED', 422);
+      expect(denied.message).toMatch(/Only the owner or an admin/);
+      const created = (await pmApi.createModel(userId, { ...local, display_name: `Owner Ollama ${hex}` })) as { id: string; data_egress: string };
+      expect(created.data_egress).toBe('local_network');
+      // A private connection planted for a member (e.g. before this policy) is refused at resolution time too.
+      const { rows } = await pool.query<{ id: string }>(
+        `INSERT INTO model_connections (user_id, display_name, purpose, provider_kind, provider_label, base_url, model_id, data_egress, timeout_ms, max_retries, is_default)
+         VALUES ($1, 'Planted', 'chat', 'openai_compatible', 'ollama', 'http://127.0.0.1:11434/v1', 'llama-test', 'local_network', 60000, 0, false) RETURNING id`,
+        [memberId],
+      );
+      await expectAppError(pmApi.probeModel(memberId, rows[0]!.id), 'POLICY_DENIED', 422);
+    } finally {
+      await pm.close();
+    }
   });
 });

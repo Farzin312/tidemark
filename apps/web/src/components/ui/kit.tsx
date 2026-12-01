@@ -1,7 +1,7 @@
 'use client';
 
 import { CloudOff, RefreshCw, ServerOff, X } from 'lucide-react';
-import { useEffect, useId, useRef, type ReactNode, type TouchEvent } from 'react';
+import { useEffect, useId, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type TouchEvent } from 'react';
 import { ApiError, errorMessage } from '../../lib/client/api';
 
 export function cx(...parts: (string | false | null | undefined)[]): string {
@@ -10,14 +10,17 @@ export function cx(...parts: (string | false | null | undefined)[]): string {
 
 // ─────────────────────────────────────────────────────────────── editorial structure
 
-/** Section head: a quiet eyebrow title with an optional aside. `index` is accepted for older call sites. */
+/**
+ * Section head: a quiet eyebrow title with an optional aside. `index` is still accepted so older call sites
+ * compile, but it is never rendered — sections are not numbered.
+ */
 export function SectionHead({
-  index,
   title,
   aside,
   sub,
   className,
 }: {
+  /** @deprecated Accepted for backward compatibility; not rendered. */
   index?: string;
   title: ReactNode;
   aside?: ReactNode;
@@ -27,10 +30,7 @@ export function SectionHead({
   return (
     <header className={cx('flex items-end justify-between gap-3 pb-3', className)}>
       <div className="min-w-0">
-        <div className="flex items-baseline gap-2.5">
-          {index ? <span className="idx">{index}</span> : null}
-          <h2 className="eyebrow !text-ink-2">{title}</h2>
-        </div>
+        <h2 className="eyebrow !text-ink-2">{title}</h2>
         {sub ? <p className="mt-1 text-[12.5px] text-ink-3">{sub}</p> : null}
       </div>
       {aside ? <div className="flex min-w-0 shrink-0 items-center gap-2">{aside}</div> : null}
@@ -107,6 +107,72 @@ export function Segmented<T extends string>({
   );
 }
 
+export interface ViewTab<T extends string> {
+  value: T;
+  label: ReactNode;
+  /** A count or short status shown beside the label. */
+  badge?: ReactNode;
+  /** `attn` fills the badge with the accent: something is waiting on the user. */
+  badgeTone?: 'attn';
+}
+
+/**
+ * The editorial underline tab bar: one view at a time under a page's horizon. Arrow keys, Home and End move
+ * between tabs; the bar scrolls sideways on phones instead of wrapping. Pair each view with
+ * `<div role="tabpanel" aria-label=…>`.
+ */
+export function ViewTabs<T extends string>({
+  value,
+  options,
+  onChange,
+  label,
+  className,
+}: {
+  value: T;
+  options: readonly ViewTab<T>[];
+  onChange: (value: T) => void;
+  label: string;
+  className?: string;
+}) {
+  const listRef = useRef<HTMLDivElement>(null);
+
+  const select = (next: T, focus: boolean) => {
+    onChange(next);
+    const el = listRef.current?.querySelector<HTMLElement>(`[data-tab="${CSS.escape(next)}"]`);
+    if (!el) return;
+    if (focus) el.focus({ preventScroll: true });
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  };
+
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const at = options.findIndex((o) => o.value === value);
+    const last = options.length - 1;
+    const to = event.key === 'ArrowRight' ? (at >= last ? 0 : at + 1) : event.key === 'ArrowLeft' ? (at <= 0 ? last : at - 1) : event.key === 'Home' ? 0 : event.key === 'End' ? last : -1;
+    const next = options[to];
+    if (!next) return;
+    event.preventDefault();
+    select(next.value, true);
+  };
+
+  return (
+    <div ref={listRef} role="tablist" aria-label={label} className={cx('tabs', className)} onKeyDown={onKeyDown}>
+      {options.map((opt) => {
+        const on = opt.value === value;
+        return (
+          <button key={opt.value} type="button" role="tab" aria-selected={on} tabIndex={on ? 0 : -1} data-on={on} data-tab={opt.value} onClick={() => select(opt.value, false)} className="tab">
+            {opt.label}
+            {opt.badge !== undefined && opt.badge !== null && opt.badge !== false ? (
+              <span className="tab-badge" data-tone={opt.badgeTone}>
+                {opt.badge}
+              </span>
+            ) : null}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function Field({ label, hint, children, className }: { label: string; hint?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <label className={cx('block', className)}>
@@ -172,9 +238,10 @@ export function SkeletonRows({ rows = 3, className }: { rows?: number; className
   );
 }
 
+/** Open, frameless empty state: typography on the canvas, so it never draws a box inside a section. */
 export function EmptyState({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) {
   return (
-    <div className="rounded-2xl border border-line bg-surface/60 px-5 py-6 text-center">
+    <div className="px-4 py-9 text-center">
       <p className="text-[16px] font-semibold tracking-[-0.01em] text-ink">{title}</p>
       {children ? <p className="mx-auto mt-1 max-w-[44ch] text-[13px] leading-snug text-ink-3">{children}</p> : null}
       {action ? <div className="mt-3.5 flex flex-wrap justify-center gap-2">{action}</div> : null}

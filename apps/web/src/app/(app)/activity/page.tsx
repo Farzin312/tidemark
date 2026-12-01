@@ -2,16 +2,22 @@
 
 import type { ActivityItemDto } from '@cadence/contracts';
 import { Loader2 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState, type KeyboardEvent } from 'react';
 import { api } from '../../../lib/client/api';
 import { fmtDate, localDate } from '../../../lib/client/format';
 import { useApi, useNow } from '../../../lib/client/hooks';
 import { InboxRow, ReceiptRow } from '../../../components/activity/Receipts';
 import { useToast } from '../../../components/ui/Toast';
-import { EmptyState, LoadError, PageHeader, SectionHead, Segmented, SkeletonRows } from '../../../components/ui/kit';
+import { cx, EmptyState, LoadError, PageHeader, SectionHead, Segmented, SkeletonRows } from '../../../components/ui/kit';
 
 type Channel = 'all' | 'manual' | 'agent' | 'mcp' | 'system';
 type InboxFilter = 'open' | 'all';
+type ActivityTab = 'receipts' | 'inbox';
+
+const ACTIVITY_TABS: readonly { id: ActivityTab; label: string }[] = [
+  { id: 'receipts', label: 'Receipts' },
+  { id: 'inbox', label: 'Inbox' },
+];
 
 const CHANNELS: { value: Channel; label: string; tip: string }[] = [
   { value: 'all', label: 'All', tip: 'Every channel' },
@@ -26,7 +32,9 @@ const CLOSED = new Set(['acted', 'dismissed', 'expired']);
 
 export default function ActivityPage() {
   const toast = useToast();
+  const tabBaseId = useId();
   const now = useNow(30_000);
+  const [tab, setTab] = useState<ActivityTab>('receipts');
   const [channel, setChannel] = useState<Channel>('all');
   const [inboxFilter, setInboxFilter] = useState<InboxFilter>('open');
   const receipts = useApi(`activity:${channel}`, (signal) => api.activity.list({ limit: PAGE, ...(channel !== 'all' ? { channel } : {}) }, signal));
@@ -70,6 +78,21 @@ export default function ActivityPage() {
     }
   };
 
+  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const count = ACTIVITY_TABS.length;
+    let next: number | null = null;
+    if (event.key === 'ArrowRight') next = (index + 1) % count;
+    else if (event.key === 'ArrowLeft') next = (index - 1 + count) % count;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = count - 1;
+    if (next === null) return;
+    event.preventDefault();
+    const target = ACTIVITY_TABS[next];
+    if (!target) return;
+    setTab(target.id);
+    document.getElementById(`${tabBaseId}-tab-${target.id}`)?.focus();
+  };
+
   const today = localDate();
   const inboxItems = (inbox.data ?? []).filter((i) => inboxFilter === 'all' || !CLOSED.has(i.status));
   const openCount = (inbox.data ?? []).filter((i) => !CLOSED.has(i.status)).length;
@@ -86,18 +109,50 @@ export default function ActivityPage() {
         lede="Audit log of every change, with quick Undo."
       />
 
-      <div className="grid gap-10 lg:grid-cols-12">
-        <section aria-label="Receipts" className="min-w-0 lg:col-span-7 xl:col-span-8">
+      <div className="no-scrollbar -mx-1 overflow-x-auto border-b border-line px-1">
+        <div role="tablist" aria-label="Activity views" className="flex min-w-max items-center gap-6">
+          {ACTIVITY_TABS.map((t, i) => {
+            const active = tab === t.id;
+            const badge = t.id === 'inbox' && openCount > 0 ? openCount : null;
+            return (
+              <button
+                key={t.id}
+                id={`${tabBaseId}-tab-${t.id}`}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                aria-controls={`${tabBaseId}-panel-${t.id}`}
+                tabIndex={active ? 0 : -1}
+                onClick={() => setTab(t.id)}
+                onKeyDown={(e) => onTabKeyDown(e, i)}
+                className={cx(
+                  'relative -mb-px inline-flex shrink-0 items-center gap-2 border-b-2 pb-3 pt-1 text-[13.5px] font-semibold tracking-[-0.01em] transition-colors',
+                  active ? 'border-accent text-ink' : 'border-transparent text-ink-3 hover:text-ink-2',
+                )}
+              >
+                <span>{t.label}</span>
+                {badge !== null ? (
+                  <span className={cx('num rounded-full px-1.5 py-0.5 text-[11px] leading-none', active ? 'bg-accent-soft text-accent-ink' : 'bg-surface text-ink-3')}>
+                    {badge}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {tab === 'receipts' ? (
+        <section id={`${tabBaseId}-panel-receipts`} role="tabpanel" aria-labelledby={`${tabBaseId}-tab-receipts`} className="animate-enter min-w-0 pt-6">
           <SectionHead
-            index="01"
             title="Receipts"
             aside={
-              <div className="hidden xl:block">
+              <div className="hidden md:block">
                 <Segmented label="Filter by channel" size="sm" value={channel} onChange={setChannel} options={CHANNELS.map((c) => ({ value: c.value, label: c.label, tip: c.tip }))} />
               </div>
             }
           />
-          <div className="no-scrollbar -mx-1 mb-4 overflow-x-auto px-1 xl:hidden">
+          <div className="no-scrollbar -mx-1 mb-4 overflow-x-auto px-1 md:hidden">
             <Segmented
               label="Filter by channel"
               size="sm"
@@ -109,7 +164,7 @@ export default function ActivityPage() {
           </div>
 
           {items.length > 0 && channel === 'all' ? (
-            <div className="mb-4">
+            <div className="mb-5">
               <div className="flex h-2 w-full overflow-hidden rounded-full" role="img" aria-label={`Of the ${items.length} receipts loaded: ${mix.manual} manual, ${mix.agent} AI Coach, ${mix.mcp} MCP, ${mix.system} system`}>
                 {(Object.keys(mix) as Exclude<Channel, 'all'>[]).map((k) => (mix[k] > 0 ? <span key={k} style={{ width: `${(mix[k] / items.length) * 100}%`, background: TONE[k] }} className="h-full border-r-2 border-bg last:border-r-0" /> : null))}
               </div>
@@ -120,7 +175,7 @@ export default function ActivityPage() {
                     {c.label} <span className="num text-ink-2">{mix[c.value as Exclude<Channel, 'all'>]}</span>
                   </span>
                 ))}
-                <span className="ml-auto num">{items.length} loaded</span>
+                <span className="num ml-auto">{items.length} loaded</span>
               </p>
             </div>
           ) : null}
@@ -160,10 +215,11 @@ export default function ActivityPage() {
             </div>
           )}
         </section>
+      ) : null}
 
-        <section aria-label="Inbox" className="min-w-0 lg:col-span-5 xl:col-span-4">
+      {tab === 'inbox' ? (
+        <section id={`${tabBaseId}-panel-inbox`} role="tabpanel" aria-labelledby={`${tabBaseId}-tab-inbox`} className="animate-enter min-w-0 pt-6">
           <SectionHead
-            index="02"
             title="Inbox"
             aside={
               <Segmented
@@ -194,7 +250,7 @@ export default function ActivityPage() {
             </ul>
           )}
         </section>
-      </div>
+      ) : null}
     </div>
   );
 }

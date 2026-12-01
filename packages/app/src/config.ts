@@ -20,7 +20,10 @@ export interface AppConfig {
   readonly offUserAgent: string;
   readonly usdaApiKey: string | undefined;
   readonly allowPrivateModelHosts: boolean;
-  /** One-click demo owner sign-in (dev / demo instances only; defaults off in production). */
+  /**
+   * One-click demo sign-in. Defaults ON only in `development`; staging and production default OFF because an
+   * internet-exposed demo account would bypass invite-only registration (set `CADENCE_DEMO_LOGIN=true` to opt in).
+   */
   readonly demoLoginEnabled: boolean;
   /** Google OAuth 2.0 web client (per environment). Google sign-in is enabled only when both are set. */
   readonly googleClientId: string | undefined;
@@ -50,9 +53,12 @@ export function resolveAppEnv(env: Readonly<Record<string, string | undefined>> 
   return env.NODE_ENV === 'production' ? 'production' : 'development';
 }
 
+/** Template placeholders (`REPLACE_WITH_…`, `CHANGE_ME…`) copied from `.env.*.example` are treated as unset. */
+const PLACEHOLDER_RE = /^(REPLACE_WITH_|CHANGE_ME)/i;
+
 function nonEmpty(v: string | undefined): string | undefined {
   const t = v?.trim();
-  return t ? t : undefined;
+  return t && !PLACEHOLDER_RE.test(t) ? t : undefined;
 }
 
 export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
@@ -73,7 +79,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     offUserAgent: env.CADENCE_OFF_USER_AGENT ?? 'Cadence/0.1.0 (local@cadence.invalid)',
     usdaApiKey: env.USDA_FDC_API_KEY || undefined,
     allowPrivateModelHosts: bool(env.CADENCE_ALLOW_PRIVATE_MODEL_HOSTS, false),
-    demoLoginEnabled: bool(env.CADENCE_DEMO_LOGIN, appEnv !== 'production'),
+    demoLoginEnabled: bool(env.CADENCE_DEMO_LOGIN, appEnv === 'development'),
     googleClientId: nonEmpty(env.GOOGLE_CLIENT_ID),
     googleClientSecret: nonEmpty(env.GOOGLE_CLIENT_SECRET),
     googleOpenSignup: bool(env.CADENCE_GOOGLE_OPEN_SIGNUP, false),

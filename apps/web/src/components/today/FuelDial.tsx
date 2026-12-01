@@ -183,8 +183,8 @@ export function MealSlotBar({ meals, target }: { meals: readonly MealEntryDto[];
           if (!s) return null;
           return (
             <span key={slot} className="flex h-full">
-              {s.kcal > 0 ? <span className="h-full border-r border-elevated" style={{ width: `${(s.kcal / denom) * 100}%`, background: 'var(--ink)', opacity: SLOT_TINT[slot], minWidth: 3 }} /> : null}
-              {s.unknown > 0 ? <span className="hatch h-full w-4 border-r border-elevated" title="Energy not reported" /> : null}
+              {s.kcal > 0 ? <span className="h-full border-r border-bg" style={{ width: `${(s.kcal / denom) * 100}%`, background: 'var(--ink)', opacity: SLOT_TINT[slot], minWidth: 3 }} /> : null}
+              {s.unknown > 0 ? <span className="hatch h-full w-4 border-r border-bg" title="Energy not reported" /> : null}
             </span>
           );
         })}

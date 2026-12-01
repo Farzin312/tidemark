@@ -26,7 +26,7 @@ export function ExportPanel() {
   const bad = from !== '' && to !== '' && from > to;
 
   return (
-    <div className="panel px-4 py-5 sm:px-5">
+    <div>
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
         <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2 sm:flex sm:items-end">
           <Field label="From · optional">
@@ -70,11 +70,11 @@ export function ExportPanel() {
       </div>
       {bad ? <p className="mt-2 text-[12px] text-err">“From” is after “To”.</p> : null}
 
-      <ul className="mt-4 grid gap-3 sm:grid-cols-2">
+      <ul className="mt-5 divide-y divide-line border-y border-line">
         {KINDS.map((k) => (
-          <li key={k.kind} className="flex items-center justify-between gap-3 rounded-xl border border-line px-4 py-3">
+          <li key={k.kind} className="flex items-center justify-between gap-3 py-3">
             <span className="min-w-0">
-              <span className="block text-[14px] font-semibold text-ink">{k.label} · CSV</span>
+              <span className="block text-[13.5px] font-medium text-ink">{k.label}</span>
               <span className="block text-[11.5px] text-ink-3">{k.note}</span>
             </span>
             <a className={cx('btn btn-sm tactile shrink-0', bad && 'pointer-events-none opacity-50')} href={api.exportUrl.csv(k.kind, range)} download aria-disabled={bad}>
@@ -84,10 +84,10 @@ export function ExportPanel() {
         ))}
       </ul>
 
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-surface px-4 py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line py-4">
         <span className="min-w-0">
-          <span className="block text-[14px] font-semibold text-ink">Full backup · JSON</span>
-          <span className="block max-w-[54ch] text-[12px] leading-snug text-ink-2">Complete backup (meals, workouts, body, cardio, goals, recipes). Keys and passwords excluded.</span>
+          <span className="block text-[13.5px] font-medium text-ink">Full backup</span>
+          <span className="block max-w-[54ch] text-[12px] leading-snug text-ink-3">Everything as JSON: meals, workouts, body, cardio, goals, recipes. Keys and passwords excluded.</span>
         </span>
         <a className={cx('btn btn-ink tactile shrink-0', bad && 'pointer-events-none opacity-50')} href={api.exportUrl.json(range)} download aria-disabled={bad}>
           <Download size={14} /> Download JSON
@@ -133,7 +133,7 @@ export function OutboxInspector() {
   };
 
   return (
-    <div className="panel px-4 py-5 sm:px-5">
+    <div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <span className={cx('chip', online ? 'chip-ok' : 'chip-attn')}>
           {online ? null : <WifiOff size={11} aria-hidden />} {online ? 'Online' : 'Offline'}

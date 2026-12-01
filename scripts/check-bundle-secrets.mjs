@@ -15,6 +15,10 @@ const forbiddenPatterns = [
   /packages\/crypto/,
   /node-rs\/argon2/,
   /argon2id\$/,
+  // Operator identifiers must never ship in client bundles (usernames / emails used for provisioning).
+  /farzin312/i,
+  /mara936/i,
+  /farzinshifat@gmail\.com/i,
 ];
 
 const violations = [];

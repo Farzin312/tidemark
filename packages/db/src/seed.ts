@@ -375,7 +375,12 @@ export async function seedDatabase(pool: Pool, opts: { log?: (m: string) => void
         parallelism: 1,
         outputLen: 32,
       });
-      await ins(c, tally, 'users', { id: userId, email: DEMO_EMAIL, email_verified_at: new Date(), password_hash: passwordHash, role: 'owner' });
+      // The demo account is the owner ONLY on an empty local instance (single-user preview). When an owner already
+      // exists, or on staging, it is a plain member so a public demo login can never manage invitations or users.
+      const ownerExists = (await c.query('SELECT 1 FROM users WHERE role = $1 LIMIT 1', ['owner'])).rows.length > 0;
+      const stagingTier = ['staging', 'preview'].includes((process.env.CADENCE_ENV ?? '').trim().toLowerCase());
+      const demoRole = ownerExists || stagingTier ? 'member' : 'owner';
+      await ins(c, tally, 'users', { id: userId, email: DEMO_EMAIL, email_verified_at: new Date(), password_hash: passwordHash, role: demoRole });
       createdUser = true;
     }
     await c.query(`SELECT set_config('cadence.user_id', $1, true)`, [userId]);

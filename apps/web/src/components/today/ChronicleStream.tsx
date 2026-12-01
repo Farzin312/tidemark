@@ -49,7 +49,8 @@ const SLOT_MINUTE: Record<string, number> = { breakfast: 8 * 60, lunch: 13 * 60,
 
 /**
  * Chronicle shell — the day as a vertical timeline. Finished logs sit above the NOW line as expandable
- * receipts; what is still open sits below it. Nothing below the line is ever "late".
+ * receipts; what is still open sits below it on dashed rules. Nothing below the line is ever "late".
+ * Every row is a hairline on the canvas: no cards on the spine.
  */
 export function ChronicleStream({
   dash,
@@ -144,9 +145,9 @@ export function ChronicleStream({
 
         {shownPlans.map((p) => (
           <Row key={p.id} time={isToday ? '' : `${pad2(Math.floor(p.minute / 60))}:${pad2(p.minute % 60)}`} node="open">
-            <div className="my-1.5 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl border border-line bg-elevated px-4 py-3">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-dashed border-line-strong/70 py-3.5">
               <div className="min-w-0 flex-1">
-                <p className="text-[14.5px] font-semibold text-ink">{p.title}</p>
+                <p className="text-[14.5px] font-semibold text-ink-2">{p.title}</p>
                 <p className="mt-0.5 text-[12.5px] text-ink-3">{p.note}</p>
               </div>
               {p.action}
@@ -203,7 +204,7 @@ function ms(iso: string | null | undefined): number | null {
 
 function mealDetail(meal: MealEntryDto): ReactNode {
   return (
-    <div className="rounded-xl bg-surface px-3.5 py-3">
+    <div className="border-l-2 border-line pl-3.5">
       <table className="w-full text-[12.5px]">
         <thead>
           <tr className="text-left text-[10px] font-bold uppercase tracking-[0.1em] text-ink-3">

@@ -495,7 +495,7 @@ export class CadenceApi {
     const connection = await this.tx(userId, async (tx) => {
       const id = await defaultSttConnectionId(tx);
       if (!id) throw new AppError('SOURCE_UNAVAILABLE', 'No speech-to-text model is configured. Use on-device dictation or add an STT model in Settings.', 422);
-      const conn = await resolveConnection(tx, this.c.deps.keyring, id);
+      const conn = await resolveConnection(tx, this.c.deps.keyring, id, this.c.config);
       if (!conn.isLocal) {
         const consent = await tx.query<{ decision: string }>(
           `SELECT decision FROM consent_records WHERE user_id = $1 AND consent_type = 'remote_stt' ORDER BY created_at DESC LIMIT 1`,
@@ -506,7 +506,7 @@ export class CadenceApi {
       return conn;
     });
     try {
-      const stt = new OpenAICompatibleSttAdapter({ connection, fetchFn: modelFetch(this.c.config) });
+      const stt = new OpenAICompatibleSttAdapter({ connection, fetchFn: modelFetch(this.c.config, connection) });
       const r = await stt.transcribe({ audio, filename, ...(durationSeconds !== undefined ? { durationSeconds } : {}) });
       return { text: r.text, confidence: r.confidence, engine: connection.model, language: r.language ?? null };
     } catch (err) {
@@ -562,7 +562,7 @@ export class CadenceApi {
   }
   async probeModel(userId: string, id: string) {
     const mid = parseId(id, 'id');
-    const conn = await this.tx(userId, (tx) => resolveConnection(tx, this.c.deps.keyring, mid), true);
+    const conn = await this.tx(userId, (tx) => resolveConnection(tx, this.c.deps.keyring, mid, this.c.config), true);
     const started = Date.now();
     const result = await runProbe(this.c.config, conn);
     const latency = Date.now() - started;

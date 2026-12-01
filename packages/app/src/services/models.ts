@@ -83,10 +83,31 @@ function isPrivateHost(hostname: string): boolean {
 }
 
 export type ModelEgressProfile = 'strict_public' | 'model_provider';
+export type ModelCallerRole = 'owner' | 'admin' | 'member';
 
-/** `model_provider` (loopback / LAN allowed) only when CADENCE_ALLOW_PRIVATE_MODEL_HOSTS=true; otherwise strict public egress. */
-export function modelEgressProfile(config: AppConfig): ModelEgressProfile {
-  return config.allowPrivateModelHosts ? 'model_provider' : 'strict_public';
+/**
+ * `model_provider` (loopback / LAN allowed) only when CADENCE_ALLOW_PRIVATE_MODEL_HOSTS=true AND — on a multi-user
+ * instance — the caller is the owner or an admin. Members always get strict public egress so they cannot use the
+ * server as a pivot into the operator's private network. `role` omitted = legacy instance-wide behaviour.
+ */
+export function modelEgressProfile(config: AppConfig, role?: ModelCallerRole | null): ModelEgressProfile {
+  if (!config.allowPrivateModelHosts) return 'strict_public';
+  if (config.mode === 'multi_user' && role !== undefined && role !== 'owner' && role !== 'admin') return 'strict_public';
+  return 'model_provider';
+}
+
+/** The caller's role, read inside their own (RLS-scoped) transaction; unknown → `member` (least privilege). */
+export async function callerRole(tx: UserTx): Promise<ModelCallerRole> {
+  const { rows } = await tx.query<{ role: ModelCallerRole }>(`SELECT role FROM users WHERE id = $1`, [tx.userId]);
+  const role = rows[0]?.role;
+  return role === 'owner' || role === 'admin' ? role : 'member';
+}
+
+const PROFILE_OF = new WeakMap<object, ModelEgressProfile>();
+
+/** The egress profile `resolveConnection` resolved for this caller (null for connections built elsewhere). */
+export function connectionEgressProfile(conn: ResolvedConnection): ModelEgressProfile | null {
+  return PROFILE_OF.get(conn) ?? null;
 }
 
 /**
@@ -94,12 +115,30 @@ export function modelEgressProfile(config: AppConfig): ModelEgressProfile {
  * private / loopback hosts (Ollama, LM Studio) pass only under `model_provider`, while cloud-metadata
  * (169.254.169.254, fd00:ec2::254), link-local and other reserved ranges stay blocked in every profile.
  */
-export async function assertModelHostAllowed(config: AppConfig, baseUrl: string): Promise<void> {
-  const profile = modelEgressProfile(config);
+export async function assertModelHostAllowed(config: AppConfig, baseUrl: string, role?: ModelCallerRole | null): Promise<void> {
+  return assertHostForProfile(config, baseUrl, modelEgressProfile(config, role));
+}
+
+function validForLocalModels(baseUrl: string): boolean {
+  try {
+    checkUrl(baseUrl, 'model_provider');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function assertHostForProfile(config: AppConfig, baseUrl: string, profile: ModelEgressProfile): Promise<void> {
   const denied = (err: EgressError): AppError =>
     new AppError(
       'POLICY_DENIED',
-      `Destination not allowed: ${err.message}.${profile === 'strict_public' ? ' Set CADENCE_ALLOW_PRIVATE_MODEL_HOSTS=true for local models.' : ''}`,
+      `Destination not allowed: ${err.message}.${
+        profile === 'strict_public'
+          ? config.allowPrivateModelHosts
+            ? ' Only the owner or an admin may use private / local model hosts on this instance.'
+            : ' Set CADENCE_ALLOW_PRIVATE_MODEL_HOSTS=true for local models.'
+          : ''
+      }`,
       422,
       { field: 'base_url' },
     );
@@ -107,7 +146,12 @@ export async function assertModelHostAllowed(config: AppConfig, baseUrl: string)
   try {
     url = checkUrl(baseUrl, profile);
   } catch (err) {
-    if (err instanceof EgressError) throw err.code === 'EGRESS_INVALID_URL' ? Errors.validation(err.message, 'base_url') : denied(err);
+    if (err instanceof EgressError) {
+      // A URL that is well-formed for local models (e.g. `http://127.0.0.1:11434`) but refused by strict public egress
+      // is a policy decision, not a malformed URL.
+      if (err.code === 'EGRESS_INVALID_URL' && profile === 'strict_public' && validForLocalModels(baseUrl)) throw denied(err);
+      throw err.code === 'EGRESS_INVALID_URL' ? Errors.validation(err.message, 'base_url') : denied(err);
+    }
     throw Errors.validation(err instanceof Error ? err.message : 'Invalid base URL', 'base_url');
   }
   try {
@@ -132,8 +176,11 @@ function abortError(signal: AbortSignal): Error {
  * redirects. Any BodyInit (JSON string, multipart FormData for STT) is serialised first; the buffered `SafeResponse`
  * is converted back into a standard `Response`.
  */
-export function modelFetch(config: AppConfig): FetchFn {
-  const profile = modelEgressProfile(config);
+export function modelFetch(config: AppConfig, scope?: ResolvedConnection | ModelEgressProfile | null): FetchFn {
+  const profile =
+    scope === 'strict_public' || scope === 'model_provider'
+      ? scope
+      : (scope ? connectionEgressProfile(scope) : null) ?? modelEgressProfile(config);
   return async (input, init) => {
     const signal = init?.signal ?? undefined;
     if (signal?.aborted) throw abortError(signal);
@@ -197,7 +244,7 @@ export async function listModelConnections(tx: UserTx): Promise<ModelConnectionD
 }
 
 export async function createModelConnection(tx: UserTx, ctx: ActorContext, config: AppConfig, keyring: Keyring | null, input: ModelConnectionUpsertDto): Promise<ModelConnectionDto> {
-  await assertModelHostAllowed(config, input.base_url);
+  await assertModelHostAllowed(config, input.base_url, await callerRole(tx));
   const id = uuidv7();
   const host = new URL(input.base_url).hostname;
   const egress = isPrivateHost(host) ? 'local_network' : 'remote_third_party';
@@ -253,8 +300,12 @@ function pricingFrom(json: Record<string, unknown> | null): PricingTable | null 
   return { currency: 'USD', asOf: String(json.as_of ?? '1970-01-01'), inputPerMTokUsd: input, outputPerMTokUsd: output };
 }
 
-/** Decrypts the key inside @cadence/app only; the plaintext lives just long enough to build the adapter. */
-export async function resolveConnection(tx: UserTx, keyring: Keyring | null, id: string): Promise<ResolvedConnection> {
+/**
+ * Decrypts the key inside @cadence/app only; the plaintext lives just long enough to build the adapter. When `config`
+ * is given, the caller's role-scoped egress profile is enforced on the stored base URL (DNS-checked) and remembered
+ * on the returned connection so `runProbe` / `modelFetch(config, conn)` pin the same profile.
+ */
+export async function resolveConnection(tx: UserTx, keyring: Keyring | null, id: string, config?: AppConfig): Promise<ResolvedConnection> {
   const { rows } = await tx.query<ConnRow & { secret_ciphertext: Buffer | null; secret_nonce: Buffer | null; secret_auth_tag: Buffer | null; wrapped_dek: Buffer | null; key_version: number | null }>(
     `SELECT ${PUBLIC_COLS}, secret_ciphertext, secret_nonce, secret_auth_tag, wrapped_dek, key_version FROM model_connections WHERE id = $1 AND (user_id = $2 OR user_id IS NULL)`,
     [id, tx.userId],
@@ -270,7 +321,11 @@ export async function resolveConnection(tx: UserTx, keyring: Keyring | null, id:
       keyring,
     );
   }
-  return {
+  // Operator-provisioned instance connections (user_id NULL) keep the instance-wide profile; user-supplied base URLs
+  // are held to the caller's role-scoped profile.
+  const role = r.user_id === null ? undefined : await callerRole(tx);
+  if (config) await assertModelHostAllowed(config, r.base_url, role);
+  const resolved: ResolvedConnection = {
     id: r.id,
     kind: r.provider_kind,
     baseUrl: r.base_url,
@@ -281,6 +336,9 @@ export async function resolveConnection(tx: UserTx, keyring: Keyring | null, id:
     extraHeaders: r.request_options_json ?? {},
     pricing: pricingFrom(r.pricing_json),
   };
+  if (config) PROFILE_OF.set(resolved, modelEgressProfile(config, role));
+  else if (role === 'member') PROFILE_OF.set(resolved, 'strict_public');
+  return resolved;
 }
 
 export async function defaultChatConnectionId(tx: UserTx): Promise<string | null> {
@@ -305,8 +363,10 @@ export interface ProbeOutcome {
 }
 
 /** Probe outside any DB transaction (network I/O); callers pass the resolved connection and persist the result after. */
-export async function runProbe(config: AppConfig, conn: ResolvedConnection): Promise<ProbeResult> {
-  const provider = createChatProvider({ connection: conn, fetchFn: modelFetch(config), retries: 0 });
+export async function runProbe(config: AppConfig, conn: ResolvedConnection, role?: ModelCallerRole | null): Promise<ProbeResult> {
+  const profile = role !== undefined ? modelEgressProfile(config, role) : connectionEgressProfile(conn) ?? modelEgressProfile(config);
+  await assertHostForProfile(config, conn.baseUrl, profile);
+  const provider = createChatProvider({ connection: conn, fetchFn: modelFetch(config, profile), retries: 0 });
   return probeModelConnection(provider, AbortSignal.timeout(Math.min(conn.timeoutMs ?? 60_000, 60_000)));
 }
 

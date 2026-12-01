@@ -18,8 +18,14 @@ export interface RateLimitPolicy {
 
 /** Production limits. Keys are `<bucket>:<subject>` where the subject is an IP hash, user id or OAuth family/IP key. */
 export const RATE_LIMITS = {
-  /** Pairs with the per-account 5-attempt Argon2id lockout in AuthService. */
+  /** Per client IP, across every identifier. */
   'auth:login': { limit: 15, windowS: 5 * 60 },
+  /**
+   * Failed password attempts per (identifier, client IP) pair — keyed by an HMAC of both inside AuthService. Peeked
+   * BEFORE any account lookup so real and unknown identifiers answer the same 429, and one attacker IP can never lock
+   * the real owner out from their own network (MED-2 / LOW-2).
+   */
+  'auth:login_pair': { limit: 5, windowS: 15 * 60 },
   'auth:register': { limit: 10, windowS: 15 * 60 },
   'auth:demo': { limit: 10, windowS: 15 * 60 },
   /** Google OAuth start + callback, per client IP. */
@@ -94,6 +100,19 @@ export class PgRateLimiter implements RateLimiterPort {
     }
     const d = await this.#db.withSystemTransaction((tx) =>
       rateLimitRepo.consumeRateLimit(tx, { key: key.slice(0, 200), limit: policy.limit, windowSeconds: policy.windowS, now }),
+    );
+    return { allowed: d.allowed, limit: d.limit, remaining: d.remaining, resetAt: d.resetAt, retryAfterS: d.retryAfterS };
+  }
+
+  /** Read the current window of `key` WITHOUT consuming a hit (`allowed` = one more hit would still fit). */
+  async peekKey(key: string, policy: RateLimitPolicy): Promise<RateLimitResult> {
+    const now = this.#now();
+    if (rateLimitingDisabled()) {
+      const windowMs = policy.windowS * 1000;
+      return { allowed: true, limit: policy.limit, remaining: policy.limit, resetAt: new Date(Math.floor(now.getTime() / windowMs) * windowMs + windowMs), retryAfterS: 0 };
+    }
+    const d = await this.#db.withSystemTransaction((tx) =>
+      rateLimitRepo.getRateLimit(tx, { key: key.slice(0, 200), limit: policy.limit, windowSeconds: policy.windowS, now }),
     );
     return { allowed: d.allowed, limit: d.limit, remaining: d.remaining, resetAt: d.resetAt, retryAfterS: d.retryAfterS };
   }

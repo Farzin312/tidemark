@@ -351,6 +351,20 @@ export interface InviteDto {
   consumed_at: string | null;
   revoked_at: string | null;
   created_at: string;
+  /** Who created the invite (handle or email). Present only for owners. */
+  invited_by?: string | null;
+}
+
+/** One account on this instance, as the owner sees it under Settings → Team & invites. */
+export interface ManagedUserDto {
+  id: string;
+  username: string | null;
+  email: string | null;
+  display_name: string | null;
+  role: 'owner' | 'admin' | 'member';
+  status: 'active' | 'disabled' | 'pending_deletion';
+  created_at: string;
+  last_login_at: string | null;
 }
 
 /** The one-time response to creating an invite — the only moment the token is visible. */
@@ -646,6 +660,11 @@ export const api = {
       list: async (signal?: AbortSignal) => asList<InviteDto>(await request<unknown>('GET', '/auth/invites', { signal }), 'invites'),
       create: (input: { email: string; role: 'admin' | 'member' }) => request<InviteCreatedDto>('POST', '/auth/invites', { body: input }),
       revoke: (id: string) => request<unknown>('DELETE', `/auth/invites/${id}`),
+    },
+    /** Owner-only member management. */
+    users: {
+      list: async (signal?: AbortSignal) => asList<ManagedUserDto>(await request<unknown>('GET', '/auth/users', { signal }), 'users'),
+      setStatus: (id: string, status: 'active' | 'disabled') => request<ManagedUserDto>('PATCH', `/auth/users/${id}`, { body: { status } }),
     },
   },
 

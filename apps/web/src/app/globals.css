@@ -138,53 +138,57 @@
   border-radius: 8px;
 }
 
-/* ───────────────────────────────────────────────────────────── Base */
-html {
-  background: var(--bg);
-  -webkit-text-size-adjust: 100%;
-  scroll-padding-top: 5rem;
-}
-body {
-  background: var(--bg);
-  color: var(--ink);
-  font-family: var(--font-sans);
-  font-size: 15px;
-  line-height: 1.45;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  text-rendering: optimizeLegibility;
-  min-height: 100dvh;
-}
-::selection {
-  background: color-mix(in oklab, var(--accent) 26%, transparent);
-}
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: 4px;
-}
-button,
-[role="button"],
-summary {
-  cursor: pointer;
-}
-button:disabled {
-  cursor: not-allowed;
-}
-input,
-select,
-textarea {
-  font: inherit;
-  color: inherit;
-}
-input[type="number"]::-webkit-outer-spin-button,
-input[type="number"]::-webkit-inner-spin-button {
-  -webkit-appearance: none;
-  margin: 0;
-}
-input[type="number"] {
-  -moz-appearance: textfield;
-  appearance: textfield;
+/* ───────────────────────────────────────────────────────────── Base
+   Element resets live in `@layer base` so every `@layer components` rule (and every utility) outranks them.
+   Unlayered, the global `:focus-visible` outline stacked on top of `.input:focus` and drew two rings. */
+@layer base {
+  html {
+    background: var(--bg);
+    -webkit-text-size-adjust: 100%;
+    scroll-padding-top: 5rem;
+  }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    min-height: 100dvh;
+  }
+  ::selection {
+    background: color-mix(in oklab, var(--accent) 26%, transparent);
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+  button,
+  [role="button"],
+  summary {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  input,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+  input[type="number"]::-webkit-outer-spin-button,
+  input[type="number"]::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  input[type="number"] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+  }
 }
 
 @layer components {
@@ -233,11 +237,19 @@ input[type="number"] {
   .hair {
     border-top: 1px solid var(--line);
   }
+  /* A focal surface. Reserved for the one thing on a view that must read as an object (a form being
+     filled, an instrument). Sections of a page are never panels: they are `.band`s on the open canvas. */
   .panel {
-    border: 1px solid var(--line);
+    border: 1px solid color-mix(in oklab, var(--line) 85%, transparent);
     background: var(--elevated);
-    border-radius: 18px;
-    box-shadow: var(--shadow-panel);
+    border-radius: 16px;
+  }
+  /* A seamless canvas section: one hairline above, no frame, no fill, no shadow. Stack bands to build a
+     page; the first band of a group drops its rule with `first:border-t-0 first:pt-0`. */
+  .band {
+    border-top: 1px solid var(--line);
+    padding-block: 1.25rem;
+    background: transparent;
   }
   .panel-sunk {
     border: 1px solid var(--line);
@@ -249,6 +261,80 @@ input[type="number"] {
     border-radius: 6px;
     background: color-mix(in oklab, var(--surface) 86%, transparent);
     box-shadow: none;
+  }
+
+  /* ── View tabs: an underline bar that directs one view at a time. Scrolls sideways; never wraps. */
+  .tabs {
+    display: flex;
+    align-items: stretch;
+    gap: 1.5rem;
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    box-shadow: inset 0 -1px 0 var(--line);
+  }
+  .tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .tab {
+    position: relative;
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 0.45rem;
+    min-height: 44px;
+    padding: 0 0.125rem;
+    border-bottom: 2px solid transparent;
+    color: var(--ink-3);
+    font-size: 13.5px;
+    font-weight: 600;
+    letter-spacing: -0.005em;
+    white-space: nowrap;
+    transition:
+      color 160ms ease-out,
+      border-color 220ms var(--ease-out);
+    -webkit-tap-highlight-color: transparent;
+  }
+  .tab:hover {
+    color: var(--ink);
+  }
+  .tab:focus-visible {
+    outline-offset: -3px;
+  }
+  .tab[data-on="true"] {
+    color: var(--ink);
+    border-bottom-color: var(--accent);
+  }
+  .tab-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 0.3rem;
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--ink-2);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    line-height: 1;
+  }
+  .tab[data-on="true"] .tab-badge {
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+  }
+  .tab-badge[data-tone="attn"] {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  .kinetic .tab {
+    font-family: var(--font-kinetic);
+    font-size: 15px;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
   }
 
   /* ── Buttons */
@@ -527,10 +613,12 @@ input[type="number"] {
     color: var(--ink-3);
     opacity: 0.85;
   }
-  .input:focus {
+  /* One ring, never two: the border turns accent and a soft 3px halo follows. No outline. */
+  .input:focus,
+  .input:focus-visible {
     outline: none;
     border-color: var(--accent);
-    box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 20%, transparent);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
   }
   .input-sm {
     min-height: 34px;

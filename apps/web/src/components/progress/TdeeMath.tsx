@@ -58,8 +58,8 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
   const method = METHOD[tdee.method];
 
   return (
-    <div className="grid gap-6 lg:grid-cols-12">
-      <div className="panel min-w-0 px-4 py-5 sm:px-6 lg:col-span-8">
+    <div className="grid gap-8 lg:grid-cols-12">
+      <div className="min-w-0 lg:col-span-8">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="min-w-0">
             <p className="eyebrow">Estimated daily expenditure</p>
@@ -122,13 +122,13 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
             </ol>
           </div>
         ) : (
-          <p className="mt-5 rounded-xl border border-dashed border-line-strong px-4 py-3 text-[13px] leading-snug text-ink-2">
+          <p className="mt-5 border-l-2 border-line-strong pl-4 text-[13px] leading-snug text-ink-2">
             {method.note} Step breakdown appears once a window qualifies.
           </p>
         )}
 
         {tdee.math && tdee.math.length > 0 ? (
-          <details className="mt-5 border-t border-line pt-3">
+          <details className="mt-6 border-t border-line pt-3.5">
             <summary className="cursor-pointer text-[12.5px] font-semibold text-ink-2">Calculation steps · {tdee.math.length}</summary>
             <ol className="mt-3 space-y-1.5">
               {tdee.math.map((line, i) => (
@@ -142,8 +142,8 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
         ) : null}
       </div>
 
-      <aside className="min-w-0 space-y-4 lg:col-span-4">
-        <div className="panel px-5 py-5">
+      <aside className="min-w-0 space-y-5 border-t border-line pt-6 lg:col-span-4 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
+        <div>
           <p className="eyebrow">Data sufficiency</p>
           <div className="mt-4 space-y-4">
             <Gauge label="Usable diary days" value={usable} max={windowDays} />
@@ -175,14 +175,14 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
         </div>
 
         {excluded.length > 0 ? (
-          <details className="panel px-5 py-4">
-            <summary className="eyebrow cursor-pointer list-none flex items-center justify-between">
+          <details className="border-t border-line pt-4">
+            <summary className="eyebrow flex cursor-pointer list-none items-center justify-between">
               <span>
                 Excluded days · <span className="num">{excluded.length}</span>
               </span>
-              <span className="text-[10px] font-medium normal-case tracking-normal text-ink-3">Show</span>
+              <span className="text-[10.5px] font-medium normal-case tracking-normal text-ink-3">Show</span>
             </summary>
-            <ul className="mt-3 space-y-1.5 border-t border-line pt-2.5">
+            <ul className="mt-3 space-y-1.5">
               {excluded.map((d, i) => {
                 const date = typeof d.date === 'string' ? d.date : null;
                 const reason = typeof d.reason === 'string' ? d.reason : 'excluded';
@@ -198,14 +198,14 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
         ) : null}
 
         {windows.length > 1 ? (
-          <details className="panel px-5 py-4">
-            <summary className="eyebrow cursor-pointer list-none flex items-center justify-between">
+          <details className="border-t border-line pt-4">
+            <summary className="eyebrow flex cursor-pointer list-none items-center justify-between">
               <span>
                 Window history · <span className="num">{windows.length}</span>
               </span>
-              <span className="text-[10px] font-medium normal-case tracking-normal text-ink-3">Show</span>
+              <span className="text-[10.5px] font-medium normal-case tracking-normal text-ink-3">Show</span>
             </summary>
-            <ul className="mt-3 space-y-1.5 border-t border-line pt-2.5">
+            <ul className="mt-3 space-y-1.5">
               {[...windows].reverse().map((w) => (
                 <li key={w.end_date} className="flex items-baseline justify-between gap-3 text-[12.5px]">
                   <span className="num text-ink">{fmtDate(w.end_date, { weekday: false })}</span>
@@ -246,7 +246,7 @@ function Dot({ at, tone = 'ink', big = false }: { at: number; tone?: 'ink' | 'co
   const size = big ? 15 : 10;
   return (
     <span
-      className="fade-in absolute top-1/2 rounded-full border-2 border-elevated"
+      className="fade-in absolute top-1/2 rounded-full border-2 border-bg"
       style={{ left: `${at}%`, width: size, height: size, marginLeft: -size / 2, marginTop: -size / 2, background: color }}
       aria-hidden
     />

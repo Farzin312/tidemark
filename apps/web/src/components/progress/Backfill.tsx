@@ -47,7 +47,7 @@ function cellState(col: Col, text: string, units: Units): { value: number | null
  * Single reading or multi-day backfill: stacked 2×2 cards on <sm (zero horizontal scroll),
  * compact spreadsheet table on sm+.
  */
-export function Backfill({ defaultUnits }: { defaultUnits: Units }) {
+export function Backfill({ defaultUnits, onSaved }: { defaultUnits: Units; onSaved?: () => void }) {
   const toast = useToast();
   const today = localDate();
   const [units, setUnits] = useState<Units>(defaultUnits);
@@ -117,6 +117,7 @@ export function Backfill({ defaultUnits }: { defaultUnits: Units }) {
           : null,
       });
       setRows([blank(today)]);
+      onSaved?.();
     } catch (cause) {
       setError(cause);
       if (ok > 0) notifyDataChanged();
@@ -174,7 +175,7 @@ export function Backfill({ defaultUnits }: { defaultUnits: Units }) {
   };
 
   return (
-    <div className="panel px-4 py-5 sm:px-6">
+    <div>
       <div className="flex flex-wrap items-center gap-2">
         <AiPrefill example="Weight 77.8kg, waist 81.5cm" onPlan={prefill} />
         <button type="button" className="btn btn-sm tactile" onClick={() => addEarlier(1)}>
@@ -275,9 +276,9 @@ export function Backfill({ defaultUnits }: { defaultUnits: Units }) {
             {rows.map((row, i) => (
               <tr key={i}>
                 <td className="pr-2">
-                  <div className="flex items-center gap-2">
-                    <input className="input input-sm num !w-[144px]" type="date" max={today} aria-label={`Row ${i + 1} date`} value={row.date} onChange={(e) => setDate(i, e.target.value)} />
-                    {row.date === today ? <span className="text-[11px] font-semibold text-accent-ink">today</span> : null}
+                  <div className="flex items-center gap-1.5">
+                    <input className="input input-sm num !w-[132px]" type="date" max={today} aria-label={`Row ${i + 1} date`} value={row.date} onChange={(e) => setDate(i, e.target.value)} />
+                    {row.date === today ? <span className="shrink-0 text-[10.5px] font-semibold text-accent-ink">today</span> : null}
                   </div>
                 </td>
                 {COLS.map((col) => {
