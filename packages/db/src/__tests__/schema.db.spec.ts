@@ -605,3 +605,22 @@ describe('RLS on shared catalogues (0010)', () => {
     expect(err?.message).toMatch(/not visible/);
   });
 });
+
+describe('extensions schema privileges & cadence_uuid_v7 search_path (0011)', () => {
+  it('resolves cadence_uuid_v7() cleanly under both cadence_app and cadence_ingest even with restricted caller search_path', async () => {
+    const uuidV7Re = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    for (const role of ['cadence_app', 'cadence_ingest'] as const) {
+      const c = await pool.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query(`SET LOCAL ROLE ${role}`);
+        await c.query(`SET LOCAL search_path = public`);
+        const { rows } = await c.query<{ id: string }>(`SELECT cadence_uuid_v7() AS id`);
+        expect(rows[0]!.id, role).toMatch(uuidV7Re);
+      } finally {
+        await c.query('ROLLBACK').catch(() => {});
+        c.release();
+      }
+    }
+  });
+});
