@@ -136,7 +136,8 @@ export interface CreatePoolOptions {
 
 function defaultConnectTimeoutMs(): number {
   const fromEnv = Number(process.env.CADENCE_DB_CONNECT_TIMEOUT_MS);
-  return Number.isInteger(fromEnv) && fromEnv > 0 ? fromEnv : 8_000;
+  if (Number.isInteger(fromEnv) && fromEnv > 0) return fromEnv;
+  return process.env.VERCEL === '1' ? 15_000 : 8_000;
 }
 
 export function createPool(opts: CreatePoolOptions = {}): Pool {
@@ -148,6 +149,7 @@ export function createPool(opts: CreatePoolOptions = {}): Pool {
     max: opts.max ?? defaultMax,
     application_name: opts.applicationName ?? 'cadence',
     connectionTimeoutMillis: opts.connectionTimeoutMillis ?? defaultConnectTimeoutMs(),
+    idleTimeoutMillis: process.env.VERCEL === '1' ? 5_000 : 10_000,
     types,
     ...(ssl !== undefined ? { ssl } : {}),
   });

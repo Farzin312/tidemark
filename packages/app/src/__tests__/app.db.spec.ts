@@ -589,12 +589,21 @@ describe('multi-user mode: RLS probe', () => {
     await multi?.close();
   });
 
-  it('enables Postgres RLS exactly when the cadence_app role is assumable', async () => {
+  it('enables Postgres RLS exactly when the cadence_app role is assumable, and enforces it unconditionally in multi_user production', async () => {
     const { rows } = await pool.query<{ member: boolean }>(`SELECT pg_has_role(current_user, oid, 'MEMBER') AS member FROM pg_roles WHERE rolname = 'cadence_app'`);
-    await mApi.goals(userId); // first user transaction awaits the startup probe
+    await mApi.goals(userId); // first user transaction triggers the lazy probe
     expect(multi.db.enforcesRls).toBe(rows[0]?.member === true);
     console.info(`[test] multi_user RLS enforcement: ${multi.db.enforcesRls}`);
     expect(container.db.enforcesRls).toBe(false); // single_user mode never switches roles
+
+    const prod = createAppContainer({ pool, now: () => NOW, config: { ...container.config, mode: 'multi_user', appEnv: 'production', demoLoginEnabled: false } });
+    try {
+      expect(prod.db.enforcesRls).toBe(true);
+      const who = await prod.db.withUserTransaction(userId, (tx) => tx.query<{ current_user: string }>('SELECT current_user'));
+      expect(who.rows[0]?.current_user).toBe('cadence_app');
+    } finally {
+      await prod.close();
+    }
   });
 
 });

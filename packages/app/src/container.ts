@@ -12,7 +12,7 @@
  */
 import { CircuitBreakerRegistry } from '@cadence/agent';
 import { createKeyring, loadMasterKey, type Keyring } from '@cadence/crypto';
-import { createPool, ScopedDb, type IsolationLevel, type Pool, type UserTx } from '@cadence/db';
+import { createPool, pgErrorInfo, ScopedDb, type IsolationLevel, type Pool, type UserTx } from '@cadence/db';
 import { OpenFoodFactsClient } from '@cadence/food-sources';
 import { createMcpHttpHandler, createOAuthRoutes, OAuthService, type McpHttpHandler, type OAuthRoutes } from '@cadence/mcp';
 import { AuthService } from './auth';
@@ -69,35 +69,78 @@ export interface AppContainer {
   close(): Promise<void>;
 }
 
+const RLS_ROLE_ERRCODES = new Set(['22023', '42704', '42501']);
+
 /**
- * ScopedDb whose RLS enforcement is decided by an async probe at startup. User transactions wait for the probe (one
- * round-trip, once per process); system transactions never switch roles and are unaffected.
+ * Fail-closed RLS wrapper for `multi_user` + `production`: enforces `SET LOCAL ROLE cadence_app` inside every user
+ * transaction with no separate startup probe or sticky failure cache. Only genuine role/privilege failures mentioning
+ * `cadence_app` translate to 503.
+ */
+class MandatoryRlsScopedDb extends ScopedDb {
+  constructor(pool: Pool) {
+    super(pool, { enforceRls: true });
+  }
+
+  get rlsReady(): Promise<boolean> {
+    return Promise.resolve(true);
+  }
+
+  override async withUserTransaction<T>(userId: string, fn: (tx: UserTx) => Promise<T>, opts: { isolation?: IsolationLevel; readOnly?: boolean } = {}): Promise<T> {
+    try {
+      return await super.withUserTransaction(userId, fn, opts);
+    } catch (err) {
+      const info = pgErrorInfo(err);
+      if (info.code && RLS_ROLE_ERRCODES.has(info.code) && /cadence_app/i.test(info.message)) {
+        throw new AppError('INTERNAL_ERROR', 'Database tenant isolation (RLS) is unavailable', 503);
+      }
+      throw err;
+    }
+  }
+}
+
+/**
+ * Lazy RLS wrapper for non-production `multi_user`: probes `cadence_app` on first user transaction instead of at
+ * container startup, and only caches definitive PostgreSQL responses (transient connection errors retry next call).
  */
 class AdaptiveRlsScopedDb extends ScopedDb {
   readonly #rlsDb: ScopedDb;
-  readonly #probe: Promise<boolean>;
-  readonly #failClosed: boolean;
+  readonly #probeFn: () => Promise<boolean>;
+  #resolved: boolean | null = null;
+  #inFlight: Promise<boolean> | null = null;
   #enforce = false;
 
-  /** `failClosed`: when the probe resolves false (or errors), user transactions throw 503 instead of running without RLS. */
-  constructor(pool: Pool, probe: () => Promise<boolean>, opts: { failClosed?: boolean } = {}) {
+  constructor(pool: Pool, probe: () => Promise<boolean>) {
     super(pool, { enforceRls: false });
     this.#rlsDb = new ScopedDb(pool, { enforceRls: true });
-    this.#failClosed = opts.failClosed === true;
-    this.#probe = probe()
-      .catch((err: unknown) => {
-        console.warn(
-          `[cadence] RLS role probe failed; ${this.#failClosed ? 'user transactions will fail closed' : 'relying on ScopedDb tenant scoping'}`,
-          err instanceof Error ? err.message : err,
-        );
-        return false;
-      })
-      .then((v) => (this.#enforce = v));
+    this.#probeFn = probe;
+  }
+
+  async #resolve(): Promise<boolean> {
+    if (this.#resolved !== null) return this.#resolved;
+    if (!this.#inFlight) {
+      this.#inFlight = this.#probeFn()
+        .then((v) => {
+          this.#resolved = v;
+          this.#enforce = v;
+          return v;
+        })
+        .catch((err: unknown) => {
+          console.warn(
+            '[cadence] RLS role probe failed; relying on ScopedDb tenant scoping until retry',
+            err instanceof Error ? err.message : err,
+          );
+          return false;
+        })
+        .finally(() => {
+          this.#inFlight = null;
+        });
+    }
+    return this.#inFlight;
   }
 
   /** Resolves to whether user transactions run under the RLS-enforced `cadence_app` role. */
   get rlsReady(): Promise<boolean> {
-    return this.#probe;
+    return this.#resolve();
   }
 
   override get enforcesRls(): boolean {
@@ -105,8 +148,7 @@ class AdaptiveRlsScopedDb extends ScopedDb {
   }
 
   override async withUserTransaction<T>(userId: string, fn: (tx: UserTx) => Promise<T>, opts: { isolation?: IsolationLevel; readOnly?: boolean } = {}): Promise<T> {
-    if (await this.#probe) return this.#rlsDb.withUserTransaction(userId, fn, opts);
-    if (this.#failClosed) throw new AppError('INTERNAL_ERROR', 'Database tenant isolation (RLS) is unavailable', 503);
+    if (await this.#resolve()) return this.#rlsDb.withUserTransaction(userId, fn, opts);
     return super.withUserTransaction(userId, fn, opts);
   }
 }
@@ -139,7 +181,8 @@ function buildOff(config: AppConfig): OpenFoodFactsClient | null {
 function buildDb(pool: Pool, config: AppConfig, mode: boolean | 'auto'): ScopedDb {
   if (mode === true || mode === false) return new ScopedDb(pool, { enforceRls: mode });
   if (config.mode !== 'multi_user') return new ScopedDb(pool, { enforceRls: false });
-  return new AdaptiveRlsScopedDb(pool, () => probeRlsRole(pool), { failClosed: config.appEnv === 'production' });
+  if (config.appEnv === 'production') return new MandatoryRlsScopedDb(pool);
+  return new AdaptiveRlsScopedDb(pool, () => probeRlsRole(pool));
 }
 
 /** Re-emit a Response with extra headers (route Responses may have immutable header lists). */
