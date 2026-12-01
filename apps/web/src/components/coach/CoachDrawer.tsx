@@ -265,9 +265,9 @@ export function CoachDrawer() {
                   submit();
                 }
               }}
-              placeholder={engine.hasModel || mode !== 'quick' ? current.placeholder : 'rice 250g · w 78.9 kg · 3x8 bench 85kg'}
+              placeholder={engine.hasModel || mode !== 'quick' ? current.placeholder : 'rice 250g · w 78.9kg · 3x8 bench'}
               aria-label="Command"
-              className="scroll-quiet max-h-[148px] min-h-[40px] flex-1 resize-none bg-transparent py-2.5 text-[14.5px] leading-snug text-ink outline-none placeholder:text-ink-3"
+              className="scroll-quiet max-h-[148px] min-h-[40px] flex-1 resize-none bg-transparent py-2.5 text-[14.5px] leading-snug text-ink outline-none focus-visible:!outline-none placeholder:text-ink-3"
               style={{ height: Math.min(148, 40 + (draft.split('\n').length - 1) * 20) }}
             />
             <MicButton voice={voice} />

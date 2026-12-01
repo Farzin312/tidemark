@@ -189,16 +189,16 @@ export function MealSlotBar({ meals, target }: { meals: readonly MealEntryDto[];
           );
         })}
       </div>
-      <ul className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2.5 @sm:grid-cols-4">
+      <ul className="mt-3 grid grid-cols-1 gap-x-4 gap-y-2 @[240px]:grid-cols-2 @[384px]:grid-cols-4">
         {SLOT_ORDER.map((slot) => {
           const s = bySlot.get(slot);
           return (
-            <li key={slot} className="flex min-w-0 items-center justify-between gap-2 @sm:block">
+            <li key={slot} className="flex min-w-0 items-center justify-between gap-2 @[384px]:block">
               <p className="flex min-w-0 items-center gap-1.5 text-[11.5px] font-medium text-ink-2">
                 <MealSlotIcon slot={slot} size={14} tone="ink" className="shrink-0 text-ink-3" />
                 <span className="truncate">{SLOT_LABEL[slot]}</span>
               </p>
-              <p className="text-[13px] text-ink @sm:mt-0.5">
+              <p className="text-[13px] text-ink @[384px]:mt-0.5">
                 {s ? (
                   <Num value={s.kcal === 0 && s.unknown > 0 ? null : s.kcal} partial={s.unknown > 0 ? { known: s.count - s.unknown, total: s.count } : null} />
                 ) : (
