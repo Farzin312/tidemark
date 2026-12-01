@@ -1,6 +1,7 @@
 'use client';
 
 import { Plus } from 'lucide-react';
+import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { api, type ProgressOverviewDto } from '../../../lib/client/api';
 import { fmt, fmtDate, titleCase } from '../../../lib/client/format';
@@ -10,6 +11,7 @@ import { Backfill } from '../../../components/progress/Backfill';
 import { MeasurementHistory, type MeasurementHistoryRow } from '../../../components/progress/MeasurementHistory';
 import { TdeeMath } from '../../../components/progress/TdeeMath';
 import { WeightChart } from '../../../components/progress/WeightChart';
+import { StreakStrip } from '../../../components/today/StreakStrip';
 import { PrMedal } from '../../../components/ui/CadenceIcons';
 import { Delta, Num } from '../../../components/ui/Num';
 import { LoadError, Meter, PageHeader, SectionHead, Segmented, Sheet, Skeleton, SkeletonRows, ViewTabs } from '../../../components/ui/kit';
@@ -36,7 +38,12 @@ export default function ProgressPage() {
   const [tab, setTab] = useState<ProgressTab>('weight');
   const [logOpen, setLogOpen] = useState(false);
   const overview = useApi(`progress:${zoom}`, (signal) => api.progress.overview(Number(zoom), signal));
+  // The calendar summary carries the streaks (and the server's own "today") on servers that compute them.
+  const calendar = useApi('calendar:current', (signal) => api.calendar.month(undefined, signal));
+  const router = useRouter();
   const data = overview.data;
+  const streaks = calendar.data?.streaks ?? null;
+  const serverToday = calendar.data?.today ?? '';
 
   const handleMeasurementRemoved = (row: MeasurementHistoryRow) => {
     overview.setData((prev) => {
@@ -145,6 +152,9 @@ export default function ProgressPage() {
 
           {tab === 'consistency' ? (
             <section role="tabpanel" aria-label="Measurements and consistency" className="animate-enter pt-6">
+              {streaks ? (
+                <StreakStrip streaks={streaks} today={serverToday} onPick={(day) => router.push(day === serverToday ? '/' : `/?date=${day}`)} className="mb-8 border-b border-line pb-8" />
+              ) : null}
               <SectionHead title="Measurements & consistency" aside={<span className="num text-[11.5px] text-ink-3">{zoom}d</span>} />
               <Glance data={data} onOpenLog={() => setLogOpen(true)} />
             </section>

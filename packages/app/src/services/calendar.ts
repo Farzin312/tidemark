@@ -9,6 +9,7 @@ import type { CalendarDaySummary, CalendarSummaryDto } from '@cadence/contracts'
 import type { UserTx } from '@cadence/db';
 import { getProfileInfo, todayFor } from '../core';
 import { Errors } from '../errors';
+import { getStreaks } from './streaks';
 
 export const MonthString = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'month must be YYYY-MM');
 
@@ -72,5 +73,5 @@ export async function calendarMonth(tx: UserTx, now: Date, month?: string): Prom
     cardio: r.cardio,
     weighed_in: r.weighed_in,
   }));
-  return { month: parsed.data, today, days };
+  return { month: parsed.data, today, days, streaks: await getStreaks(tx, now, profile) };
 }

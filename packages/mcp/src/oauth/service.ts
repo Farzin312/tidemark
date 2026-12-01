@@ -318,11 +318,13 @@ export class OAuthService {
       return fail(new OAuthError('invalid_request', 'PKCE code_challenge_method must be S256 (plain is not supported)'));
     }
     if (!isValidCodeChallenge(params.code_challenge)) return fail(new OAuthError('invalid_request', 'Invalid code_challenge'));
-    if (!params.resource) return fail(new OAuthError('invalid_target', 'resource parameter (RFC 8707) is required'));
-    if (canonicalizeResourceUri(params.resource) !== this.resource) {
+    if (canonicalizeResourceUri(params.resource ?? this.resource) !== this.resource) {
       return fail(new OAuthError('invalid_target', 'resource does not identify this MCP server'));
     }
-    const requested = params.scope !== undefined ? parseScopeString(params.scope) : [...client.requestedScopes];
+    const implicitScopes = params.scope === undefined && client.requestedScopes.length === 0;
+    const requested = params.scope !== undefined
+      ? parseScopeString(params.scope)
+      : implicitScopes ? MCP_SCOPES : client.requestedScopes;
     if (requested.length === 0 || !requested.every(isMcpScope)) return fail(new OAuthError('invalid_scope', 'Unknown or empty scope'));
     const scopes = [...new Set(requested)] as McpScope[];
 
@@ -335,10 +337,10 @@ export class OAuthService {
       resource: this.resource,
     };
     const autoApprove = ctx.userId ? await this.priorConsentCovers(ctx.userId, request) : false;
-    return { ok: true, request, consent: this.consentView(request), autoApprove };
+    return { ok: true, request, consent: this.consentView(request, implicitScopes), autoApprove };
   }
 
-  private consentView(req: ValidatedAuthorizationRequest): ConsentView {
+  private consentView(req: ValidatedAuthorizationRequest, implicitScopes: boolean): ConsentView {
     return {
       clientName: req.client.clientName,
       clientNameSelfReported: true,
@@ -347,8 +349,7 @@ export class OAuthService {
       requestedScopes: req.scopes.map((s) => ({
         scope: s,
         kind: WRITE_SCOPES.has(s) ? 'write' : 'read',
-        // Write scopes are only pre-checked because the client explicitly requested them.
-        defaultChecked: true,
+        defaultChecked: !implicitScopes || !WRITE_SCOPES.has(s),
       })),
       riskSummary:
         'This app can log meals and workouts (undoable). It cannot change your goals or delete data without your confirmation in Cadence.',
@@ -579,9 +580,9 @@ export class OAuthService {
     }
     if (rec.expiresAt.getTime() <= now.getTime()) throw new OAuthError('invalid_grant', 'Authorization code expired');
     if (field(form, 'redirect_uri') !== rec.redirectUri) throw new OAuthError('invalid_grant', 'redirect_uri mismatch');
-    const resource = field(form, 'resource');
-    if (!resource || canonicalizeResourceUri(resource) !== rec.resource) {
-      throw new OAuthError('invalid_target', 'resource (RFC 8707) missing or does not match the authorization request');
+    const resource = field(form, 'resource') ?? this.resource;
+    if (canonicalizeResourceUri(resource) !== rec.resource) {
+      throw new OAuthError('invalid_target', 'resource does not match the authorization request');
     }
     if (!rec.codeChallenge || !verifyPkceS256(field(form, 'code_verifier'), rec.codeChallenge)) {
       throw new OAuthError('invalid_grant', 'PKCE verification failed');
@@ -605,8 +606,8 @@ export class OAuthService {
     if (rec.expiresAt.getTime() <= now.getTime()) throw new OAuthError('invalid_grant', 'Refresh token expired');
 
     // Validate request parameters BEFORE consuming, so a malformed request cannot burn a valid token.
-    const resource = field(form, 'resource');
-    if (resource !== undefined && canonicalizeResourceUri(resource) !== rec.resource) {
+    const resource = field(form, 'resource') ?? this.resource;
+    if (canonicalizeResourceUri(resource) !== rec.resource) {
       throw new OAuthError('invalid_target', 'resource does not match the original grant');
     }
     const requested = field(form, 'scope');

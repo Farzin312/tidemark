@@ -19,6 +19,7 @@ import type { CoachCard, CoachMode, CommandDeps, CommandInput, CommandResponse, 
 import { logDailyMetric, type AppUndoRef } from './daily-log';
 import { loadMealEntries, normalizeFoodText } from './food-core';
 import { detectPrepState, stripPrepWords } from './foods';
+import { logHydration } from './hydration';
 import { activeGoals, createGoal, type GoalCreateInput } from './goals';
 import {
   bulkMeals,
@@ -26,7 +27,6 @@ import {
   dryRun,
   getNutritionDay,
   inferMealSlot,
-  logHydration,
   prepareSpecs,
   preparedTotals,
   remainingMacros,
@@ -626,7 +626,7 @@ async function runClause(
       if (stageOnly) return stage(label, { logged_date: todayFor(profile, now), amount_ml: h.water_ml, kind: h.electrolyte ? 'electrolyte' : 'water' });
       const day = await logHydration(tx, ctx, now, { water_ml: h.water_ml, ...(h.electrolyte ? { note: 'electrolyte' } : {}) });
       const entry = day.entries[day.entries.length - 1];
-      const undo: AppUndoRef[] = entry ? [{ tool: 'hydration_remove', args: { date: day.date, at: entry.at }, expires_at: new Date(now.getTime() + 24 * 3600_000).toISOString() }] : [];
+      const undo: AppUndoRef[] = entry ? [{ tool: 'hydration_remove', args: { date: day.date, at: entry.at, id: entry.id }, expires_at: new Date(now.getTime() + 24 * 3600_000).toISOString() }] : [];
       return {
         receipt: receipt(index, c, 'committed', label, undo, { data: { date: day.date, total_ml: day.water_ml, target_ml: day.target_ml } }),
         card: { kind: 'meal', title: 'Hydration logged', lines: [label, `Today: ${Math.round(day.water_ml)} / ${Math.round(day.target_ml)} ml`] },

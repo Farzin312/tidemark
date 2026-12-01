@@ -132,13 +132,13 @@ export function MealCard({ entry, date, today }: { entry: MealEntryDto; date?: s
           </span>
         </p>
         {canCopy ? (
-          <button type="button" className="btn btn-quiet btn-sm shrink-0 !px-2" aria-label="Copy this meal to today" title="Copy to today" disabled={busy !== null} onClick={() => void copyToToday()}>
-            {busy === 'copy' ? <Loader2 size={13} className="animate-spin" aria-hidden /> : <CopyPlus size={13} aria-hidden />}
+          <button type="button" className="btn btn-quiet btn-sm min-h-[44px] min-w-[44px] shrink-0 !px-2 sm:min-h-[32px] sm:min-w-0" aria-label="Copy this meal to today" title="Copy to today" disabled={busy !== null} onClick={() => void copyToToday()}>
+            {busy === 'copy' ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <CopyPlus size={14} aria-hidden />}
             <span className="hidden sm:inline">Copy to today</span>
           </button>
         ) : null}
-        <button type="button" className="btn btn-quiet btn-icon !h-9 !min-h-9 !w-9 shrink-0 pointer-coarse:!h-10 pointer-coarse:!w-10" aria-label="Delete this meal" disabled={busy !== null} onClick={() => void removeEntry()}>
-          {busy === 'entry' ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Trash2 size={14} aria-hidden />}
+        <button type="button" className="btn btn-quiet btn-icon !h-11 !min-h-11 !w-11 shrink-0 sm:!h-9 sm:!min-h-9 sm:!w-9" aria-label="Delete this meal" disabled={busy !== null} onClick={() => void removeEntry()}>
+          {busy === 'entry' ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <Trash2 size={15} aria-hidden />}
         </button>
       </header>
       <ul className="divide-y divide-line/70">
@@ -226,7 +226,7 @@ function ItemRow({
           <label className="flex items-center gap-1.5">
             <span className="sr-only">Grams of {item.food_name}</span>
             <input
-              className={cx('input input-sm input-num !w-[78px]', dirty && '!border-accent')}
+              className={cx('input input-sm input-num min-h-[44px] !w-[84px] sm:min-h-[34px] sm:!w-[78px]', dirty && '!border-accent')}
               inputMode="decimal"
               value={draft ?? fmt(item.grams, Number.isInteger(item.grams) ? 0 : 1).replace(/,/g, '')}
               onFocus={(e) => e.target.select()}
@@ -241,13 +241,13 @@ function ItemRow({
           </label>
           <button
             type="button"
-            className="btn btn-quiet btn-icon !h-9 !min-h-9 !w-9 shrink-0 pointer-coarse:!h-10 pointer-coarse:!w-10"
+            className="btn btn-quiet btn-icon !h-11 !min-h-11 !w-11 shrink-0 sm:!h-9 sm:!min-h-9 sm:!w-9"
             aria-label={`Remove ${item.food_name}`}
             disabled={busy !== null || single}
             title={single ? 'Last item — delete the meal instead' : undefined}
             onClick={() => void onRevise(item.id, [{ op: 'remove_item', item_id: item.id }], `Removed ${item.food_name}`)}
           >
-            {rowBusy ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <X size={14} aria-hidden />}
+            {rowBusy ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <X size={15} aria-hidden />}
           </button>
         </div>
       </div>
@@ -266,10 +266,10 @@ function ItemRow({
             <Delta value={item.nutrients.energy_kcal === null ? null : (scaled(item.nutrients.energy_kcal) ?? 0) - item.nutrients.energy_kcal} />)
           </span>
           <span className="ml-auto flex gap-1.5">
-            <button type="button" className="btn btn-quiet btn-sm" onClick={() => setDraft(null)}>
+            <button type="button" className="btn btn-quiet btn-sm min-h-[44px] sm:min-h-[32px]" onClick={() => setDraft(null)}>
               Cancel
             </button>
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => void save()} disabled={rowBusy}>
+            <button type="button" className="btn btn-primary btn-sm min-h-[44px] sm:min-h-[32px]" onClick={() => void save()} disabled={rowBusy}>
               {rowBusy ? <Loader2 size={13} className="animate-spin" aria-hidden /> : <Check size={13} aria-hidden />} Save
             </button>
           </span>
@@ -283,8 +283,8 @@ function ItemRow({
             <p className="eyebrow">
               Switch to {swap.target} · <span className="num">{fmt(item.grams)} g</span>
             </p>
-            <button type="button" className="btn btn-quiet btn-icon btn-sm" aria-label="Close" onClick={() => setSwap(null)}>
-              <X size={13} />
+            <button type="button" className="btn btn-quiet btn-icon btn-sm min-h-[44px] min-w-[44px] sm:min-h-[32px] sm:min-w-[32px]" aria-label="Close" onClick={() => setSwap(null)}>
+              <X size={14} />
             </button>
           </div>
           {swap.loading ? (
@@ -307,7 +307,7 @@ function ItemRow({
                     </span>
                     <button
                       type="button"
-                      className="btn btn-sm"
+                      className="btn btn-sm min-h-[44px] px-3.5 sm:min-h-[32px] sm:px-3"
                       disabled={busy !== null}
                       onClick={() =>
                         void onRevise(item.id, [{ op: 'swap_food', item_id: item.id, food_id: opt.food_id }], `${item.food_name} → ${swap.target}`).then((ok) => {

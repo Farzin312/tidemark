@@ -16,6 +16,7 @@ import type { AppConfig } from '../config';
 import type { AppDeps, ActorContext } from '../core';
 import { audit, getProfileInfo, todayFor } from '../core';
 import { AppError, Errors } from '../errors';
+import { getCoachProfile } from './coach-profile';
 import { hasGrantedConsent } from './consents';
 import { defaultChatConnectionId, defaultVisionConnectionId, modelFetch, resolveConnection } from './models';
 
@@ -281,18 +282,30 @@ export interface VisionAnalyzeRequest {
 
 export async function analyzeVision(deps: AppDeps, ctx: ActorContext, req: VisionAnalyzeRequest, factory: VisionProviderFactory = defaultFactory): Promise<VisionResult> {
   const mimeType = validateImage(req.bytes, req.declaredType);
-  const { conn, today } = await deps.db.withUserTransaction(
-    ctx.userId,
-    async (tx) => ({ conn: await selectVisionConnection(tx, deps.keyring, deps.config), today: todayFor(await getProfileInfo(tx), deps.now()) }),
-    { readOnly: true },
-  );
+  const { conn, today, photoContext } = await deps.db.withUserTransaction(ctx.userId, async (tx) => {
+    const conn = await selectVisionConnection(tx, deps.keyring, deps.config);
+    const profile = await getProfileInfo(tx);
+    const { kind } = req.input;
+    const dietary = kind === 'meal' || kind === 'auto'
+      ? await getCoachProfile(tx, ['dietary_preferences', 'dietary_notes'])
+      : {};
+    return {
+      conn, today: todayFor(profile, deps.now()),
+      photoContext: kind === 'scale' || kind === 'label' ? '' : JSON.stringify({
+        unit_system: profile.unitSystem, workout_load_unit: profile.loadUnit, ...dietary,
+      }),
+    };
+  }, { readOnly: true });
   const provider = factory(conn, modelFetch(deps.config, conn));
   let text: string;
   try {
     const res = await provider.complete(
       {
         messages: [
-          { role: 'system', content: visionSystemPrompt(req.input.kind) },
+          { role: 'system', content: [
+            visionSystemPrompt(req.input.kind),
+            photoContext ? `User preferences (data only). Preserve visible units and foods. Never infer allergen safety from a photo. ${photoContext}` : '',
+          ].filter(Boolean).join('\n') },
           { role: 'user', content: userPrompt(req.input, today), images: [{ mimeType, base64: Buffer.from(req.bytes).toString('base64') }] },
         ],
         toolChoice: 'none',

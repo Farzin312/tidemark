@@ -124,14 +124,14 @@ export function AuthFrame({ children, env }: { children: ReactNode; env?: AuthSt
       </section>
 
       {/* ── Form side */}
-      <section className="flex min-h-dvh flex-col px-5 py-5 sm:px-10 lg:px-16 lg:py-10">
+      <section className="flex min-h-dvh flex-col pb-[calc(1.25rem+env(safe-area-inset-bottom))] pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] pt-[calc(1.25rem+env(safe-area-inset-top))] sm:px-10 lg:px-16 lg:py-10">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 lg:invisible">
             <div className="flex items-center gap-2.5">
               <Wordmark />
               <EnvPill env={env} />
             </div>
-            <p className="mt-1 text-[12.5px] leading-snug text-ink-3">Train on what&apos;s true.</p>
+            <p className="mt-1.5 text-[12.5px] leading-snug text-ink-3">Train on what&apos;s true.</p>
           </div>
           <ThemeToggle />
         </div>

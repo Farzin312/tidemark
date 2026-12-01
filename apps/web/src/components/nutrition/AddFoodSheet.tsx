@@ -109,12 +109,12 @@ function AddFoodBody({ date, slot: initialSlot, onClose, onScan, initialTab }: {
       width={600}
       footer={
         picking && picked.length > 0 ? (
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3 pb-[env(safe-area-inset-bottom)] sm:flex-nowrap sm:pb-0">
             <p className="min-w-0 flex-1 text-[12.5px] text-ink-2">
               <span className="num font-semibold text-ink">{picked.length}</span> item{picked.length === 1 ? '' : 's'} ·{' '}
               <Num value={sum.totals.energy_kcal} unit="kcal" partial={{ known: sum.known.energy_kcal, total: sum.count }} />
             </p>
-            <button type="button" className="btn btn-primary tactile" disabled={busy || loggable.length === 0} onClick={() => void log()}>
+            <button type="button" className="btn btn-primary tactile min-h-[44px] shrink-0" disabled={busy || loggable.length === 0} onClick={() => void log()}>
               {busy ? <Loader2 size={15} className="animate-spin" aria-hidden /> : null} Log to {SLOT_LABEL[slot]}
             </button>
           </div>
@@ -123,7 +123,7 @@ function AddFoodBody({ date, slot: initialSlot, onClose, onScan, initialTab }: {
     >
       <div className="no-scrollbar -mx-1 -mt-1 mb-3 flex gap-1.5 overflow-x-auto px-1" role="radiogroup" aria-label="Meal slot">
         {SLOTS.map((s) => (
-          <button key={s} type="button" role="radio" aria-checked={slot === s} data-on={slot === s} className="pill shrink-0" onClick={() => setSlot(s)}>
+          <button key={s} type="button" role="radio" aria-checked={slot === s} data-on={slot === s} className="pill min-h-[44px] shrink-0 px-3.5 sm:min-h-[30px] sm:px-3" onClick={() => setSlot(s)}>
             {SLOT_LABEL[s]}
           </button>
         ))}
@@ -159,7 +159,7 @@ function AddFoodBody({ date, slot: initialSlot, onClose, onScan, initialTab }: {
                         </p>
                       </div>
                       <input
-                        className={cx('input input-sm input-num !w-[76px]', (p.grams === null || p.grams <= 0) && '!border-attn')}
+                        className={cx('input input-sm input-num min-h-[44px] !w-[82px] sm:min-h-[34px] sm:!w-[76px]', (p.grams === null || p.grams <= 0) && '!border-attn')}
                         inputMode="decimal"
                         aria-label={`Grams of ${p.food.name}`}
                         defaultValue={p.grams ?? ''}
@@ -169,8 +169,13 @@ function AddFoodBody({ date, slot: initialSlot, onClose, onScan, initialTab }: {
                         }}
                       />
                       <span className="text-[11.5px] text-ink-3">g</span>
-                      <button type="button" className="btn btn-quiet btn-icon btn-sm shrink-0" aria-label={`Remove ${p.food.name}`} onClick={() => setPicked((list) => list.filter((x) => x.id !== p.id))}>
-                        <Trash2 size={13} aria-hidden />
+                      <button
+                        type="button"
+                        className="btn btn-quiet btn-icon btn-sm min-h-[44px] min-w-[44px] shrink-0 sm:min-h-[32px] sm:min-w-[32px]"
+                        aria-label={`Remove ${p.food.name}`}
+                        onClick={() => setPicked((list) => list.filter((x) => x.id !== p.id))}
+                      >
+                        <Trash2 size={14} aria-hidden />
                       </button>
                     </li>
                   );
@@ -199,7 +204,7 @@ function AddFoodBody({ date, slot: initialSlot, onClose, onScan, initialTab }: {
 function ScanRow({ icon, title, note, onClick }: { icon: ReactNode; title: string; note: string; onClick: () => void }) {
   return (
     <li>
-      <button type="button" onClick={onClick} className="group flex w-full items-center gap-3 py-3.5 text-left">
+      <button type="button" onClick={onClick} className="group flex min-h-[56px] w-full items-center gap-3 py-3.5 text-left transition-colors active:bg-surface/60">
         <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-surface text-ink-2 transition-colors duration-150 group-hover:text-ink">{icon}</span>
         <span className="min-w-0 flex-1">
           <span className="block text-[14px] font-semibold tracking-[-0.01em] text-ink">{title}</span>

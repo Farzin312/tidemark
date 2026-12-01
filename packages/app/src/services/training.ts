@@ -9,7 +9,7 @@ import { LOAD_MODES, SET_TYPES } from '@cadence/contracts';
 import { distanceMeters, estimatedOneRepMax, nextCyclePosition } from '@cadence/domain';
 import type { UserTx } from '@cadence/db';
 import type { ActorContext } from '../core';
-import { audit, getProfileInfo, makeUndo, todayFor, type ProfileInfo } from '../core';
+import { audit, getProfileInfo, makeUndo, todayFor, uuidv7, type ProfileInfo } from '../core';
 import { AppError, Errors } from '../errors';
 import { canonicalKg, effectiveLoadKg, round, toNum, toScaled, trimDecimal } from '../util/num';
 import { addDays, daysBetween, localDate, weekStartOf } from '../util/time';
@@ -33,8 +33,7 @@ export const WorkoutStartInput = z
   });
 export type WorkoutStartInput = z.infer<typeof WorkoutStartInput>;
 
-export const SetInput = z
-  .object({
+const SetFields = z.object({
     exercise_id: Uuid.optional(),
     exercise: z.string().trim().min(1).max(120).optional(),
     variant_id: Uuid.nullable().optional(),
@@ -51,9 +50,33 @@ export const SetInput = z
     completed_at: InstantS.optional(),
     notes: z.string().max(300).nullable().optional(),
     client_set_id: Uuid.optional(),
-  })
-  .refine((v) => (v.exercise_id === undefined) !== (v.exercise === undefined), { message: 'exactly one of exercise_id, exercise is required' });
+  });
+export const SetInput = SetFields.refine((v) => (v.exercise_id === undefined) !== (v.exercise === undefined), { message: 'exactly one of exercise_id, exercise is required' });
 export type SetInput = z.infer<typeof SetInput>;
+
+export const WorkoutSetPatchInput = z.strictObject({
+  ...SetFields.pick({
+    load: true, reps: true, rir: true, duration_s: true, distance: true, notes: true,
+  }).partial().shape,
+  set_type: z.enum(SET_TYPES).optional(),
+  completed: z.boolean().optional(),
+  is_completed: z.boolean().optional(),
+  weight: z.number().min(0).max(2000).nullable().optional(),
+  load_unit: z.enum(['kg', 'lb']).optional(),
+  weight_kg: z.number().min(0).max(2000).nullable().optional(),
+  rpe: z.number().min(0).max(10).multipleOf(0.5).nullable().optional(),
+}).refine((input) => Object.keys(input).length > 0, 'Nothing to update')
+  .refine((input) => [input.weight, input.weight_kg, input.load].filter((value) => value !== undefined).length <= 1, { message: 'Provide one weight field', path: ['weight'] })
+  .refine((input) => input.load_unit === undefined || input.weight !== undefined, { message: 'load_unit requires weight', path: ['load_unit'] })
+  .refine((input) => input.rpe === undefined || input.rir === undefined, { message: 'Provide rpe or rir', path: ['rpe'] })
+  .refine((input) => input.completed === undefined || input.is_completed === undefined, { message: 'Provide one completion field', path: ['is_completed'] });
+type WorkoutSetPatchInput = z.infer<typeof WorkoutSetPatchInput>;
+
+export const PreviousSetsInput = z.array(Uuid).min(1).max(30);
+export const SaveWorkoutTemplateInput = z.strictObject({
+  name: z.string().trim().min(1).max(120),
+  description: z.string().max(2000).optional(),
+});
 
 export const LogSetsInput = z.object({ sets: z.array(SetInput).min(1).max(60) });
 export type LogSetsInput = z.infer<typeof LogSetsInput>;
@@ -179,6 +202,38 @@ export const ExerciseSearchQuery = z.object({
   equipment: z.string().max(40).optional(),
   limit: z.coerce.number().int().min(1).max(50).default(20),
 });
+
+const ExerciseTag = z.string().trim().min(1).max(40);
+export const CustomExerciseInput = z.strictObject({
+  name: z.string().trim().min(1).max(120),
+  primary_muscle: ExerciseTag,
+  equipment: z.union([ExerciseTag, z.array(ExerciseTag).max(12)]).default([]),
+  movement_pattern: z.enum([
+    'squat', 'hinge', 'lunge', 'horizontal_push', 'vertical_push', 'horizontal_pull', 'vertical_pull',
+    'carry', 'core', 'isolation', 'cardio', 'mobility', 'other',
+  ]).default('other'),
+  load_mode: z.enum(LOAD_MODES).default('external'),
+});
+
+export async function createCustomExercise(tx: UserTx, ctx: ActorContext, input: z.infer<typeof CustomExerciseInput>) {
+  const search = normalizeExerciseText(input.name);
+  const stem = search.replace(/[^a-z0-9]+/g, '-').slice(0, 46).replace(/^-+|-+$/g, '') || 'exercise';
+  const token = uuidv7().replaceAll('-', '');
+  const equipment = (Array.isArray(input.equipment) ? input.equipment : [input.equipment]).map((value) => value.toLowerCase());
+  const { rows } = await tx.query<ExerciseRecord>(
+    `INSERT INTO exercises AS e (user_id, slug, name, search_text, tracking_type, default_load_mode, movement_pattern, primary_muscles, equipment, source)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'user') RETURNING ${EX_COLS}`,
+    [tx.userId, `${stem}-${token}`, input.name, search || input.name.toLowerCase(),
+      input.load_mode === 'bodyweight_only' ? 'reps_only' : 'load_reps', input.load_mode,
+      input.movement_pattern, [input.primary_muscle.toLowerCase()], [...new Set(equipment)]],
+  );
+  const exercise = rows[0]!;
+  await audit(tx, ctx, { action: 'exercise.create', entityType: 'exercise', entityId: exercise.id });
+  return { exercise: {
+    id: exercise.id, name: exercise.name, primary_muscle: exercise.primary_muscles[0]!,
+    load_mode: exercise.default_load_mode, equipment: exercise.equipment[0] ?? null,
+  } };
+}
 
 export async function searchExercises(tx: UserTx, query: z.infer<typeof ExerciseSearchQuery>) {
   const q = query.q ? normalizeExerciseText(query.q) : '';
@@ -385,6 +440,39 @@ export async function getSession(tx: UserTx, id: string): Promise<WorkoutSession
   };
 }
 
+export async function previousSets(tx: UserTx, exerciseIds: string[]) {
+  const { rows } = await tx.query<{
+    exercise_id: string; session_id: string; local_date: string;
+    set_index: number; weight_kg: number | null; reps: number | null; rpe: number | null; set_type: ExerciseSetDto['set_type'];
+  }>(
+    `SELECT requested.exercise_id, latest.id AS session_id, to_char(latest.local_date, 'YYYY-MM-DD') AS local_date,
+            sets.set_index, sets.weight_kg, sets.reps, sets.rpe, sets.set_type
+       FROM (SELECT DISTINCT unnest($2::uuid[]) AS exercise_id) requested
+       CROSS JOIN LATERAL (
+         SELECT w.id, w.local_date FROM workout_sessions w
+          WHERE w.user_id = $1 AND w.status = 'completed'
+            AND EXISTS (SELECT 1 FROM exercise_sets s WHERE s.session_id = w.id AND s.user_id = $1
+                         AND s.exercise_id = requested.exercise_id AND s.is_completed)
+          ORDER BY w.local_date DESC, w.ended_at DESC NULLS LAST, w.id DESC LIMIT 1
+       ) latest
+       CROSS JOIN LATERAL (
+         SELECT block_index, set_index, canonical_load_kg::float8 AS weight_kg, reps, (10 - rir)::float8 AS rpe, set_type
+           FROM exercise_sets
+          WHERE session_id = latest.id AND user_id = $1 AND exercise_id = requested.exercise_id AND is_completed
+          ORDER BY block_index, set_index LIMIT 60
+       ) sets
+      ORDER BY requested.exercise_id, sets.block_index, sets.set_index`,
+    [tx.userId, exerciseIds],
+  );
+  type PreviousSet = Omit<(typeof rows)[number], 'exercise_id' | 'session_id' | 'local_date'>;
+  const byExercise: Record<string, { session_id: string; local_date: string; sets: PreviousSet[] }> = {};
+  for (const { exercise_id, session_id, local_date, ...set } of rows) {
+    const entry = byExercise[exercise_id] ??= { session_id, local_date, sets: [] };
+    entry.sets.push(set);
+  }
+  return { by_exercise: byExercise };
+}
+
 // ─────────────────────────────────────────── start
 
 export interface StartResult {
@@ -508,28 +596,69 @@ interface PriorBest {
   count: number;
 }
 
+interface PrObservation {
+  e: string | null;
+  reps: number | null;
+  e1rm: string | null;
+}
+
+function emptyBest(): PriorBest {
+  return { e1rm: null, load: null, volume: null, loadAtReps: new Map(), count: 0 };
+}
+
+function observeSet(best: PriorBest, row: PrObservation): void {
+  best.count++;
+  const load = toNum(row.e);
+  const e1rm = toNum(row.e1rm);
+  if (e1rm !== null) best.e1rm = Math.max(best.e1rm ?? 0, e1rm);
+  if (load !== null) {
+    best.load = Math.max(best.load ?? 0, load);
+    if (row.reps) {
+      best.volume = Math.max(best.volume ?? 0, load * row.reps);
+      best.loadAtReps.set(row.reps, Math.max(best.loadAtReps.get(row.reps) ?? 0, load));
+    }
+  }
+}
+
+function prFlags(best: PriorBest, load: number, reps: number | null, e1rm: number | null): ExerciseSetDto['pr_flags'] {
+  const flags: ExerciseSetDto['pr_flags'] = [];
+  if (best.count === 0) return flags;
+  if (e1rm !== null && best.e1rm !== null && e1rm > best.e1rm) flags.push('e1rm');
+  if (best.load !== null && load > best.load) flags.push('load');
+  if (reps && best.loadAtReps.has(reps) && load > best.loadAtReps.get(reps)!) flags.push('reps_at_load');
+  if (reps && best.volume !== null && load * reps > best.volume) flags.push('volume');
+  return flags;
+}
+
 async function priorBest(tx: UserTx, exerciseId: string, variantId: string | null, mode: LoadMode, excludeIds: readonly string[]): Promise<PriorBest> {
-  const { rows } = await tx.query<{ e: string | null; reps: number | null; e1rm: string | null }>(
+  const { rows } = await tx.query<PrObservation>(
     `SELECT s.effective_load_kg AS e, s.reps, s.e1rm_kg AS e1rm
        FROM exercise_sets s JOIN workout_sessions w ON w.id = s.session_id
       WHERE s.user_id = $1 AND s.exercise_id = $2 AND s.variant_id IS NOT DISTINCT FROM $3 AND s.load_mode = $4 AND s.is_completed
         AND s.set_type <> 'warmup' AND w.status <> 'deleted' AND NOT (s.id = ANY($5::uuid[]))`,
     [tx.userId, exerciseId, variantId, mode, excludeIds],
   );
-  const best: PriorBest = { e1rm: null, load: null, volume: null, loadAtReps: new Map(), count: rows.length };
-  for (const r of rows) {
-    const e = toNum(r.e);
-    const e1 = toNum(r.e1rm);
-    if (e1 !== null) best.e1rm = Math.max(best.e1rm ?? 0, e1);
-    if (e !== null) {
-      best.load = Math.max(best.load ?? 0, e);
-      if (r.reps) {
-        best.volume = Math.max(best.volume ?? 0, e * r.reps);
-        best.loadAtReps.set(r.reps, Math.max(best.loadAtReps.get(r.reps) ?? 0, e));
-      }
-    }
-  }
+  const best = emptyBest();
+  for (const row of rows) observeSet(best, row);
   return best;
+}
+
+function calculateSetMetrics(mode: LoadMode, canonical: string | null, bw: string | null, fraction: string | null, reps: number | null, field: string) {
+  if ((mode === 'weighted_bodyweight' || mode === 'assisted_bodyweight') && (canonical === null || Number(canonical) <= 0)) {
+    throw Errors.validation(`${mode} sets require a positive load`, field);
+  }
+  if (mode === 'external' && canonical === null && reps !== null) throw Errors.validation('External-load sets with reps need a load', field);
+  if (mode === 'bodyweight_only' && canonical !== null && Number(canonical) > 0) throw Errors.validation('bodyweight_only sets must not carry a load', field);
+  if (mode === 'assisted_bodyweight' && bw !== null && canonical !== null && toScaled(canonical) > toScaled(bw)) {
+    throw Errors.validation('Assistance cannot exceed the bodyweight reference', field);
+  }
+  const effective = effectiveLoadKg(mode, canonical, bw, fraction);
+  const estimate = effective !== null && reps !== null && reps >= 1 && Number(effective) > 0
+    ? estimatedOneRepMax(Number(effective), reps)
+    : null;
+  const e1rm = estimate?.epleyKg == null ? null : round(estimate.epleyKg, 2);
+  const brzycki = estimate?.brzyckiKg == null ? null : round(estimate.brzyckiKg, 2);
+  return { effective, e1rm, brzycki };
 }
 
 async function insertSets(tx: UserTx, ctx: ActorContext, now: Date, session: SessionRow, sets: readonly SetInput[]): Promise<LoggedSetResult[]> {
@@ -578,28 +707,14 @@ async function insertSets(tx: UserTx, ctx: ActorContext, now: Date, session: Ses
     // A bodyweight exercise logged with an added load is weighted unless the caller said otherwise.
     if (!s.load_mode && mode === 'bodyweight_only' && s.load && s.load.value > 0) mode = 'weighted_bodyweight';
     if (mode === 'bodyweight_only' && s.load && s.load.value > 0) throw Errors.validation('bodyweight_only sets must not carry a load', `sets.${i}.load`);
-    if ((mode === 'weighted_bodyweight' || mode === 'assisted_bodyweight') && !(s.load && s.load.value > 0)) {
-      throw Errors.validation(`${mode} sets require a positive load`, `sets.${i}.load`);
-    }
     const hasLoad = s.load !== null && s.load !== undefined && mode !== 'bodyweight_only';
     const canonical = hasLoad ? canonicalKg(s.load!.value, s.load!.unit) : null;
-    if (mode === 'external' && canonical === null && s.reps) throw Errors.validation('External-load sets with reps need a load', `sets.${i}.load`);
     const fraction = mode === 'external' ? null : (variant?.bodyweight_fraction_override ?? ex.bodyweight_fraction ?? '1');
     const bw = mode === 'external' ? null : bwRef;
-    if (mode === 'assisted_bodyweight' && bw !== null && canonical !== null && toScaled(canonical) > toScaled(bw)) {
-      throw Errors.validation('Assistance cannot exceed the bodyweight reference', `sets.${i}.load`);
-    }
-    const effective = effectiveLoadKg(mode, canonical, bw, fraction);
     const reps = s.reps ?? null;
     const distanceM = s.distance ? round(distanceMeters(s.distance.value, s.distance.unit), 2) : null;
     if (reps === null && !s.duration_s && distanceM === null) throw Errors.validation('A set needs reps, duration or distance', `sets.${i}.reps`);
-    let e1rm: number | null = null;
-    let brzycki: number | null = null;
-    if (effective !== null && reps !== null && reps >= 1 && Number(effective) > 0) {
-      const est = estimatedOneRepMax(Number(effective), reps);
-      e1rm = est.epleyKg === null ? null : round(est.epleyKg, 2);
-      brzycki = est.brzyckiKg === null ? null : round(est.brzyckiKg, 2);
-    }
+    const { effective, e1rm, brzycki } = calculateSetMetrics(mode, canonical, bw, fraction, reps, `sets.${i}.load`);
     const key = `${ex.id}:${s.variant_id ?? ''}`;
     let block = s.block_index ?? blockOf.get(key);
     if (block === undefined) {
@@ -608,17 +723,9 @@ async function insertSets(tx: UserTx, ctx: ActorContext, now: Date, session: Ses
     } else if (block >= nextBlock) nextBlock = block + 1;
     const setIndex = s.set_index ?? nextSet.get(block) ?? 0;
     nextSet.set(block, Math.max(nextSet.get(block) ?? 0, setIndex + 1));
-    const flags: ExerciseSetDto['pr_flags'] = [];
-    if (s.completed && s.set_type !== 'warmup' && effective !== null) {
-      const prior = await priorBest(tx, ex.id, s.variant_id ?? null, mode, insertedIds);
-      if (prior.count > 0) {
-        const eff = Number(effective);
-        if (e1rm !== null && prior.e1rm !== null && e1rm > prior.e1rm) flags.push('e1rm');
-        if (prior.load !== null && eff > prior.load) flags.push('load');
-        if (reps && prior.loadAtReps.has(reps) && eff > prior.loadAtReps.get(reps)!) flags.push('reps_at_load');
-        if (reps && prior.volume !== null && eff * reps > prior.volume) flags.push('volume');
-      }
-    }
+    const flags = s.completed && s.set_type !== 'warmup' && effective !== null
+      ? prFlags(await priorBest(tx, ex.id, s.variant_id ?? null, mode, insertedIds), Number(effective), reps, e1rm)
+      : [];
     const { rows } = await tx.query<{ id: string }>(
       `INSERT INTO exercise_sets (user_id, session_id, exercise_id, variant_id, block_index, set_index, set_type, load_mode, input_load, input_unit, canonical_load_kg,
                                   bodyweight_ref_kg, bodyweight_fraction, effective_load_kg, reps, rir, duration_s, distance_m, e1rm_kg, pr_flags, is_completed,
@@ -679,6 +786,7 @@ export interface LogSetsResult {
 }
 
 export async function logSets(tx: UserTx, ctx: ActorContext, now: Date, sessionId: string, input: LogSetsInput): Promise<LogSetsResult> {
+  await lockWorkoutRecords(tx);
   const session = await loadSessionRow(tx, sessionId, true);
   if (session.status !== 'in_progress' && session.status !== 'completed') {
     throw new AppError('SESSION_NOT_OPEN', `Session is ${session.status}`, 409);
@@ -699,7 +807,82 @@ export async function logSets(tx: UserTx, ctx: ActorContext, now: Date, sessionI
   };
 }
 
+type PrHistoryCursor = Pick<SetRow, 'id' | 'exercise_id' | 'variant_id' | 'load_mode'> & { logged_at: string };
+
+async function lockWorkoutRecords(tx: UserTx): Promise<void> {
+  await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`workout_records:${tx.userId}`]);
+}
+
+async function refreshPrHistory(tx: UserTx, start: PrHistoryCursor): Promise<void> {
+  const { rows } = await tx.query<PrObservation & { id: string; eligible: boolean; refresh: boolean; pr_flags: ExerciseSetDto['pr_flags'] }>(
+    `SELECT s.id, s.effective_load_kg AS e, s.reps, s.e1rm_kg AS e1rm, s.pr_flags,
+            (s.is_completed AND s.set_type <> 'warmup') AS eligible,
+            (s.created_at, s.id) >= ($5::timestamptz, $6::uuid) AS refresh
+       FROM exercise_sets s JOIN workout_sessions w ON w.id = s.session_id
+      WHERE s.user_id = $1 AND s.exercise_id = $2 AND s.variant_id IS NOT DISTINCT FROM $3
+        AND s.load_mode = $4 AND w.status <> 'deleted'
+      ORDER BY s.created_at, s.id`,
+    [tx.userId, start.exercise_id, start.variant_id, start.load_mode, start.logged_at, start.id],
+  );
+  const best = emptyBest();
+  const changes: Array<{ id: string; flags: ExerciseSetDto['pr_flags'] }> = [];
+  for (const row of rows) {
+    if (row.refresh) {
+      const flags = row.eligible && row.e !== null ? prFlags(best, Number(row.e), row.reps, toNum(row.e1rm)) : [];
+      if (flags.join(',') !== row.pr_flags.join(',')) changes.push({ id: row.id, flags });
+    }
+    if (row.eligible) observeSet(best, row);
+  }
+  if (changes.length) {
+    await tx.query(
+      `UPDATE exercise_sets s SET pr_flags = revised.flags
+        FROM jsonb_to_recordset($2::jsonb) AS revised(id uuid, flags text[])
+       WHERE s.user_id = $1 AND s.id = revised.id`,
+      [tx.userId, JSON.stringify(changes)],
+    );
+  }
+}
+
+export async function updateSet(tx: UserTx, ctx: ActorContext, now: Date, sessionId: string, setId: string, patch: WorkoutSetPatchInput): Promise<WorkoutSessionDto> {
+  await lockWorkoutRecords(tx);
+  const session = await loadSessionRow(tx, sessionId, true);
+  if (session.status !== 'in_progress' && session.status !== 'completed') throw new AppError('SESSION_NOT_OPEN', `Session is ${session.status}`, 409);
+  const { rows } = await tx.query<SetRow & PrHistoryCursor>(
+    `SELECT ${SET_COLS}, created_at::text AS logged_at FROM exercise_sets WHERE id = $1 AND session_id = $2 AND user_id = $3`,
+    [setId, sessionId, tx.userId],
+  );
+  const set = rows[0];
+  if (!set) throw Errors.notFound('Set');
+  let load = patch.load;
+  if (patch.weight_kg !== undefined) load = patch.weight_kg === null ? null : { value: patch.weight_kg, unit: 'kg' };
+  if (patch.weight !== undefined) load = patch.weight === null ? null : { value: patch.weight, unit: patch.load_unit ?? set.input_unit ?? 'kg' };
+  const inputLoad = load === undefined ? set.input_load : load?.value ?? null;
+  const unit = load === undefined ? set.input_unit : load?.unit ?? null;
+  const canonical = load === undefined ? set.canonical_load_kg : load ? canonicalKg(load.value, load.unit) : null;
+  const reps = patch.reps === undefined ? set.reps : patch.reps;
+  const duration = patch.duration_s === undefined ? set.duration_s : patch.duration_s;
+  const distance = patch.distance === undefined ? toNum(set.distance_m) : patch.distance ? round(distanceMeters(patch.distance.value, patch.distance.unit), 2) : null;
+  if (distance !== null && (distance <= 0 || distance >= 10_000_000)) throw Errors.validation('Distance is outside the supported range', 'distance');
+  if (reps === null && duration === null && distance === null) throw Errors.validation('A set needs reps, duration or distance', 'reps');
+  const { effective, e1rm } = calculateSetMetrics(set.load_mode, canonical, set.bodyweight_ref_kg, set.bodyweight_fraction, reps, 'load');
+  const rir = patch.rpe !== undefined ? patch.rpe === null ? null : 10 - patch.rpe : patch.rir === undefined ? toNum(set.rir) : patch.rir;
+  const completed = patch.completed ?? patch.is_completed ?? set.is_completed;
+  if (!completed && session.status === 'completed') throw Errors.validation('Reopen the workout before marking a set incomplete', 'completed');
+  const setType = patch.set_type ?? set.set_type;
+  await tx.query(
+    `UPDATE exercise_sets SET set_type = $4, input_load = $5, input_unit = $6, canonical_load_kg = $7, effective_load_kg = $8,
+            reps = $9, rir = $10, duration_s = $11, distance_m = $12, notes = $13, is_completed = $14, completed_at = $15, e1rm_kg = $16
+      WHERE id = $1 AND session_id = $2 AND user_id = $3`,
+    [setId, sessionId, tx.userId, setType, inputLoad, unit, canonical, effective, reps, rir, duration, distance,
+      patch.notes === undefined ? set.notes : patch.notes, completed, completed ? set.completed_at ?? now : null, e1rm],
+  );
+  if (load !== undefined || reps !== set.reps || completed !== set.is_completed || setType !== set.set_type) await refreshPrHistory(tx, set);
+  await audit(tx, ctx, { action: 'exercise_set.update', entityType: 'workout_session', entityId: sessionId, metadata: { set_id: setId, fields: Object.keys(patch) } });
+  return getSession(tx, sessionId);
+}
+
 export async function completePlannedSet(tx: UserTx, ctx: ActorContext, now: Date, sessionId: string, setId: string, patch: { reps?: number | null; load?: { value: number; unit: 'kg' | 'lb' } | null; rir?: number | null }): Promise<LogSetsResult> {
+  await lockWorkoutRecords(tx);
   const session = await loadSessionRow(tx, sessionId, true);
   const { rows } = await tx.query<SetRow>(`SELECT ${SET_COLS} FROM exercise_sets WHERE id = $1 AND session_id = $2 AND user_id = $3`, [setId, sessionId, tx.userId]);
   const s = rows[0];
@@ -727,10 +910,24 @@ export async function completePlannedSet(tx: UserTx, ctx: ActorContext, now: Dat
 }
 
 export async function deleteSets(tx: UserTx, ctx: ActorContext, sessionId: string, setIds: readonly string[]): Promise<WorkoutSessionDto> {
+  await lockWorkoutRecords(tx);
   await loadSessionRow(tx, sessionId, true);
-  const res = await tx.query(`DELETE FROM exercise_sets WHERE session_id = $1 AND user_id = $2 AND id = ANY($3::uuid[])`, [sessionId, tx.userId, setIds]);
-  if (!res.rowCount) throw Errors.notFound('Set');
-  await audit(tx, ctx, { action: 'exercise_set.delete', entityType: 'workout_session', entityId: sessionId, metadata: { set_ids: setIds } });
+  const { rows } = await tx.query<PrHistoryCursor & { is_completed: boolean }>(
+    `WITH deleted AS (
+       DELETE FROM exercise_sets WHERE session_id = $1 AND user_id = $2 AND id = ANY($3::uuid[])
+       RETURNING id, exercise_id, variant_id, load_mode, created_at, is_completed
+     ) SELECT id, exercise_id, variant_id, load_mode, created_at::text AS logged_at, is_completed FROM deleted ORDER BY created_at, id`,
+    [sessionId, tx.userId, setIds],
+  );
+  if (rows.length === 0) throw Errors.notFound('Set');
+  const groups = new Set<string>();
+  for (const row of rows) {
+    const key = `${row.exercise_id}:${row.variant_id ?? ''}:${row.load_mode}`;
+    if (!row.is_completed || groups.has(key)) continue;
+    groups.add(key);
+    await refreshPrHistory(tx, row);
+  }
+  await audit(tx, ctx, { action: 'exercise_set.delete', entityType: 'workout_session', entityId: sessionId, metadata: { set_ids: rows.map((row) => row.id) } });
   return getSession(tx, sessionId);
 }
 
@@ -947,6 +1144,27 @@ export async function createTemplate(tx: UserTx, ctx: ActorContext, now: Date, i
   await writeDays(tx, id, input.days);
   await audit(tx, ctx, { action: 'workout_template.create', entityType: 'workout_template', entityId: id, metadata: { name: input.name, days: input.days.length } });
   return getTemplate(tx, id);
+}
+
+export async function saveWorkoutTemplate(tx: UserTx, ctx: ActorContext, now: Date, sessionId: string, input: z.infer<typeof SaveWorkoutTemplateInput>) {
+  await loadSessionRow(tx, sessionId, true);
+  const session = await getSession(tx, sessionId);
+  const planned = session.blocks.flatMap((block) => {
+    const performed = block.sets.filter((set) => set.is_completed);
+    if (performed.length === 0) return [];
+    const first = performed[0]!;
+    return [{
+      exercise_id: block.exercise_id, variant_id: block.variant_id, sets: performed.length, load_mode: first.load_mode,
+      reps: first.reps && performed.every((set) => set.reps === first.reps) ? first.reps : null,
+      duration_s: first.duration_s && performed.every((set) => set.duration_s === first.duration_s) ? first.duration_s : null,
+    }];
+  });
+  if (planned.length === 0) throw Errors.validation('Log at least one completed set before saving a template');
+  const template = await createTemplate(tx, ctx, now, {
+    ...input, schedule_mode: 'unscheduled', activate: false, drift_policy: 'sequence_preserving', cycle_span_days: 1,
+    days: [{ name: input.name.slice(0, 80), planned_exercises: planned }],
+  });
+  return { template };
 }
 
 export async function updateTemplate(tx: UserTx, ctx: ActorContext, templateId: string, patch: TemplatePatchInput) {

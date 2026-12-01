@@ -6,8 +6,10 @@ import { api, notifyDataChanged, type ServerCoachMode, type SettingsPatch, type 
 import { toNumber } from '../../../lib/client/format';
 import { useApi } from '../../../lib/client/hooks';
 import { setPrefs, usePrefs, type Shell, type Theme } from '../../../lib/client/prefs';
-import { AccountSecurity, InvitesPanel, MembersPanel, Row } from '../../../components/settings/Account';
-import { AiPermissionsPanel, McpPanel, ModelsPanel } from '../../../components/settings/Connections';
+import { AccountSecurity, InstallPanel, InvitesPanel, MembersPanel, Row } from '../../../components/settings/Account';
+import { ACTIVITY_LEVELS, cmToFtIn, ftInToCm } from '../../../components/settings/coach-profile';
+import { CoachProfilePanel, RerunOnboarding } from '../../../components/settings/CoachProfile';
+import { AiPermissionsPanel, McpConnect, McpPanel, ModelsPanel } from '../../../components/settings/Connections';
 import { ExportPanel, OutboxInspector } from '../../../components/settings/DataPanels';
 import { useSession } from '../../../components/shell/ShellFrame';
 import { useToast } from '../../../components/ui/Toast';
@@ -42,6 +44,9 @@ const LEGACY_ANCHORS: Record<string, { category: Category; anchor?: string }> = 
   offline: { category: 'data', anchor: 'offline' },
   security: { category: 'account' },
   about: { category: 'account', anchor: 'about' },
+  install: { category: 'account', anchor: 'install' },
+  mcp: { category: 'apps' },
+  onboarding: { category: 'profile', anchor: 'onboarding' },
 };
 
 interface Route {
@@ -57,14 +62,6 @@ function parseHash(hash: string): Route | null {
   const legacy = Object.hasOwn(LEGACY_ANCHORS, raw) ? LEGACY_ANCHORS[raw] : undefined;
   return legacy ? { category: legacy.category, anchor: legacy.anchor ?? null } : null;
 }
-
-const ACTIVITY: { value: NonNullable<Profile['activity_level']>; label: string; tip: string }[] = [
-  { value: 'sedentary', label: 'Sedentary', tip: 'Desk job, little deliberate exercise' },
-  { value: 'light', label: 'Light', tip: 'Light exercise 1–3 days/wk' },
-  { value: 'moderate', label: 'Moderate', tip: 'Moderate exercise 3–5 days/wk' },
-  { value: 'active', label: 'Active', tip: 'Hard exercise 6–7 days/wk' },
-  { value: 'very_active', label: 'Very active', tip: 'Physical job plus training' },
-];
 
 const COACH_MODES: { value: ServerCoachMode; label: string }[] = [
   { value: 'quick_log', label: 'Quick log' },
@@ -158,9 +155,17 @@ export default function SettingsPage() {
 
           <div role="tabpanel" aria-label={activeLabel} key={active} className="animate-enter min-w-0">
             {active === 'profile' ? (
-              <Group title="Profile" sub="Who you are, and the inputs behind your starting energy estimate.">
-                <ProfileForm key={data.account.user_id} profile={data.profile} busy={saving === 'profile'} onSave={(patch) => save('profile', patch, 'Profile saved')} />
-              </Group>
+              <>
+                <Group title="Profile" sub="Who you are, and the inputs behind your starting energy estimate.">
+                  <ProfileForm key={`${data.account.user_id}:${data.profile.length_unit}`} profile={data.profile} busy={saving === 'profile'} onSave={(patch) => save('profile', patch, 'Profile saved')} />
+                </Group>
+                <Group title="Coaching context" sub="What the Coach knows about your goal, training and food. It reaches any model or assistant app you connect.">
+                  <CoachProfilePanel preferences={data.preferences} busy={saving === 'coach_profile'} onSave={(patch) => save('coach_profile', patch, 'Coaching context saved')} />
+                </Group>
+                <Group id="onboarding" title="Setup guide">
+                  <RerunOnboarding />
+                </Group>
+              </>
             ) : null}
 
             {active === 'units' ? (
@@ -193,9 +198,14 @@ export default function SettingsPage() {
             ) : null}
 
             {active === 'apps' ? (
-              <Group title="Connected apps" sub="MCP clients that can read or log on your behalf.">
-                <McpPanel publicUrl={data.instance.public_url || (typeof window !== 'undefined' ? window.location.origin : '')} />
-              </Group>
+              <>
+                <Group title="Connect ChatGPT or Claude (MCP)" sub="Talk to your own Tidemark data from an assistant you already pay for.">
+                  <McpConnect publicUrl={data.instance.public_url} multiUser={data.instance.mode === 'multi_user'} />
+                </Group>
+                <Group title="Connected apps" sub="MCP clients that can read or log on your behalf.">
+                  <McpPanel publicUrl={data.instance.public_url} />
+                </Group>
+              </>
             ) : null}
 
             {active === 'data' ? (
@@ -221,6 +231,9 @@ export default function SettingsPage() {
                       settings.reload();
                     }}
                   />
+                </Group>
+                <Group id="install" title="Install Tidemark on your phone" sub="Full screen, one tap from your Home Screen, with offline logging.">
+                  <InstallPanel />
                 </Group>
                 <Group id="about" title="About this instance">
                   <AboutPanel data={data} />
@@ -308,15 +321,25 @@ function ProfileForm({ profile, busy, onSave }: { profile: Profile; busy: boolea
   const [timezone, setTimezone] = useState(profile.timezone);
   const [birth, setBirth] = useState(profile.birth_year ? String(profile.birth_year) : '');
   const [height, setHeight] = useState(profile.height_cm !== null ? String(profile.height_cm) : '');
+  // Lengths in inches: height is typed as feet and inches and stored as centimetres, like everything else.
+  const imperial = profile.length_unit === 'in';
+  const [feet, setFeet] = useState(() => (profile.height_cm !== null ? String(cmToFtIn(profile.height_cm).ft) : ''));
+  const [inches, setInches] = useState(() => (profile.height_cm !== null ? String(cmToFtIn(profile.height_cm).inch) : ''));
   const [sex, setSex] = useState<Profile['sex_for_energy_equations']>(profile.sex_for_energy_equations);
   const [activity, setActivity] = useState<Profile['activity_level']>(profile.activity_level);
   const [error, setError] = useState<string | null>(null);
 
   const year = new Date().getFullYear();
   const birthN = birth.trim() === '' ? null : toNumber(birth);
-  const heightN = height.trim() === '' ? null : toNumber(height);
+  const feetN = toNumber(feet);
+  const inchesN = inches.trim() === '' ? 0 : toNumber(inches);
+  const heightTyped = imperial ? feet.trim() !== '' || inches.trim() !== '' : height.trim() !== '';
+  const typedCm = !heightTyped ? null : imperial ? (feetN !== null && inchesN !== null ? ftInToCm(feetN, inchesN) : null) : toNumber(height);
+  // Feet and inches round-trip to the nearest inch; untouched, they must not read as a change to the stored height.
+  const unchangedImperial = imperial && profile.height_cm !== null && feet === String(cmToFtIn(profile.height_cm).ft) && inches === String(cmToFtIn(profile.height_cm).inch);
+  const heightN = unchangedImperial ? profile.height_cm : typedCm;
   const birthBad = birth.trim() !== '' && (birthN === null || !Number.isInteger(birthN) || birthN < 1900 || birthN > year);
-  const heightBad = height.trim() !== '' && (heightN === null || heightN < 50 || heightN > 272);
+  const heightBad = heightTyped && (heightN === null || heightN < 50 || heightN > 272);
   const dirty =
     name.trim() !== (profile.display_name ?? '') ||
     timezone.trim() !== profile.timezone ||
@@ -362,9 +385,20 @@ function ProfileForm({ profile, busy, onSave }: { profile: Profile; busy: boolea
         <Field label="Birth year" hint={birthBad ? <span className="text-err">1900–{year}.</span> : undefined}>
           <input className="input input-num" inputMode="numeric" placeholder="—" aria-invalid={birthBad} value={birth} onChange={(e) => setBirth(e.target.value)} />
         </Field>
-        <Field label="Height (cm)" hint={heightBad ? <span className="text-err">50–272 cm.</span> : undefined}>
-          <input className="input input-num" inputMode="decimal" placeholder="—" aria-invalid={heightBad} value={height} onChange={(e) => setHeight(e.target.value)} />
-        </Field>
+        {imperial ? (
+          <div>
+            <span className="label">Height (ft / in)</span>
+            <span className="flex gap-2">
+              <input className="input input-num" inputMode="numeric" placeholder="ft" aria-label="Height, feet" aria-invalid={heightBad} value={feet} onChange={(e) => setFeet(e.target.value)} />
+              <input className="input input-num" inputMode="decimal" placeholder="in" aria-label="Height, inches" aria-invalid={heightBad} value={inches} onChange={(e) => setInches(e.target.value)} />
+            </span>
+            {heightBad ? <span className="mt-1 block text-[11.5px] text-err">1 ft 8 in – 8 ft 11 in.</span> : null}
+          </div>
+        ) : (
+          <Field label="Height (cm)" hint={heightBad ? <span className="text-err">50–272 cm.</span> : undefined}>
+            <input className="input input-num" inputMode="decimal" placeholder="—" aria-invalid={heightBad} value={height} onChange={(e) => setHeight(e.target.value)} />
+          </Field>
+        )}
       </div>
 
       <div className="mt-5 grid gap-x-4 gap-y-5 sm:grid-cols-2">
@@ -380,7 +414,7 @@ function ProfileForm({ profile, busy, onSave }: { profile: Profile; busy: boolea
               { value: 'unset', label: 'Not set' },
             ]}
           />
-          <p className="mt-1.5 text-[11.5px] leading-snug text-ink-3">Used only for the Mifflin-St Jeor starting estimate.</p>
+          <p className="mt-1.5 text-[11.5px] leading-snug text-ink-3">Used only to pick the constant in the Mifflin-St Jeor starting estimate. Not set uses the midpoint.</p>
         </div>
         <div>
           <span className="label">Baseline activity</span>
@@ -390,14 +424,14 @@ function ProfileForm({ profile, busy, onSave }: { profile: Profile; busy: boolea
             value={activity ?? 'moderate'}
             onChange={(e) => setActivity(e.target.value as Profile['activity_level'])}
           >
-            {ACTIVITY.map((a) => (
+            {ACTIVITY_LEVELS.map((a) => (
               <option key={a.value} value={a.value}>
                 {a.label}
               </option>
             ))}
           </select>
           <div className="hidden sm:block">
-            <Segmented label="Activity level" size="sm" value={activity} onChange={setActivity} options={ACTIVITY} />
+            <Segmented label="Activity level" size="sm" value={activity} onChange={setActivity} options={ACTIVITY_LEVELS} />
           </div>
           <p className="mt-1.5 text-[11.5px] leading-snug text-ink-3">Starting prior until diary and scale data take over.</p>
         </div>

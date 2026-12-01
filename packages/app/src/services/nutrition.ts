@@ -11,7 +11,7 @@ import type { MacroTargetsDto, MealEntryDto, MealSlot, NutrientTotals, Nutrition
 import { MEAL_SLOTS, PREP_STATES } from '@cadence/contracts';
 import type { UserTx } from '@cadence/db';
 import type { ActorContext } from '../core';
-import { audit, getPreferenceValue, getProfileInfo, makeUndo, setPreferenceValue, todayFor, type ProfileInfo } from '../core';
+import { audit, getPreferenceValue, getProfileInfo, makeUndo, todayFor, type ProfileInfo } from '../core';
 import { AppError, Errors } from '../errors';
 import { round, toNum } from '../util/num';
 import { addDays, calendarDateIn, localDate, localHour, localTimeOfDay, SLOT_DEFAULT_TIME, zonedInstant } from '../util/time';
@@ -33,6 +33,7 @@ import {
   type NutrientSnapshot,
   type Per100,
 } from './food-core';
+import { getHydrationDay, type HydrationDay } from './hydration';
 import { findStateSibling, resolveFoodText } from './foods';
 
 // ─────────────────────────────────────────── input schemas
@@ -131,20 +132,6 @@ export const DayCompletenessInput = z.object({
   notes: z.string().max(300).nullable().optional(),
 });
 export type DayCompletenessInput = z.infer<typeof DayCompletenessInput>;
-
-export const HydrationInput = z
-  .object({
-    date: LocalDateS.optional(),
-    water_ml: z.number().min(0).max(10000).optional(),
-    sodium_mg: z.number().min(0).max(20000).optional(),
-    potassium_mg: z.number().min(0).max(20000).optional(),
-    magnesium_mg: z.number().min(0).max(5000).optional(),
-    note: z.string().max(120).optional(),
-  })
-  .refine((v) => v.water_ml !== undefined || v.sodium_mg !== undefined || v.potassium_mg !== undefined || v.magnesium_mg !== undefined, {
-    message: 'Provide at least one of water_ml, sodium_mg, potassium_mg, magnesium_mg',
-  });
-export type HydrationInput = z.infer<typeof HydrationInput>;
 
 // ─────────────────────────────────────────── prepared items
 
@@ -1126,84 +1113,6 @@ export function remainingMacros(totals: NutrientTotals, targets: MacroTargetsDto
     carbohydrate_g: r(targets?.carbohydrate_g, totals.carbohydrate_g, 1),
     fat_g: r(targets?.fat_g, totals.fat_g, 1),
   };
-}
-
-// ─────────────────────────────────────────── hydration (preferences namespace 'hydration'; no migration)
-
-export interface HydrationEntry {
-  at: string;
-  water_ml: number | null;
-  sodium_mg: number | null;
-  potassium_mg: number | null;
-  magnesium_mg: number | null;
-  note: string | null;
-}
-
-export interface HydrationDay {
-  date: string;
-  water_ml: number;
-  sodium_mg: number;
-  potassium_mg: number;
-  magnesium_mg: number;
-  target_ml: number;
-  entries: HydrationEntry[];
-}
-
-function hydrationKey(date: string): string {
-  return `log.d${date.replace(/-/g, '')}`;
-}
-
-async function hydrationTarget(tx: UserTx): Promise<number> {
-  const pref = await getPreferenceValue<number>(tx, 'hydration', 'target_ml');
-  if (typeof pref === 'number' && pref > 0) return pref;
-  const { rows } = await tx.query<{ v: string }>(
-    `SELECT value_canonical AS v FROM body_measurements WHERE user_id = $1 AND metric = 'body_weight' AND status = 'active' ORDER BY measured_at DESC LIMIT 1`,
-    [tx.userId],
-  );
-  const kg = toNum(rows[0]?.v);
-  return kg ? Math.round((kg * 35) / 50) * 50 : 3000;
-}
-
-export async function getHydrationDay(tx: UserTx, date: string): Promise<HydrationDay> {
-  const stored = await getPreferenceValue<Omit<HydrationDay, 'target_ml'>>(tx, 'hydration', hydrationKey(date));
-  return {
-    date,
-    water_ml: stored?.water_ml ?? 0,
-    sodium_mg: stored?.sodium_mg ?? 0,
-    potassium_mg: stored?.potassium_mg ?? 0,
-    magnesium_mg: stored?.magnesium_mg ?? 0,
-    target_ml: await hydrationTarget(tx),
-    entries: stored?.entries ?? [],
-  };
-}
-
-export async function logHydration(tx: UserTx, ctx: ActorContext, now: Date, input: HydrationInput): Promise<HydrationDay> {
-  const profile = await getProfileInfo(tx);
-  const date = input.date ?? todayFor(profile, now);
-  const day = await getHydrationDay(tx, date);
-  const entry: HydrationEntry = {
-    at: now.toISOString(),
-    water_ml: input.water_ml ?? null,
-    sodium_mg: input.sodium_mg ?? null,
-    potassium_mg: input.potassium_mg ?? null,
-    magnesium_mg: input.magnesium_mg ?? null,
-    note: input.note ?? null,
-  };
-  const next = {
-    date,
-    water_ml: round(day.water_ml + (input.water_ml ?? 0), 1),
-    sodium_mg: round(day.sodium_mg + (input.sodium_mg ?? 0), 1),
-    potassium_mg: round(day.potassium_mg + (input.potassium_mg ?? 0), 1),
-    magnesium_mg: round(day.magnesium_mg + (input.magnesium_mg ?? 0), 1),
-    entries: [...day.entries, entry].slice(-100),
-  };
-  await setPreferenceValue(tx, 'hydration', hydrationKey(date), next, ctx.actor);
-  await audit(tx, ctx, { action: 'hydration.log', entityType: 'preference', entityId: null, metadata: { date, ...stripNulls(entry) } });
-  return { ...next, target_ml: day.target_ml };
-}
-
-function stripNulls(o: object): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null && v !== undefined));
 }
 
 export { MACRO_CODES };

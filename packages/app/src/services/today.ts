@@ -8,6 +8,7 @@ import { weekCardioTotals } from './cardio';
 import { activeGoals } from './goals';
 import { getNutritionDay, remainingMacros } from './nutrition';
 import { bodySnapshot } from './progress';
+import { getStreaks } from './streaks';
 import { nextPlanned } from './training';
 
 export async function getToday(tx: UserTx, now: Date, date?: string): Promise<TodayDashboardDto> {
@@ -24,11 +25,12 @@ export async function getToday(tx: UserTx, now: Date, date?: string): Promise<To
     `SELECT id, title, started_at FROM workout_sessions WHERE user_id = $1 AND status = 'in_progress' ORDER BY started_at DESC LIMIT 1`,
     [tx.userId],
   );
+  const frequencyGoal = goals.find((g) => g.kind === 'training_frequency');
   const week = await tx.query<{ n: number }>(
     `SELECT count(*)::int AS n FROM workout_sessions WHERE user_id = $1 AND status = 'completed' AND local_date BETWEEN $2 AND $3`,
     [tx.userId, weekFrom, weekTo],
   );
-  const frequencyGoal = goals.find((g) => g.kind === 'training_frequency');
+  const streaks = await getStreaks(tx, now, profile, date === undefined ? frequencyGoal?.sessions_per_week ?? null : undefined);
   const cardio = await weekCardioTotals(tx, weekFrom, weekTo);
   const a = active.rows[0];
 
@@ -63,6 +65,7 @@ export async function getToday(tx: UserTx, now: Date, date?: string): Promise<To
     },
     cardio: { week_count: cardio.count, week_moving_s: cardio.moving_s, week_distance_m: cardio.distance_m },
     goals,
+    streaks,
     inbox_unread_count: await unreadInboxCount(tx, now),
     recent_activity: await listActivity(tx, now, { limit: 8 }),
     warnings,

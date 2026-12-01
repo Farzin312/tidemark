@@ -123,7 +123,7 @@ export function FoodSearch({
                     <SourceChip food={food} />
                   </p>
                 </div>
-                <button type="button" className={cx('btn btn-sm shrink-0', count > 0 && 'btn-ink')} onClick={() => onPick(food)}>
+                <button type="button" className={cx('btn btn-sm min-h-[44px] shrink-0 px-3.5 sm:min-h-[32px] sm:px-3', count > 0 && 'btn-ink')} onClick={() => onPick(food)}>
                   <Plus size={13} aria-hidden /> {actionLabel}
                   {count > 0 ? <span className="num">· {count}</span> : null}
                 </button>

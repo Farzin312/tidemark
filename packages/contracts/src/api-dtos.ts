@@ -167,9 +167,55 @@ export const GoalDto = z.strictObject({
 });
 export type GoalDto = z.infer<typeof GoalDto>;
 
+export const StreakDayDto = z.strictObject({
+  date: LocalDate,
+  has_meal: z.boolean(),
+  has_workout: z.boolean(),
+  has_cardio: z.boolean(),
+  has_weigh_in: z.boolean(),
+  active: z.boolean(),
+  kcal: NullableNumber,
+  protein_g: NullableNumber,
+});
+export type StreakDayDto = z.infer<typeof StreakDayDto>;
+
+const StreakCount = z.number().int().nonnegative();
+export const StreaksSummaryDto = z.strictObject({
+  logging_streak_days: StreakCount,
+  longest_logging_streak_days: StreakCount,
+  logged_today: z.boolean(),
+  streak_at_risk: z.boolean(),
+  nutrition_streak_days: StreakCount,
+  longest_nutrition_streak_days: StreakCount,
+  protein_streak_days: StreakCount,
+  training_weeks_streak: StreakCount,
+  sessions_this_week: StreakCount,
+  sessions_target: StreakCount.nullable(),
+  weigh_in_days_7d: StreakCount,
+  active_days_30d: StreakCount,
+  last_7_days: z.array(StreakDayDto),
+});
+export type StreaksSummaryDto = z.infer<typeof StreaksSummaryDto>;
+
+export const HydrationEntryDto = z.object({
+  id: z.string(),
+  ml: z.number().nonnegative(),
+  at: Instant,
+});
+export type HydrationEntryDto = z.infer<typeof HydrationEntryDto>;
+
+export const HydrationDayDto = z.object({
+  date: LocalDate,
+  total_ml: z.number().nonnegative(),
+  target_ml: z.number().positive(),
+  entries: z.array(HydrationEntryDto),
+});
+export type HydrationDayDto = z.infer<typeof HydrationDayDto>;
+
 // ─────────────────────────────────────────────────────────────── Today dashboard
 
 export const TodayDashboardDto = z.strictObject({
+  streaks: StreaksSummaryDto.optional(),
   date: LocalDate,
   timezone: z.string(),
   display_name: z.string().nullable(),
@@ -707,6 +753,7 @@ export const ModelConnectionDto = z.strictObject({
 export type ModelConnectionDto = z.infer<typeof ModelConnectionDto>;
 
 export const ModelConnectionUpsertDto = z.strictObject({
+  scope: z.enum(['user', 'instance']).optional(),
   display_name: z.string().min(1).max(80),
   purpose: ModelPurpose,
   provider_kind: z.enum(['openai_compatible', 'anthropic_messages']),
@@ -726,6 +773,7 @@ export type ModelConnectionUpsertDto = z.infer<typeof ModelConnectionUpsertDto>;
  */
 export const ModelConnectionPatchDto = z
   .strictObject({
+    scope: z.enum(['user', 'instance']).optional(),
     display_name: z.string().min(1).max(80).optional(),
     is_default: z.boolean().optional(),
     capabilities_overrides: z
@@ -864,6 +912,7 @@ export const CalendarSummaryDto = z.strictObject({
   today: LocalDate,
   /** Only days with at least one activity, ascending. */
   days: z.array(CalendarDaySummary),
+  streaks: StreaksSummaryDto.optional(),
 });
 export type CalendarSummaryDto = z.infer<typeof CalendarSummaryDto>;
 

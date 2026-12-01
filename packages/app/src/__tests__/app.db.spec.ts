@@ -131,7 +131,7 @@ afterAll(async () => {
   await container?.close();
   await pool?.end();
   if (admin) {
-    await admin.query(`DROP DATABASE IF EXISTS ${testDbName} WITH (FORCE)`);
+    await admin.query(`DROP DATABASE IF EXISTS ${testDbName}`);
     await admin.end();
   }
 }, 60_000);
@@ -1302,7 +1302,7 @@ describe('empty instance: bootstrap, fail-closed production setup, owner provisi
   afterAll(async () => {
     await Promise.all(opened.map((c) => c.close()));
     await ePool?.end();
-    await admin.query(`DROP DATABASE IF EXISTS ${emptyDb} WITH (FORCE)`);
+    await admin.query(`DROP DATABASE IF EXISTS ${emptyDb}`);
   }, 60_000);
 
   it('offers initial-owner setup only while empty; production web setup and Google bootstrap fail closed', async () => {

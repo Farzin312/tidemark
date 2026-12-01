@@ -145,6 +145,7 @@
   html {
     background: var(--bg);
     -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
     scroll-padding-top: 5rem;
   }
   body {
@@ -179,6 +180,14 @@
   textarea {
     font: inherit;
     color: inherit;
+  }
+  /* Prevent iOS Safari auto-zoom on form fields on phones. */
+  @media (max-width: 639px) {
+    input,
+    select,
+    textarea {
+      font-size: 16px;
+    }
   }
   input[type="number"]::-webkit-outer-spin-button,
   input[type="number"]::-webkit-inner-spin-button {
@@ -625,6 +634,12 @@
     padding: 0 0.55rem;
     border-radius: 9px;
     font-size: 13px;
+  }
+  @media (max-width: 639px) {
+    .input,
+    .input-sm {
+      font-size: 16px;
+    }
   }
   .input-num {
     font-family: var(--font-mono);
@@ -1352,4 +1367,8 @@
 }
 .safe-t {
   padding-top: env(safe-area-inset-top);
+}
+.safe-x {
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
 }

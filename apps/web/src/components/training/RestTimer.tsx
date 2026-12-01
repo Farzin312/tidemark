@@ -1,6 +1,6 @@
 'use client';
 
-import { Minus, Pause, Play, Plus, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import { Minus, Pause, Play, Plus, RotateCcw, Timer, Volume2, VolumeX } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { fmtClock } from '../../lib/client/format';
 import { polar } from '../../lib/client/geometry';
@@ -14,6 +14,8 @@ export interface RestState {
 }
 
 export const REST_MUTED_KEY = 'cadence.rest-muted.v1';
+/** When on, logging a working set starts the rest countdown on its own. */
+export const REST_AUTO_KEY = 'cadence.rest-auto.v1';
 
 let sharedAudioCtx: AudioContext | null = null;
 
@@ -81,7 +83,7 @@ export function playRestChime(): void {
   }
 }
 
-const PRESETS = [60, 90, 120, 180];
+export const REST_PRESETS = [60, 90, 120, 180] as const;
 const C = 110;
 const R = 90;
 const LEN = 2 * Math.PI * R;
@@ -95,6 +97,8 @@ export function RestTimer({
   muted: controlledMuted,
   onToggleMute,
   suppressAlert = false,
+  autoStart,
+  onAutoStart,
 }: {
   rest: RestState;
   onChange: (next: RestState) => void;
@@ -104,6 +108,9 @@ export function RestTimer({
   onToggleMute?: () => void;
   /** Set true when a parent (e.g. LiveSession) already handles the single-fire audio/vibration alert. */
   suppressAlert?: boolean;
+  /** Optional "Auto-start rest" switch; rendered only when both are provided. */
+  autoStart?: boolean;
+  onAutoStart?: (next: boolean) => void;
 }) {
   const gradId = useId();
   const [localMuted, setLocalMuted] = useLocalState<boolean>(REST_MUTED_KEY, false);
@@ -260,7 +267,7 @@ export function RestTimer({
       </div>
       <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
         <div role="radiogroup" aria-label="Rest length" className="flex flex-wrap justify-center gap-1.5">
-          {PRESETS.map((s) => (
+          {REST_PRESETS.map((s) => (
             <button
               key={s}
               type="button"
@@ -288,6 +295,22 @@ export function RestTimer({
           {muted ? <VolumeX size={15} className="text-ink-3" /> : <Volume2 size={15} />}
         </button>
       </div>
+      {autoStart !== undefined && onAutoStart ? (
+        <button
+          type="button"
+          role="switch"
+          aria-checked={autoStart}
+          data-on={autoStart}
+          className="pill mt-2 min-h-[44px] lg:min-h-[38px]"
+          title="Start the countdown automatically after each working set"
+          onClick={() => {
+            if (!autoStart && !muted) primeRestAudio();
+            onAutoStart(!autoStart);
+          }}
+        >
+          <Timer size={13} aria-hidden /> Auto-start rest {autoStart ? 'on' : 'off'}
+        </button>
+      ) : null}
     </div>
   );
 }

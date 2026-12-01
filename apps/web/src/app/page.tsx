@@ -4,8 +4,7 @@ import { ArrowRight } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useMemo, useState } from 'react';
-import type { TodayDashboardDto } from '@cadence/contracts';
-import { api, notifyDataChanged } from '../lib/client/api';
+import { api, notifyDataChanged, type TodayView } from '../lib/client/api';
 import { useDayRoute } from '../lib/client/calendar';
 import { addDays, fmt, fmtDate, greeting, localDate } from '../lib/client/format';
 import { useApi, useNow } from '../lib/client/hooks';
@@ -18,9 +17,11 @@ import { ShellToggle } from '../components/shell/ShellFrame';
 import { BodyPulse } from '../components/today/BodyPulse';
 import { ChronicleStream } from '../components/today/ChronicleStream';
 import { DateStepper } from '../components/today/DateStepper';
-import { FuelActions, FuelDial, HydrationBar, MacroColumns, MealSlotBar } from '../components/today/FuelDial';
+import { FuelActions, FuelDial, MacroColumns, MealSlotBar } from '../components/today/FuelDial';
+import { HydrationStrip } from '../components/today/HydrationStrip';
 import { MomentumStrip, weekEnding, type MomentumDay } from '../components/today/MomentumStrip';
 import { OnboardingGuide } from '../components/today/OnboardingGuide';
+import { StreakStrip } from '../components/today/StreakStrip';
 import { TrainingCard } from '../components/today/TrainingCard';
 import { Num, TotalNum } from '../components/ui/Num';
 import { EmptyState, LoadError, PageHeader, Skeleton, SkeletonRows, ViewTabs } from '../components/ui/kit';
@@ -30,7 +31,7 @@ const LOGGED_KINDS = new Set(['meal_logged', 'meal_revised', 'weight_logged', 'm
 const WORKOUT_KINDS = new Set(['workout_finished', 'cardio_logged']);
 
 /** The three directed views under Today's horizon. One is open at a time. */
-type TodayView = 'fuel' | 'body' | 'activity';
+type TodayTab = 'fuel' | 'body' | 'activity';
 
 export default function TodayPage() {
   const now = useNow(30_000);
@@ -41,7 +42,7 @@ export default function TodayPage() {
   const toast = useToast();
   const router = useRouter();
   const [repeating, setRepeating] = useState(false);
-  const [tab, setTab] = useState<TodayView>('fuel');
+  const [tab, setTab] = useState<TodayTab>('fuel');
 
   const dash = useApi(date ? `today:${date}` : null, (s) => api.today(date ?? '', s));
   const hydration = useApi(date ? `hydration:${date}` : null, (s) => api.hydration.get(date ?? '', s));
@@ -50,10 +51,12 @@ export default function TodayPage() {
   const cardioWeek = useApi(date ? `cardio:${date}` : null, (s) => api.cardio.overview({ from: addDays(date ?? '', -6), to: date ?? '' }, s));
   const inbox = useApi('inbox', (s) => api.inbox.list(s));
   const feed = useApi('activity:200', (s) => api.activity.list({ limit: 200 }, s));
+  // One settings read for the page: the setup guide and the water strip (ml or fl oz) both use it.
+  const settings = useApi('settings', (s) => api.settings.get(s));
 
   const d = dash.data;
   const sameDay = d !== null && d.date === date;
-  const view: TodayDashboardDto | null = sameDay ? d : null;
+  const view: TodayView | null = sameDay ? d : null;
 
   const momentum = useMemo<MomentumDay[]>(() => {
     if (!date || !today) return [];
@@ -123,6 +126,11 @@ export default function TodayPage() {
   const pendingInbox = (inbox.data ?? []).filter((i) => i.status === 'pending' || i.status === 'delivered' || i.status === 'read');
   const more = 'inline-flex min-h-9 items-center gap-1 text-[12.5px] font-semibold text-ink-2 transition-colors hover:text-ink';
   const loggedMeals = view ? view.nutrition.meals.filter((m) => m.status === 'active').length : 0;
+  const imperial = settings.data?.profile.unit_system === 'imperial';
+  // The server's streak summary when it sends one; the seven-day momentum rings otherwise.
+  const consistency = (className: string) =>
+    view?.streaks ? <StreakStrip streaks={view.streaks} today={today} selected={date} onPick={pick} className={className} /> : <MomentumStrip days={momentum} today={today} selected={date} onPick={pick} className={className} />;
+  const water = <HydrationStrip key={date} date={date} hydration={hydration} imperial={imperial} />;
   // The split used by the horizon and the views under it: content | hairline | content.
   const split = 'grid gap-y-6 @3xl/today:grid-cols-[minmax(0,1.25fr)_1fr] @3xl/today:gap-x-8';
   const splitAside = 'min-w-0 border-t border-line pt-6 @3xl/today:border-l @3xl/today:border-t-0 @3xl/today:pl-8 @3xl/today:pt-0';
@@ -175,7 +183,7 @@ export default function TodayPage() {
         }
       />
 
-      {isToday ? <OnboardingGuide className="mb-6" /> : null}
+      {isToday ? <OnboardingGuide className="mb-6" settings={settings} /> : null}
 
       <QuickLogBar context="today" date={date} className="mb-8" />
 
@@ -194,7 +202,7 @@ export default function TodayPage() {
             </div>
             {/* Summary rail: hairline-separated bands beside the stream, never cards. */}
             <aside aria-label="Day summary" className="min-w-0 border-t border-line pt-6 @4xl/today:col-span-4 @4xl/today:border-l @4xl/today:border-t-0 @4xl/today:pl-8 @4xl/today:pt-0">
-              <MomentumStrip days={momentum} today={today} selected={date} onPick={pick} className="pb-5" />
+              {consistency('pb-5')}
               <dl className="grid grid-cols-2 gap-x-4 gap-y-4 border-t border-line py-5">
                 <Ledger label="Eaten">{view ? <TotalNum totals={view.nutrition.totals} code="energy_kcal" /> : <Num value={null} unknownTip="Not loaded" />}</Ledger>
                 <Ledger label="Left">
@@ -205,9 +213,7 @@ export default function TodayPage() {
                   <Num value={hydration.data?.total_ml ?? null} unit="ml" unknownTip="Not loaded" />
                 </Ledger>
               </dl>
-              <div className="band">
-                <HydrationBar date={date} hydration={hydration} />
-              </div>
+              <div className="band">{water}</div>
               <div className="band">
                 <FuelActions onBulkAdd={openBulk} onRepeat={() => void repeatYesterday()} repeating={repeating} />
               </div>
@@ -236,7 +242,7 @@ export default function TodayPage() {
             </div>
             <div className={splitAside}>
               <TrainingCard training={view?.training ?? null} overview={training} cardio={view?.cardio ?? null} cardioWeek={cardioWeek} date={date} />
-              <MomentumStrip days={momentum} today={today} selected={date} onPick={pick} className="mt-5 border-t border-line pt-4" />
+              {consistency('mt-5 border-t border-line pt-4')}
             </div>
           </section>
 
@@ -275,9 +281,7 @@ export default function TodayPage() {
                     <SkeletonRows rows={2} />
                   )}
                 </div>
-                <div className={splitAside}>
-                  <HydrationBar date={date} hydration={hydration} />
-                </div>
+                <div className={splitAside}>{water}</div>
               </div>
               <div className="band mt-6 !pb-0">
                 <FuelActions onBulkAdd={openBulk} onRepeat={() => void repeatYesterday()} repeating={repeating} />
@@ -340,7 +344,7 @@ function Ledger({ label, children }: { label: string; children: React.ReactNode 
 }
 
 /** One line: what is left today, and what is next. */
-function Lede({ view, loading, isToday }: { view: TodayDashboardDto | null; loading: boolean; isToday: boolean }) {
+function Lede({ view, loading, isToday }: { view: TodayView | null; loading: boolean; isToday: boolean }) {
   if (!view) return loading ? 'Loading…' : "Couldn't load this day.";
   const rem = view.nutrition.remaining.energy_kcal;
   const pRem = view.nutrition.remaining.protein_g;

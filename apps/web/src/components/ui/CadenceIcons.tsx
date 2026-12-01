@@ -6,7 +6,7 @@
  * The set is static art: nothing loops. `active` deepens the soft accent fill (0.2 → 0.35, 180 ms) to mark
  * the selected destination.
  */
-import type { ComponentType, ReactNode, SVGProps } from 'react';
+import { useId, type ComponentType, type ReactNode, type SVGProps } from 'react';
 
 export type IconTone = 'terracotta' | 'cobalt' | 'amber' | 'gold' | 'ok' | 'ink';
 
@@ -63,26 +63,43 @@ function Base({ size = 20, tone = 'terracotta', strokeWidth = 1.5, active = fals
 
 // ─────────────────────────────────────────────────────────────── brand
 
-/** The Tidemark emblem: a waterline with three rising marks above it — each tide a little higher. */
+/** The Tidemark emblem: a monolithic architectural "T" crowned by a vermilion high-water datum mark and crossed by a rising tidal crest. */
 export function CadenceMark({ size = 22, className, title }: { size?: number; /** @deprecated ignored */ live?: boolean; className?: string; title?: string }) {
+  const rawId = useId();
+  const maskId = `tm-mark-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
   return (
     <svg
       width={size}
       height={size}
       viewBox="0 0 24 24"
       fill="none"
-      strokeLinecap="round"
-      strokeLinejoin="round"
       className={`ci${className ? ` ${className}` : ''}`}
       role={title ? 'img' : undefined}
       aria-label={title}
       aria-hidden={title ? undefined : true}
       focusable="false"
     >
-      <path d="M3 18.2q2.25-2.6 4.5 0t4.5 0 4.5 0 4.5 0" stroke="currentColor" strokeWidth={2.1} />
-      <path d="M7.5 12.8v-2.4" stroke="var(--accent)" strokeWidth={2.1} />
-      <path d="M12 12.8V7.6" stroke="var(--accent)" strokeWidth={2.1} />
-      <path d="M16.5 12.8V4.8" stroke="var(--accent)" strokeWidth={2.1} />
+      <defs>
+        <mask id={maskId}>
+          <rect width="24" height="24" fill="white" />
+          <path d="M2 17.1C6.2 17.1 8.5 13.1 13.3 12.4 16.7 11.9 18.8 11.1 21.8 9.4" stroke="black" strokeWidth={3.8} strokeLinecap="round" fill="none" />
+        </mask>
+      </defs>
+      {/* Monolithic architectural T (crossbar + stem with negative-space tidal channel) */}
+      <g fill="currentColor" mask={`url(#${maskId})`}>
+        <rect x="2.6" y="3.3" width="13.4" height="3.2" rx="0.7" />
+        <rect x="10.0" y="5.4" width="3.9" height="15.3" rx="0.7" />
+      </g>
+      {/* High-water datum mark */}
+      <rect x="17.5" y="3.3" width="3.9" height="3.2" rx="0.7" fill="var(--accent)" />
+      {/* Rising tidal crest */}
+      <path
+        d="M3 16.8C7.2 16.8 9.2 13 13.8 12.3 16.8 11.8 18.8 11.1 20.8 9.7"
+        stroke="var(--accent)"
+        strokeWidth={2.2}
+        strokeLinecap="round"
+        fill="none"
+      />
     </svg>
   );
 }

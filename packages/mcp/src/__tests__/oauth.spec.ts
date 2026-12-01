@@ -145,7 +145,7 @@ describe('PKCE', () => {
 // ─────────────────────────────────────────── RFC 8707 audience
 
 describe('RFC 8707 resource / audience binding', () => {
-  it('rejects a wrong or missing resource at /authorize', async () => {
+  it('rejects an explicit wrong resource and defaults omitted authorize and token resources', async () => {
     const client = await registerClient();
     const base = {
       response_type: 'code',
@@ -160,7 +160,27 @@ describe('RFC 8707 resource / audience binding', () => {
     const other = await oauth.validateAuthorizationRequest({ ...base, resource: 'https://cadence.example.home/api/other' });
     expect(!other.ok && other.error.error).toBe('invalid_target');
     const missing = await oauth.validateAuthorizationRequest(base);
-    expect(!missing.ok && missing.error.error).toBe('invalid_target');
+    expect(missing.ok && missing.request.resource).toBe(RESOURCE);
+    const cv = verifier();
+    const code = await authorizeCode({ userId: 'user-a', clientId: client.client_id, codeVerifier: cv });
+    const form = codeForm(client.client_id, code, cv);
+    form.delete('resource');
+    expect((await oauth.exchangeToken(form)).access_token).toBeTruthy();
+  });
+
+  it('offers read and write scopes to clients that omit scope, with inferred writes unchecked', async () => {
+    const client = await registerClient();
+    const result = await oauth.validateAuthorizationRequest({
+      response_type: 'code', client_id: client.client_id, redirect_uri: LOOPBACK,
+      code_challenge_method: 'S256', code_challenge: computeS256Challenge(verifier()),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw result.error;
+    expect(result.consent.requestedScopes).toEqual(expect.arrayContaining([
+      { scope: 'nutrition:read', kind: 'read', defaultChecked: true },
+      { scope: 'nutrition:write', kind: 'write', defaultChecked: false },
+      { scope: 'training:write', kind: 'write', defaultChecked: false },
+    ]));
   });
 
   it('rejects a wrong resource at /token', async () => {

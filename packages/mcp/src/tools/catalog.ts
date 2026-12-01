@@ -424,12 +424,12 @@ export const CADENCE_TOOL_CATALOG: readonly McpToolDescriptor[] = [
       sections: {
         type: 'array',
         uniqueItems: true,
-        items: { enum: ['nutrition', 'body', 'training', 'goals'] },
-        default: ['nutrition', 'body', 'training', 'goals'],
+        items: { enum: ['nutrition', 'body', 'training', 'goals', 'profile', 'streaks'] },
+        default: ['nutrition', 'body', 'training', 'goals', 'profile', 'streaks'],
       },
     }),
     annotations: ann(true, false, true, false),
-    requiredScopes: () => ({ anyOf: ['nutrition:read', 'metrics:read', 'training:read', 'goals:read'] }),
+    requiredScopes: () => ({ anyOf: ['nutrition:read', 'metrics:read', 'training:read', 'goals:read', 'profile:read'] }),
     baseTier: tier(0),
   },
   {

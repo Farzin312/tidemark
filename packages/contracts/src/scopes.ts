@@ -25,7 +25,7 @@ export const SCOPE_DESCRIPTIONS: Readonly<Record<Scope, string>> = {
   'metrics:write': 'Log or void body measurements',
   'goals:read': 'Active goals and pending proposals',
   'goals:write': 'Create goal proposals only (never activates)',
-  'profile:read': 'Units, timezone, display preferences, food aliases list',
+  'profile:read': 'Units, timezone, display and coaching preferences, food aliases list',
 };
 
 export const WRITE_SCOPES: ReadonlySet<Scope> = new Set<Scope>([

@@ -86,6 +86,8 @@ export { runTool, decideInvocation, type ToolResult, type ToolRunOptions } from 
 export { ODBL_NOTICE } from './services/activity-settings-export';
 export { hasGrantedConsent, listConsents, updateConsent, USER_MANAGED_CONSENTS } from './services/consents';
 export { calendarMonth } from './services/calendar';
+export { getHydrationDay, logHydration, HydrationInput, type HydrationDay, type HydrationEntry } from './services/hydration';
+export { getStreaks } from './services/streaks';
 export {
   analyzeVision,
   extractJsonObject,

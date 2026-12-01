@@ -103,6 +103,7 @@ export default function NutritionPage() {
   const nowSlot = slotForHour(new Date().getHours() + new Date().getMinutes() / 60);
   const energyTarget = view?.targets?.energy_kcal ?? null;
   const energy = totalsState(view?.totals, 'energy_kcal');
+  const energyLeft = energyTarget !== null && energy.value !== null ? energyTarget - energy.value : null;
 
   return (
     <div className="@container/nutrition">
@@ -127,7 +128,7 @@ export default function NutritionPage() {
       />
 
       {tab === 'log' ? (
-        <div role="tabpanel" aria-label="Log" className="animate-enter pt-5">
+        <div role="tabpanel" aria-label="Log" className="animate-enter pb-4 pt-5">
           {/* ── Horizon: energy and macros in one compact band, so the meals start on the first screen */}
           <section aria-label="Day totals">
             {day.error && !view ? (
@@ -135,7 +136,14 @@ export default function NutritionPage() {
             ) : (
               <div className="grid gap-x-8 gap-y-4 @3xl/nutrition:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] @3xl/nutrition:items-end">
                 <div className="min-w-0">
-                  <p className="eyebrow">Energy</p>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <p className="eyebrow">Energy</p>
+                    {energyLeft !== null ? (
+                      <p className={cx('text-[11.5px] font-medium', energyLeft < 0 ? 'text-attn' : 'text-ink-3')}>
+                        <span className="num">{Math.abs(Math.round(energyLeft)).toLocaleString('en-US')}</span> {energyLeft < 0 ? 'over' : 'left'}
+                      </p>
+                    ) : null}
+                  </div>
                   <p className="mt-1.5 flex items-baseline gap-2">
                     <span className="text-[34px] font-medium leading-none tracking-[-0.045em] text-ink @3xl/nutrition:text-[40px]">
                       {view ? <TotalNum totals={view.totals} code="energy_kcal" decimals={0} /> : <Skeleton className="inline-block h-8 w-24" />}
@@ -148,10 +156,11 @@ export default function NutritionPage() {
                     <Meter value={energy.value} max={energyTarget} tone="accent" label="Energy toward target" />
                   </div>
                 </div>
-                <dl className="grid min-w-0 grid-cols-4 gap-x-3 @3xl/nutrition:gap-x-6">
+                <dl className="grid min-w-0 grid-cols-4 gap-x-2.5 sm:gap-x-4 @3xl/nutrition:gap-x-6">
                   {MACROS.map((m) => {
                     const target = view?.targets?.[m.code] ?? null;
                     const state = totalsState(view?.totals, m.code);
+                    const left = target !== null && state.value !== null ? target - state.value : null;
                     return (
                       <div key={m.code} className="flex min-w-0 flex-col">
                         <dt className="eyebrow truncate !text-[10px]">{m.short}</dt>
@@ -163,6 +172,12 @@ export default function NutritionPage() {
                             of <Num value={target} unit={m.unit} unknownTip="No target" />
                           </p>
                           <Meter value={state.value} max={target} tone="ink" label={`${m.label} toward target`} />
+                          {left !== null ? (
+                            <p className={cx('mt-1 truncate text-[10.5px] leading-tight', left < 0 ? 'text-attn' : 'text-ink-3')}>
+                              <span className="num">{Math.abs(Math.round(left))}</span>
+                              {m.unit} {left < 0 ? 'over' : 'left'}
+                            </p>
+                          ) : null}
                         </dd>
                       </div>
                     );
@@ -184,16 +199,16 @@ export default function NutritionPage() {
 
           {/* ── One row of actions; scrolls sideways on phones instead of stacking */}
           <div className="no-scrollbar -mx-1 mt-5 flex gap-2 overflow-x-auto px-1 pb-1">
-            <button type="button" className="btn btn-ink shrink-0" onClick={() => setAdding(nowSlot)}>
+            <button type="button" className="btn btn-ink min-h-[44px] shrink-0 sm:min-h-[40px]" onClick={() => setAdding(nowSlot)}>
               <Plus size={15} aria-hidden /> Add food
             </button>
-            <button type="button" className="btn shrink-0" onClick={() => setScan({ tab: 'meal' })}>
+            <button type="button" className="btn min-h-[44px] shrink-0 sm:min-h-[40px]" onClick={() => setScan({ tab: 'meal' })}>
               <ScanLine size={15} aria-hidden /> Scan &amp; Photo
             </button>
-            <button type="button" className="btn shrink-0" onClick={() => setBulk(true)}>
+            <button type="button" className="btn min-h-[44px] shrink-0 sm:min-h-[40px]" onClick={() => setBulk(true)}>
               <Layers size={15} aria-hidden /> Bulk add
             </button>
-            <button type="button" className="btn shrink-0" onClick={() => coach.compose('', 'nutritionist')} aria-label="Ask the Nutritionist coach">
+            <button type="button" className="btn min-h-[44px] shrink-0 sm:min-h-[40px]" onClick={() => coach.compose('', 'nutritionist')} aria-label="Ask the Nutritionist coach">
               <IconNutritionist size={17} /> Coach
             </button>
           </div>
@@ -217,7 +232,7 @@ export default function NutritionPage() {
                           <span className="text-[13px] text-ink-2">
                             <Num value={kcal === 0 && unknown > 0 ? null : kcal} unit="kcal" partial={unknown > 0 ? { known: entries.length - unknown, total: entries.length } : null} unknownTip="Energy not reported" />
                           </span>
-                          <button type="button" className="btn btn-quiet btn-sm" onClick={() => setAdding(slot === 'other' ? nowSlot : slot)} aria-label={`Add to ${SLOT_LABEL[slot]}`}>
+                          <button type="button" className="btn btn-quiet btn-sm min-h-[44px] px-3 sm:min-h-[32px] sm:px-2.5" onClick={() => setAdding(slot === 'other' ? nowSlot : slot)} aria-label={`Add to ${SLOT_LABEL[slot]}`}>
                             <Plus size={13} aria-hidden /> Add
                           </button>
                         </span>
@@ -244,7 +259,7 @@ export default function NutritionPage() {
                         <button
                           type="button"
                           onClick={() => setAdding(slot)}
-                          className="inline-flex min-h-9 items-center gap-1.5 rounded-full px-2 text-[13.5px] font-semibold text-ink-2 transition-colors duration-150 hover:bg-surface hover:text-ink"
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full px-2.5 text-[13.5px] font-semibold text-ink-2 transition-colors duration-150 hover:bg-surface hover:text-ink sm:min-h-9 sm:px-2"
                         >
                           <MealSlotIcon slot={slot} size={16} tone="ink" className="text-ink-3" />
                           {SLOT_LABEL[slot]}
@@ -260,7 +275,7 @@ export default function NutritionPage() {
               <EmptyState
                 title="Diary unavailable"
                 action={
-                  <button type="button" className="btn btn-sm" onClick={day.reload}>
+                  <button type="button" className="btn btn-sm min-h-[44px] sm:min-h-[32px]" onClick={day.reload}>
                     Retry
                   </button>
                 }
@@ -278,13 +293,13 @@ export default function NutritionPage() {
       ) : null}
 
       {tab === 'targets' ? (
-        <div role="tabpanel" aria-label="Targets" className="animate-enter pt-5">
+        <div role="tabpanel" aria-label="Targets" className="animate-enter pb-4 pt-5">
           {view ? (
             <>
               <section aria-label="Macro targets">
                 <div className="mb-2 flex items-center justify-between gap-3">
                   <p className="eyebrow">Today against target</p>
-                  <Link href="/goals" className="inline-flex min-h-9 items-center gap-1 text-[12.5px] font-semibold text-ink-2 transition-colors hover:text-ink">
+                  <Link href="/goals" className="inline-flex min-h-[44px] items-center gap-1 text-[12.5px] font-semibold text-ink-2 transition-colors hover:text-ink sm:min-h-9">
                     {view.targets ? 'Adjust targets' : 'Set targets'} <ArrowRight size={13} aria-hidden />
                   </Link>
                 </div>

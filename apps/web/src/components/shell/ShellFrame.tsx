@@ -198,10 +198,10 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
       </aside>
 
       {/* ── Top bar */}
-      <header className="safe-t sticky top-0 z-30 border-b border-line/65 bg-bg/85 backdrop-blur-md">
+      <header className="safe-t safe-x sticky top-0 z-30 border-b border-line/65 bg-bg/85 backdrop-blur-md">
         <div className="mx-auto flex h-14 max-w-[1080px] items-center gap-2.5 px-4 md:px-6 lg:px-10">
           <div className="flex shrink-0 items-center gap-2 md:hidden">
-            <Link href="/" aria-label="Tidemark — Today">
+            <Link href="/" aria-label="Tidemark — Today" className="inline-flex min-h-[44px] items-center">
               <Wordmark compact />
             </Link>
             <EnvPill env={env} />
@@ -209,7 +209,7 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
           <button
             type="button"
             onClick={() => coach.setOpen(true)}
-            className="flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-full border border-line/80 bg-surface/50 px-3.5 text-left text-[13.5px] text-ink-3 transition-colors duration-150 hover:border-line-strong hover:text-ink-2 md:max-w-[400px]"
+            className="flex h-11 min-w-0 flex-1 items-center gap-2.5 rounded-full border border-line/80 bg-surface/50 px-3.5 text-left text-[13.5px] text-ink-3 transition-colors duration-150 hover:border-line-strong hover:text-ink-2 md:h-10 md:max-w-[400px]"
             aria-label="Open Coach"
           >
             <IconSpark size={16} className="shrink-0" />
@@ -232,20 +232,20 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
       </header>
 
       {/* ── Page */}
-      <main id="main" className="mx-auto max-w-[1080px] px-4 pb-[calc(env(safe-area-inset-bottom)+132px)] pt-6 md:px-6 md:pb-24 md:pt-9 lg:px-10">
+      <main id="main" className="mx-auto max-w-[1080px] pb-[calc(8.5rem+env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-6 md:px-6 md:pb-24 md:pt-9 lg:px-10">
         {children}
       </main>
 
       {/* ── Mobile tab bar */}
-      <nav aria-label="Primary" className="safe-b fixed inset-x-0 bottom-0 z-40 border-t border-line/70 bg-bg/92 backdrop-blur-md md:hidden">
-        <ul className="mx-auto grid h-[58px] max-w-[520px] grid-cols-5">
+      <nav aria-label="Primary" className="safe-b safe-x fixed inset-x-0 bottom-0 z-40 border-t border-line/70 bg-bg/92 backdrop-blur-md md:hidden">
+        <ul className="mx-auto grid h-[60px] max-w-[520px] grid-cols-5">
           {TABS.map((item) => {
             const on = isActive(item.href);
             return (
               <li key={item.href}>
-                <Link href={item.href} aria-current={on ? 'page' : undefined} className={cx('flex h-full flex-col items-center justify-center gap-0.5 transition-colors duration-150', on ? 'text-ink' : 'text-ink-3')}>
+                <Link href={item.href} aria-current={on ? 'page' : undefined} className={cx('flex h-full min-h-[48px] flex-col items-center justify-center gap-0.5 transition-colors duration-150', on ? 'text-ink' : 'text-ink-3')}>
                   <item.icon size={22} tone={on ? 'terracotta' : 'ink'} active={on} />
-                  <span className="text-[10.5px] font-semibold">{item.short}</span>
+                  <span className="text-[10.5px] font-semibold leading-none">{item.short}</span>
                 </Link>
               </li>
             );
@@ -255,10 +255,10 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
               type="button"
               onClick={() => setMoreOpen(true)}
               aria-haspopup="dialog"
-              className={cx('flex h-full w-full flex-col items-center justify-center gap-0.5 transition-colors duration-150', TABS.some((t) => isActive(t.href)) ? 'text-ink-3' : 'text-ink')}
+              className={cx('flex h-full min-h-[48px] w-full flex-col items-center justify-center gap-0.5 transition-colors duration-150', TABS.some((t) => isActive(t.href)) ? 'text-ink-3' : 'text-ink')}
             >
               <Menu size={21} strokeWidth={1.6} aria-hidden />
-              <span className="text-[10.5px] font-semibold">More</span>
+              <span className="text-[10.5px] font-semibold leading-none">More</span>
             </button>
           </li>
         </ul>
@@ -288,9 +288,9 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
 
 export function Wordmark({ compact = false }: { compact?: boolean }) {
   return (
-    <span className="inline-flex items-baseline gap-1.5">
-      <CadenceMark size={compact ? 19 : 22} className="translate-y-[4px] text-ink" />
-      <span className={cx('display text-ink', compact ? 'text-[19px]' : 'text-[22px]')} style={{ letterSpacing: '-0.045em', fontWeight: 700 }}>
+    <span className={cx('inline-flex items-center', compact ? 'gap-1.5' : 'gap-2')}>
+      <CadenceMark size={compact ? 19 : 22} className="shrink-0 text-ink" />
+      <span className={cx('display leading-none text-ink', compact ? 'text-[19px]' : 'text-[22px]')} style={{ letterSpacing: '-0.045em', fontWeight: 700 }}>
         Tidemark
       </span>
     </span>

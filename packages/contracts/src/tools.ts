@@ -715,7 +715,7 @@ export const WorkoutFinishOutput = withError(WorkoutFinishSuccess);
 
 // ─────────────────────────────────────────────────────────────── 14. progress_summary
 
-export const ProgressSection = z.enum(['nutrition', 'body', 'training', 'goals']);
+export const ProgressSection = z.enum(['nutrition', 'body', 'training', 'goals', 'profile', 'streaks']);
 
 export const ProgressSummaryInput = z
   .strictObject({
@@ -725,7 +725,7 @@ export const ProgressSummaryInput = z
     sections: z
       .array(ProgressSection)
       .refine((a) => new Set(a).size === a.length, 'sections must be unique')
-      .default(['nutrition', 'body', 'training', 'goals']),
+      .default(['nutrition', 'body', 'training', 'goals', 'profile', 'streaks']),
   })
   .superRefine((v, ctx) => {
     if (v.period === 'custom') requireFields(ctx, v, ['date_from', 'date_to'], "period='custom'");
@@ -743,6 +743,8 @@ export const ProgressSummarySuccess = z.strictObject({
       'sessions completed vs planned (cycle-aware), PRs, weekly sets per muscle group, cardio totals',
     ).optional(),
     goals: GenericObject.describe('active goals with progress fraction; pending proposals count').optional(),
+    profile: GenericObject.describe('Coaching profile and latest weight when permitted').optional(),
+    streaks: GenericObject.describe('Current and longest streaks, weekly training, and seven recent days').optional(),
   }),
   warnings: z.array(Warning).optional(),
 });
@@ -1214,7 +1216,7 @@ export const TOOLS = {
     input: ProgressSummaryInput,
     output: ProgressSummaryOutput,
     requiredScopes: [],
-    anyOfScopes: ['nutrition:read', 'metrics:read', 'training:read', 'goals:read'],
+    anyOfScopes: ['nutrition:read', 'metrics:read', 'training:read', 'goals:read', 'profile:read'],
     annotations: RO('Progress summary (grounded)'),
     baseTier: () => 0,
     isDestructive: never,

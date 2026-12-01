@@ -41,6 +41,8 @@ import { AppError, Errors, toAppError } from '../errors';
 import { round, toNum } from '../util/num';
 import { addDays, weekStartOf } from '../util/time';
 import { getSettings } from './activity-settings-export';
+import { coachingProfileContext } from './coach-profile';
+import { getStreaks } from './streaks';
 import { deleteCardio, getCardioOverview, logCardio } from './cardio';
 import { aggregateTotals, loadMealEntries, normalizeFoodText } from './food-core';
 import { foodDetail, searchFoods } from './foods';
@@ -779,10 +781,11 @@ async function commitTool(
               : { from: i.date_from!, to: i.date_to! };
       const warnings: Warning[] = [];
       const sections: Record<string, unknown> = {};
-      const want = (s: string, scope: string) => {
-        if (!i.sections.includes(s as never)) return false;
-        if (!scopeAllows(opts, scope)) {
-          warnings.push({ code: 'SCOPE_LIMITED_RESULT', message: `Section '${s}' omitted: requires ${scope}.` });
+      const want = (section: (typeof i.sections)[number], ...scopes: string[]) => {
+        if (!i.sections.includes(section)) return false;
+        const missing = scopes.filter((scope) => !scopeAllows(opts, scope));
+        if (missing.length > 0) {
+          warnings.push({ code: 'SCOPE_LIMITED_RESULT', message: `Section '${section}' omitted: requires ${missing.join(', ')}.` });
           return false;
         }
         return true;
@@ -827,6 +830,12 @@ async function commitTool(
       if (want('goals', 'goals:read')) {
         const g = await getGoalOverview(tx, deps.config, now);
         sections.goals = { active: g.active.map((x) => ({ id: x.id, kind: x.kind, progress_fraction: x.progress_fraction })), pending_proposals: g.proposals.length };
+      }
+      if (want('profile', 'profile:read')) {
+        sections.profile = await coachingProfileContext(tx, profile, now, scopeAllows(opts, 'metrics:read'));
+      }
+      if (want('streaks', 'nutrition:read', 'training:read', 'metrics:read', 'goals:read')) {
+        sections.streaks = await getStreaks(tx, now, profile);
       }
       return { data: { range, generated_at: now.toISOString(), sections, warnings } };
     }

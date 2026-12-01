@@ -1,12 +1,13 @@
 'use client';
 
 import type { McpClientDto } from '@cadence/contracts';
-import { Activity, Globe, HardDrive, KeyRound, Loader2, Plus, Trash2 } from 'lucide-react';
-import { useId, useState } from 'react';
+import { Activity, Globe, HardDrive, KeyRound, Loader2, Pencil, Plus, Trash2, Users } from 'lucide-react';
+import { useId, useState, useSyncExternalStore } from 'react';
 import { api, notifyDataChanged, type ConsentStatusDto, type ConsentType, type ModelConnection, type ModelConnectionInput, type ModelPurpose, type ProbeResultDto } from '../../lib/client/api';
 import { fmt, fmtRelative } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
 import { CONSENT_COPY } from '../../lib/client/vision';
+import { useSession } from '../shell/ShellFrame';
 import { useToast } from '../ui/Toast';
 import { cx, Field, InlineError, LoadError, Segmented, Sheet, SkeletonRows } from '../ui/kit';
 import { CopyButton } from './Account';
@@ -45,8 +46,15 @@ function canSee(model: ModelConnection): boolean {
   return model.capabilities?.vision === true;
 }
 
+/** Owners and admins may add and manage instance-wide connections; members only ever read them. */
+function useCanShareModels(): boolean {
+  const role = useSession().user?.role;
+  return role === 'owner' || role === 'admin';
+}
+
 export function ModelsPanel() {
   const toast = useToast();
+  const canShare = useCanShareModels();
   const models = useApi('models', (signal) => api.models.list(signal));
   const settings = useApi('settings', (signal) => api.settings.get(signal));
   const [purpose, setPurpose] = useState<ModelPurpose>('chat');
@@ -54,6 +62,7 @@ export function ModelsPanel() {
   const [probing, setProbing] = useState<string | null>(null);
   const [probes, setProbes] = useState<Record<string, ProbeResultDto | { failed: string }>>({});
   const [working, setWorking] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
 
   const probe = async (m: ModelConnection) => {
     setProbing(m.id);
@@ -78,8 +87,10 @@ export function ModelsPanel() {
       settings.reload();
       notifyDataChanged();
       toast.push({ title: done, ...(detail ? { detail } : {}), tone: 'ok' });
+      return true;
     } catch (error) {
       toast.fail(failed, error);
+      return false;
     } finally {
       setWorking(null);
     }
@@ -132,8 +143,11 @@ export function ModelsPanel() {
             {listed.map((m) => {
               const tier = m.compatibility_tier ?? 'untested';
               const result = probes[m.id];
-              const own = m.scope !== 'instance';
+              const shared = m.scope === 'instance';
+              // A shared connection is read-only for members: no probe, no rename, no default, no delete.
+              const own = !shared || canShare;
               const busy = working === m.id;
+              const newName = renaming?.id === m.id ? renaming.name.trim() : '';
               return (
                 <li key={m.id} className="py-3.5">
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
@@ -147,9 +161,9 @@ export function ModelsPanel() {
                         sees images
                       </span>
                     ) : null}
-                    {!own ? (
-                      <span className="chip chip-dashed" data-tip="Provided by this instance">
-                        shared
+                    {shared ? (
+                      <span className={cx('chip', canShare ? 'chip-accent' : 'chip-dashed')} data-tip={canShare ? 'Every account on this instance can use it. Nobody else sees the key.' : 'Provided for everyone by an owner or admin. Read-only for you.'}>
+                        <Users size={11} aria-hidden /> {canShare ? 'Shared with everyone' : 'Shared by admin'}
                       </span>
                     ) : null}
                     {m.status !== 'active' ? <span className="chip chip-err">{m.status}</span> : null}
@@ -162,7 +176,8 @@ export function ModelsPanel() {
                           onClick={() =>
                             void act(
                               m,
-                              () => (m.purpose === 'vision' ? api.settings.patch({ defaultVisionConnectionId: m.id }) : api.models.update(m.id, { is_default: true })),
+                              // A shared row's default is the instance's; a personal vision default lives in settings.
+                              () => (m.purpose === 'vision' && !shared ? api.settings.patch({ defaultVisionConnectionId: m.id }) : api.models.update(m.id, { is_default: true })),
                               `${m.display_name} is the default`,
                               'The default was not changed',
                               meta.label,
@@ -172,9 +187,23 @@ export function ModelsPanel() {
                           {m.purpose === 'vision' ? 'Use for photos' : 'Make default'}
                         </button>
                       ) : null}
-                      <button type="button" className="btn btn-sm tactile" disabled={probing !== null} onClick={() => void probe(m)}>
-                        {probing === m.id ? <Loader2 size={13} className="animate-spin" /> : <Activity size={13} />} Probe
-                      </button>
+                      {own ? (
+                        <button type="button" className="btn btn-sm tactile" disabled={probing !== null} onClick={() => void probe(m)}>
+                          {probing === m.id ? <Loader2 size={13} className="animate-spin" /> : <Activity size={13} />} Probe
+                        </button>
+                      ) : null}
+                      {own ? (
+                        <button
+                          type="button"
+                          className="btn btn-quiet btn-icon btn-sm"
+                          aria-label={`Rename ${m.display_name}`}
+                          aria-expanded={renaming?.id === m.id}
+                          disabled={busy}
+                          onClick={() => setRenaming((r) => (r?.id === m.id ? null : { id: m.id, name: m.display_name }))}
+                        >
+                          <Pencil size={13} />
+                        </button>
+                      ) : null}
                       {own ? (
                         <button
                           type="button"
@@ -203,6 +232,26 @@ export function ModelsPanel() {
                     <span>{m.last_verified_at ? `verified ${fmtRelative(m.last_verified_at)}` : 'unverified'}</span>
                     {m.last_error_code ? <span className="text-err">error {m.last_error_code}</span> : null}
                   </p>
+                  {renaming?.id === m.id ? (
+                    <form
+                      className="animate-enter mt-2.5 flex flex-wrap items-center gap-2 border-l-2 border-line-strong pl-3"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!newName || newName === m.display_name || busy) return;
+                        void act(m, () => api.models.update(m.id, { display_name: newName }), 'Connection renamed', 'The name was not changed', newName).then((ok) => {
+                          if (ok) setRenaming(null);
+                        });
+                      }}
+                    >
+                      <input className="input input-sm min-w-0 flex-1 basis-[200px]" maxLength={80} autoFocus aria-label={`New name for ${m.display_name}`} value={renaming.name} onChange={(e) => setRenaming({ id: m.id, name: e.target.value })} />
+                      <button type="submit" className="btn btn-sm tactile" disabled={!newName || newName === m.display_name || busy}>
+                        Save name
+                      </button>
+                      <button type="button" className="btn btn-quiet btn-sm" onClick={() => setRenaming(null)}>
+                        Cancel
+                      </button>
+                    </form>
+                  ) : null}
                   {result ? (
                     'failed' in result ? (
                       <p className="animate-enter mt-2.5 border-l-2 border-err pl-3 text-[12.5px] text-err" role="status">
@@ -238,7 +287,7 @@ export function ModelsPanel() {
             </div>
             <Switch
               on={canSee(chatDefault)}
-              disabled={working === chatDefault.id || chatDefault.scope === 'instance'}
+              disabled={working === chatDefault.id || (chatDefault.scope === 'instance' && !canShare)}
               labelledBy="chat-vision-label"
               describedBy="chat-vision-desc"
               onChange={(next) =>
@@ -261,6 +310,7 @@ export function ModelsPanel() {
       {adding ? (
         <AddModel
           initialPurpose={purpose}
+          canShare={canShare}
           onDone={(created) => {
             setAdding(false);
             if (created) {
@@ -381,11 +431,29 @@ export function AiPermissionsPanel() {
   );
 }
 
-function AddModel({ initialPurpose, onDone }: { initialPurpose: ModelPurpose; onDone: (created: ModelPurpose | null) => void }) {
+type Scope = 'user' | 'instance';
+
+/**
+ * One-click starting points for an owner or admin. The model ids are common defaults, left editable: Probe
+ * tells you whether the key can use them.
+ */
+const QUICK_FILLS: { id: string; label: string; purpose: ModelPurpose; scope: Scope; model: string; name: string; note: string }[] = [
+  { id: 'shared-chat', label: 'Shared OpenAI Chat + Vision', purpose: 'chat', scope: 'instance', model: 'gpt-4o-mini', name: 'OpenAI · shared chat + vision', note: 'One key for everyone: the Coach, and meal photos through the same model.' },
+  { id: 'personal-stt', label: 'Personal OpenAI Voice STT', purpose: 'stt', scope: 'user', model: 'whisper-1', name: 'OpenAI · voice', note: 'Your own key, used only to transcribe your voice notes.' },
+];
+
+const AVAILABILITY: { value: Scope; title: string; note: string }[] = [
+  { value: 'instance', title: 'Shared with all invited users (instance-wide)', note: 'Everyone can use it and nobody else sees the key. Usage is billed to this key.' },
+  { value: 'user', title: 'Only my account (personal)', note: 'Used for your Coach only. Other accounts never see it.' },
+];
+
+function AddModel({ initialPurpose, canShare, onDone }: { initialPurpose: ModelPurpose; canShare: boolean; onDone: (created: ModelPurpose | null) => void }) {
   const formId = useId();
   const toast = useToast();
   const [preset, setPreset] = useState<Label>('anthropic');
   const [purpose, setPurpose] = useState<ModelPurpose>(initialPurpose);
+  const [scope, setScope] = useState<Scope>('user');
+  const [quick, setQuick] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [base, setBase] = useState(PRESETS[0]?.base ?? '');
   const [model, setModel] = useState('');
@@ -411,11 +479,12 @@ function AddModel({ initialPurpose, onDone }: { initialPurpose: ModelPurpose; on
       model_id: model.trim(),
       ...(key.trim() ? { api_key: key.trim() } : {}),
       is_default: makeDefault,
+      ...(canShare && scope === 'instance' ? { scope } : {}),
     };
     try {
       const created = await api.models.create(input);
       setKey('');
-      toast.push({ title: `${created.display_name} connected`, detail: 'Run Probe to verify', tone: 'ok' });
+      toast.push({ title: `${created.display_name} connected`, detail: input.scope === 'instance' ? 'Shared with everyone · run Probe to verify' : 'Run Probe to verify', tone: 'ok' });
       onDone(purpose);
     } catch (cause) {
       setError(cause);
@@ -423,6 +492,21 @@ function AddModel({ initialPurpose, onDone }: { initialPurpose: ModelPurpose; on
       setBusy(false);
     }
   };
+
+  const applyQuick = (id: string) => {
+    const fill = QUICK_FILLS.find((q) => q.id === id);
+    const openai = PRESETS.find((p) => p.label === 'openai');
+    if (!fill || !openai) return;
+    setQuick(id);
+    setPreset(openai.label);
+    setBase(openai.base);
+    setPurpose(fill.purpose);
+    setScope(fill.scope);
+    setModel(fill.model);
+    setName(fill.name);
+    setMakeDefault(true);
+  };
+  const quickNote = QUICK_FILLS.find((q) => q.id === quick)?.note;
 
   const egress: Record<ModelPurpose, string> = {
     chat: 'Prompts and diary context are sent to this provider.',
@@ -455,6 +539,20 @@ function AddModel({ initialPurpose, onDone }: { initialPurpose: ModelPurpose; on
           if (ready && !busy) void save();
         }}
       >
+        {canShare ? (
+          <div className="mb-5 border-b border-line pb-5">
+            <span className="label">Quick fill</span>
+            <div className="flex flex-wrap gap-1.5">
+              {QUICK_FILLS.map((q) => (
+                <button key={q.id} type="button" aria-pressed={quick === q.id} data-on={quick === q.id} className="pill tactile" onClick={() => applyQuick(q.id)}>
+                  {q.scope === 'instance' ? <Users size={12} aria-hidden /> : null} {q.label}
+                </button>
+              ))}
+            </div>
+            <p className="mt-1.5 text-[11.5px] leading-snug text-ink-3">{quickNote ? `${quickNote} Paste the API key below; the model ID stays editable.` : 'Fills the form for OpenAI. You only add the API key.'}</p>
+          </div>
+        ) : null}
+
         <span className="label">Purpose</span>
         <Segmented label="Purpose" size="sm" value={purpose} onChange={setPurpose} options={PURPOSES.map((p) => ({ value: p.value, label: p.label, tip: p.blurb }))} />
 
@@ -493,8 +591,30 @@ function AddModel({ initialPurpose, onDone }: { initialPurpose: ModelPurpose; on
           </Field>
         </div>
 
+        {canShare ? (
+          <div className="mt-5">
+            <span className="label">Availability</span>
+            <div role="radiogroup" aria-label="Availability" className="divide-y divide-line border-y border-line">
+              {AVAILABILITY.map((option) => {
+                const on = scope === option.value;
+                return (
+                  <button key={option.value} type="button" role="radio" aria-checked={on} className="flex w-full items-start gap-3 py-3 text-left" onClick={() => setScope(option.value)}>
+                    <span className={cx('mt-0.5 grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full border transition-colors', on ? 'border-accent' : 'border-line-strong')} aria-hidden>
+                      <span className={cx('h-2 w-2 rounded-full transition-colors', on ? 'bg-accent' : 'bg-transparent')} />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-[13.5px] font-medium text-ink">{option.title}</span>
+                      <span className="mt-0.5 block text-[12px] leading-snug text-ink-3">{option.note}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+
         <label className="mt-4 flex min-h-9 items-center gap-2 text-[13px] text-ink-2">
-          <input type="checkbox" className="h-4 w-4 accent-[var(--accent)]" checked={makeDefault} onChange={(e) => setMakeDefault(e.target.checked)} /> Default for this purpose
+          <input type="checkbox" className="h-4 w-4 accent-[var(--accent)]" checked={makeDefault} onChange={(e) => setMakeDefault(e.target.checked)} /> {scope === 'instance' && canShare ? 'Default for everyone for this purpose' : 'Default for this purpose'}
         </label>
 
         {!chosen?.local ? <p className="mt-2 text-[12px] leading-snug text-ink-3">{egress[purpose]} You are asked once before the first one is sent.</p> : null}
@@ -510,12 +630,100 @@ function AddModel({ initialPurpose, onDone }: { initialPurpose: ModelPurpose; on
 
 // ─────────────────────────────────────────────────────────────── MCP
 
+const noSubscription = () => () => undefined;
+
+/** The address this page is open at, read after hydration so server and first client render agree. */
+function useLiveOrigin(): string {
+  return useSyncExternalStore(
+    noSubscription,
+    () => window.location.origin,
+    () => '',
+  );
+}
+
+const trimSlash = (url: string) => url.replace(/\/+$/, '');
+
+function isPublicHttps(origin: string): boolean {
+  try {
+    const url = new URL(origin);
+    return url.protocol === 'https:' && !/^(localhost|127\.|10\.|192\.168\.|\[?::1)|\.local$/.test(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+const CHATGPT_STEPS: { title: string; body: string }[] = [
+  { title: 'Turn on Developer mode', body: 'In ChatGPT (Plus or Pro), open Settings → Apps & Connectors → Advanced settings and switch on Developer mode.' },
+  { title: 'Create the app', body: 'Choose Create, name it Tidemark, paste the server URL above and leave authentication on OAuth.' },
+  { title: 'Sign in as yourself', body: "ChatGPT opens Tidemark's sign-in. Each person signs in with their own Tidemark account and approves the scopes, so ChatGPT only ever reaches that person's data." },
+  { title: 'Use it in a chat', body: 'Add Tidemark from the tools menu, then talk, send a meal photo or ask for an analysis. Voice, image vision and analytics run on your ChatGPT plan: no API key here, $0 API cost.' },
+];
+
+/**
+ * How to reach this instance from ChatGPT or Claude: the live server URL, what protects it, and the four steps
+ * in ChatGPT's Developer mode. Every person links their own account; nothing here shares data between users.
+ */
+export function McpConnect({ publicUrl, multiUser }: { publicUrl: string; multiUser: boolean }) {
+  const live = useLiveOrigin();
+  const origin = trimSlash(live || publicUrl);
+  const endpoint = `${origin}/api/mcp`;
+  const configured = trimSlash(publicUrl);
+  const elsewhere = configured !== '' && live !== '' && configured !== origin;
+
+  return (
+    <div>
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] font-medium text-ink-2">
+        <span className="h-2 w-2 shrink-0 rounded-full bg-ok" aria-hidden />
+        OAuth 2.1 · {multiUser ? 'Invite-only RLS isolated' : 'Single-user instance'}
+      </p>
+
+      <p className="eyebrow mt-4">Server URL</p>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <code className="num min-w-0 flex-1 break-all rounded-lg bg-surface px-3 py-2 text-[12.5px] text-ink">{endpoint}</code>
+        <CopyButton text={endpoint} label="Copy URL" />
+      </div>
+      {!isPublicHttps(origin) ? (
+        <p className="mt-2 border-l-2 border-line-strong pl-3 text-[12px] leading-snug text-ink-3">ChatGPT and Claude connect from the internet, so they need a public https address. This one only works for apps on your own network.</p>
+      ) : elsewhere ? (
+        <p className="mt-2 border-l-2 border-line-strong pl-3 text-[12px] leading-snug text-ink-3">
+          This instance is configured as <span className="num break-all text-ink-2">{configured}</span>. If sign-in fails from here, use <span className="num break-all text-ink-2">{configured}/api/mcp</span> instead.
+        </p>
+      ) : null}
+
+      <div className="mt-6 grid gap-x-10 gap-y-6 border-t border-line pt-5 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+        <div className="min-w-0">
+          <p className="eyebrow">ChatGPT · Developer mode</p>
+          <ol className="mt-3 space-y-3.5">
+            {CHATGPT_STEPS.map((step, i) => (
+              <li key={step.title} className="flex gap-3">
+                <span className="num mt-px w-4 shrink-0 text-[13px] font-semibold text-accent-ink" aria-hidden>
+                  {i + 1}
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[13.5px] font-medium text-ink">{step.title}</span>
+                  <span className="mt-0.5 block max-w-[60ch] text-[12.5px] leading-snug text-ink-3">{step.body}</span>
+                </span>
+              </li>
+            ))}
+          </ol>
+        </div>
+        <div className="min-w-0 border-t border-line pt-5 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
+          <p className="eyebrow">Claude</p>
+          <p className="mt-3 text-[12.5px] leading-snug text-ink-3">Settings → Connectors → Add custom connector. Paste the same URL, then sign in with your own Tidemark account.</p>
+          <p className="eyebrow mt-5">What a linked app can do</p>
+          <p className="mt-3 text-[12.5px] leading-snug text-ink-3">Read and log within the scopes you approve, for your account only. Goal changes and deletions still come back here for your approval. Revoke any app below.</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function McpPanel({ publicUrl }: { publicUrl: string }) {
   const toast = useToast();
   const clients = useApi('mcp-clients', (signal) => api.mcp.clients(signal));
   const [revoking, setRevoking] = useState<string | null>(null);
-  const base = publicUrl.replace(/\/+$/, '');
-  const endpoint = `${base}/api/mcp`;
+  const live = useLiveOrigin();
+  const endpoint = `${trimSlash(live || publicUrl)}/api/mcp`;
   const snippet = JSON.stringify({ mcpServers: { tidemark: { type: 'http', url: endpoint } } }, null, 2);
 
   const revoke = async (c: McpClientDto) => {
@@ -533,25 +741,7 @@ export function McpPanel({ publicUrl }: { publicUrl: string }) {
 
   return (
     <div>
-      <div className="grid gap-5 lg:grid-cols-2">
-        <div className="min-w-0">
-          <p className="eyebrow">Server URL</p>
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <code className="num min-w-0 flex-1 break-all rounded-lg bg-surface px-3 py-2 text-[12.5px] text-ink">{endpoint}</code>
-            <CopyButton text={endpoint} />
-          </div>
-          <p className="mt-2.5 text-[12.5px] leading-snug text-ink-3">Add this URL in any MCP client to sign in via OAuth and choose scopes.</p>
-        </div>
-        <div className="min-w-0">
-          <div className="flex items-center justify-between gap-2">
-            <p className="eyebrow">Config snippet</p>
-            <CopyButton text={snippet} />
-          </div>
-          <pre className="num scroll-quiet mt-2 overflow-x-auto rounded-xl bg-surface px-3.5 py-3 text-[12px] leading-relaxed text-ink">{snippet}</pre>
-        </div>
-      </div>
-
-      <div className="mt-6">
+      <div>
         <p className="eyebrow mb-2.5">Authorized clients</p>
         {clients.initial ? (
           <SkeletonRows rows={2} />
@@ -591,6 +781,17 @@ export function McpPanel({ publicUrl }: { publicUrl: string }) {
           </ul>
         )}
       </div>
+
+      <details className="mt-6 border-t border-line pt-4">
+        <summary className="eyebrow flex cursor-pointer list-none items-center justify-between">
+          <span>Config snippet for other MCP clients</span>
+          <span className="text-[11px] font-medium normal-case tracking-normal text-ink-3">Show</span>
+        </summary>
+        <div className="mt-3 flex items-start gap-2">
+          <pre className="num scroll-quiet min-w-0 flex-1 overflow-x-auto rounded-xl bg-surface px-3.5 py-3 text-[12px] leading-relaxed text-ink">{snippet}</pre>
+          <CopyButton text={snippet} />
+        </div>
+      </details>
     </div>
   );
 }

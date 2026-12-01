@@ -22,11 +22,11 @@ const SCOPE_LABELS: Record<string, string> = {
   'nutrition:write': 'Log and revise meals',
   'training:read': 'Read workouts, templates and cardio',
   'training:write': 'Log workouts, sets and cardio',
-  'metrics:read': 'Read weight and body measurements',
+  'metrics:read': 'Read body measurements and biometric coaching context',
   'metrics:write': 'Log weight and body measurements',
   'goals:read': 'Read your goals',
   'goals:write': 'Propose goal changes (you approve them)',
-  'profile:read': 'Read basic profile settings',
+  'profile:read': 'Read profile settings and coaching preferences',
 };
 
 function esc(s: string): string {

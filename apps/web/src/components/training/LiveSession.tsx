@@ -1,11 +1,11 @@
 'use client';
 
-import { Check, ChevronDown, Flag, Layers, Loader2, Minus, Play, Plus, Repeat2, Search, SkipForward, Timer, Trash2, Volume2, VolumeX, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, ChevronDown, Flag, Flame, Layers, Loader2, Minus, Pencil, Play, Plus, Repeat2, Search, SkipForward, Sun, Timer, Trash2, Volume2, VolumeX, X } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { LoadMode, WorkoutSessionDto } from '@cadence/contracts';
 import { api, isQueued, notifyDataChanged, type ExerciseSearchResult, type SetInput, type WorkoutFinishedDto } from '../../lib/client/api';
 import { fmt, fmtClock, fmtDate, fmtTrim, titleCase, toNumber, uuid } from '../../lib/client/format';
-import { useApi, useDebounced, useLocalState, useNow } from '../../lib/client/hooks';
+import { useApi, useDebounced, useLocalState, useMounted, useNow } from '../../lib/client/hooks';
 import type { QuickAction } from '../../lib/client/quicklog';
 import {
   BARS,
@@ -31,7 +31,7 @@ import { Num } from '../ui/Num';
 import { useToast } from '../ui/Toast';
 import { cx, InlineError, LoadError, QueuedChip, Segmented, Skeleton, ViewTabs } from '../ui/kit';
 import { PlateLoader } from './PlateLoader';
-import { playRestChime, primeRestAudio, REST_MUTED_KEY, RestTimer, type RestState } from './RestTimer';
+import { playRestChime, primeRestAudio, REST_AUTO_KEY, REST_MUTED_KEY, REST_PRESETS, RestTimer, type RestState } from './RestTimer';
 import { SetStaging } from './SetStaging';
 
 type LiveTab = 'log' | 'session' | 'plates';
@@ -57,6 +57,121 @@ interface Picked {
   name: string;
   mode: LoadMode;
   last: { date: string | null; kg: number | null; reps: number | null } | null;
+  /** Catalogue equipment when known (search / custom create); `null` when picked from a logged block. */
+  equipment?: string[] | null;
+}
+
+const WAKE_LOCK_KEY = 'cadence.wake-lock.v1';
+/** Equipment that warms up by ramping a loaded implement. Unknown equipment (null) also qualifies for external loads. */
+const RAMP_EQUIPMENT = ['barbell', 'dumbbell', 'ez_bar', 'trap_bar', 'kettlebell', 'smith_machine'];
+const SINGLE_IMPLEMENT = ['dumbbell', 'kettlebell'];
+const BAR_IMPLEMENT = ['barbell', 'ez_bar', 'trap_bar', 'smith_machine'];
+
+// ─────────────────────────────────────────────────────────────── previous performance
+
+interface PrevSet {
+  set_index: number;
+  weight_kg: number | null;
+  reps: number | null;
+  rpe: number | null;
+  set_type: string;
+}
+interface PrevEntry {
+  session_id: string;
+  local_date: string;
+  sets: PrevSet[];
+}
+interface Cue {
+  date: string;
+  sets: PrevSet[];
+  top: PrevSet;
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** `2026-11-24` → `Nov 24`. */
+function monthDay(date: string): string {
+  const [, m, d] = date.split('-').map(Number);
+  return m && d ? `${MONTHS[m - 1] ?? ''} ${d}` : date;
+}
+
+/** Last session's working sets for one exercise (warm-ups only when nothing else was logged), plus its heaviest set. */
+function cueFor(entry: PrevEntry | undefined, currentSessionId: string): Cue | null {
+  if (!entry || entry.session_id === currentSessionId || entry.sets.length === 0) return null;
+  const ordered = [...entry.sets].sort((a, b) => a.set_index - b.set_index);
+  const work = ordered.filter((x) => x.set_type !== 'warmup');
+  const sets = work.length > 0 ? work : ordered;
+  let top: PrevSet | null = null;
+  for (const x of sets) {
+    if (!top) top = x;
+    else if ((x.weight_kg ?? -1) !== (top.weight_kg ?? -1)) top = (x.weight_kg ?? -1) > (top.weight_kg ?? -1) ? x : top;
+    else if ((x.reps ?? 0) > (top.reps ?? 0)) top = x;
+  }
+  return top ? { date: entry.local_date, sets, top } : null;
+}
+
+function loadIn(kg: number, unit: 'kg' | 'lb'): number {
+  return Number(fromKg(kg, unit).toFixed(unit === 'kg' ? 2 : 1));
+}
+
+function loadText(kg: number | null, unit: 'kg' | 'lb'): string {
+  return kg === null ? 'BW' : `${fmtTrim(loadIn(kg, unit), unit === 'kg' ? 2 : 1)} ${unit}`;
+}
+
+/** `80 kg × 8, 8, 7` when the load held; `80 kg × 8 · 85 kg × 5` when it moved. */
+function cueText(cue: Cue, unit: 'kg' | 'lb'): string {
+  const reps = (x: PrevSet) => (x.reps === null ? '—' : String(x.reps));
+  const first = cue.sets[0];
+  if (first && cue.sets.every((x) => x.weight_kg === first.weight_kg)) return `${loadText(first.weight_kg, unit)} × ${cue.sets.map(reps).join(', ')}`;
+  return cue.sets.map((x) => `${loadText(x.weight_kg, unit)} × ${reps(x)}`).join(' · ');
+}
+
+// ─────────────────────────────────────────────────────────────── screen wake lock
+
+/** Holds a `screen` wake lock while enabled; re-acquires after the tab returns, releases on disable/unmount. */
+function useWakeLock(enabled: boolean): { supported: boolean; active: boolean } {
+  const mounted = useMounted();
+  const supported = mounted && typeof navigator !== 'undefined' && 'wakeLock' in navigator;
+  const [held, setHeld] = useState(false);
+
+  useEffect(() => {
+    if (!enabled || !supported) return;
+    let sentinel: WakeLockSentinel | null = null;
+    let cancelled = false;
+    const acquire = async () => {
+      if (document.visibilityState !== 'visible' || sentinel) return;
+      try {
+        const next = await navigator.wakeLock?.request('screen');
+        if (!next) return;
+        if (cancelled) {
+          void next.release().catch(() => undefined);
+          return;
+        }
+        sentinel = next;
+        setHeld(true);
+        next.addEventListener('release', () => {
+          if (sentinel === next) sentinel = null;
+          setHeld(false);
+        });
+      } catch {
+        setHeld(false);
+      }
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void acquire();
+    };
+    void acquire();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVisible);
+      const current = sentinel;
+      sentinel = null;
+      if (current) void current.release().catch(() => undefined);
+    };
+  }, [enabled, supported]);
+
+  return { supported, active: enabled && supported && held };
 }
 
 function toPicked(r: ExerciseSearchResult): Picked {
@@ -68,7 +183,7 @@ function toPicked(r: ExerciseSearchResult): Picked {
         reps: typeof lp.reps === 'number' ? lp.reps : null,
       }
     : null;
-  return { id: r.exercise_id, name: r.name, mode: r.default_load_mode, last };
+  return { id: r.exercise_id, name: r.name, mode: r.default_load_mode, last, equipment: r.equipment ?? null };
 }
 
 function plannedNames(plan: WorkoutSessionDto['plan']): string[] {
@@ -90,7 +205,7 @@ function draftLabel(d: DraftSet): string {
 }
 
 /** The Kinetic HUD: one live session, logged a set at a time or in bulk, with a rest ring and a clickable bar. */
-export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFinished: (result: WorkoutFinishedDto) => void }) {
+export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFinished: (result: WorkoutFinishedDto, action: 'finish' | 'abandon') => void }) {
   const toast = useToast();
   const session = useApi(`workout:${sessionId}`, (signal) => api.workouts.get(sessionId, signal));
   const data = session.data;
@@ -102,6 +217,9 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
   const [rest, setRest] = useLocalState<RestState>('cadence.rest.v1', { endsAt: null, totalS: 90 });
   const [preset, setPreset] = useLocalState<number>('cadence.rest-preset.v1', 90);
   const [muted, setMuted] = useLocalState<boolean>(REST_MUTED_KEY, false);
+  const [autoRest, setAutoRest] = useLocalState<boolean>(REST_AUTO_KEY, true);
+  const [keepAwake, setKeepAwake] = useLocalState<boolean>(WAKE_LOCK_KEY, false);
+  const [editing, setEditing] = useState<string | null>(null);
   const [liveTab, setLiveTab] = useState<LiveTab>('log');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -110,6 +228,15 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
   const [panel, setPanel] = useState<'none' | 'bulk' | 'finish'>('none');
   const loggerRef = useRef<HTMLDivElement>(null);
   const chimeFiredRef = useRef<number | null>(null);
+
+  // Previous-performance cues for every exercise in this session plus the one being logged.
+  const blockKey = (data?.blocks ?? []).map((b) => b.exercise_id).join(',');
+  const pickedId = picked?.id ?? null;
+  const cueIds = useMemo(() => [...new Set([...(blockKey ? blockKey.split(',') : []), ...(pickedId ? [pickedId] : [])])].sort(), [blockKey, pickedId]);
+  const previous = useApi(cueIds.length > 0 ? `prev-sets:${cueIds.join(',')}` : null, (signal) => api.workouts.previousSets(cueIds, signal));
+  const cueOf = (exerciseId: string): Cue | null => cueFor(previous.data?.by_exercise[exerciseId], sessionId);
+
+  const wake = useWakeLock(keepAwake && data?.status === 'in_progress');
 
   const restRunning = rest.endsAt !== null;
   const restNow = useNow(250, restRunning);
@@ -129,6 +256,14 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
   const toggleMute = () => {
     if (muted) primeRestAudio();
     setMuted(!muted);
+  };
+
+  const choosePreset = (seconds: number) => {
+    setPreset(seconds);
+    if (rest.endsAt !== null) {
+      if (!muted) primeRestAudio();
+      setRest({ endsAt: Date.now() + seconds * 1000, totalS: seconds });
+    }
   };
 
   const nudgeRest = (delta: number) => {
@@ -186,6 +321,7 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
         ...(rir !== undefined ? { rir } : {}),
       };
     });
+    const restsAfter = autoRest && drafts.some((d) => d.set_type !== 'warmup');
     setBusy(true);
     setError(null);
     try {
@@ -205,16 +341,19 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
           window.setTimeout(() => setFlash(new Set()), 4200);
         }
         if (e1rmPr) celebrate({ tone: 'gold', label: `New e1RM PR · ${e1rmPr.e1rm_kg !== null ? `${fmtTrim(e1rmPr.e1rm_kg, 1)} kg` : exercise.name}` });
+        const detail = [prIds.length > 0 ? `${prIds.length} personal record${prIds.length === 1 ? '' : 's'}` : null, restsAfter ? 'rest timer started' : null].filter(Boolean).join(' · ');
         toast.push({
           title,
-          detail: prIds.length > 0 ? `${prIds.length} personal record${prIds.length === 1 ? '' : 's'} · rest timer started` : 'Rest timer started',
+          detail: detail ? detail.charAt(0).toUpperCase() + detail.slice(1) : undefined,
           tone: 'ok',
           undo: res.undo ?? null,
         });
         notifyDataChanged();
       }
-      if (!muted) primeRestAudio();
-      setRest({ endsAt: Date.now() + preset * 1000, totalS: preset });
+      if (restsAfter) {
+        if (!muted) primeRestAudio();
+        setRest({ endsAt: Date.now() + preset * 1000, totalS: preset });
+      }
       return true;
     } catch (cause) {
       setError(cause);
@@ -224,10 +363,10 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
     }
   };
 
-  const removeSet = async (setId: string, redo: { exercise: Picked; draft: DraftSet }) => {
+  const removeSet = async (setId: string, redo: { exercise: Picked; draft: DraftSet }): Promise<boolean> => {
     try {
-      const next = await api.workouts.removeSet(sessionId, setId);
-      session.setData(next);
+      await api.workouts.deleteSet(sessionId, setId);
+      setEditing((id) => (id === setId ? null : id));
       notifyDataChanged();
       toast.push({
         title: 'Set removed',
@@ -248,10 +387,19 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
           notifyDataChanged();
         },
       });
+      return true;
     } catch (cause) {
       toast.fail('Nothing was removed', cause);
+      return false;
     }
   };
+
+  const applyCue = (cue: Cue, bump: number) =>
+    setDraft((d) => {
+      const next: DraftSet = { ...d, set_type: 'working', reps: cue.top.reps ?? d.reps };
+      if (d.load_mode === 'external' && cue.top.weight_kg !== null) next.load = Number((loadIn(cue.top.weight_kg, d.unit) + bump).toFixed(2));
+      return next;
+    });
 
   const prefill = (actions: QuickAction[]): boolean => {
     const line = actions.find((a): a is QuickAction & { kind: 'sets' } => a.kind === 'sets')?.lines[0];
@@ -275,20 +423,41 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
   const canLog = picked !== null && draft.reps >= 1 && (draft.load_mode === 'bodyweight_only' || draft.load > 0);
   const loadKg = draft.load_mode === 'external' ? toKg(draft.load, draft.unit) : null;
   const step = draft.unit === 'kg' ? 2.5 : 5;
+  const pickedCue = picked ? cueOf(picked.id) : null;
+  const equipment = picked?.equipment ?? null;
+  const rampable = draft.load_mode === 'external' && (equipment === null || equipment.some((e) => RAMP_EQUIPMENT.includes(e)));
+  const singleImplement = equipment !== null && equipment.some((e) => SINGLE_IMPLEMENT.includes(e)) && !equipment.some((e) => BAR_IMPLEMENT.includes(e));
+  const rampFloor = singleImplement ? step : Number(fromKg(BARS[bar].kg, draft.unit).toFixed(1));
+  const ramp = picked && rampable && draft.load >= rampFloor * 1.5 ? warmupRamp(draft.load, draft.unit, step, rampFloor) : null;
 
   return (
     <div className="kinetic relative overflow-hidden rounded-lg border border-line bg-bg text-ink">
       {/* ── HUD header */}
       <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3 border-b border-line px-4 py-4 sm:px-6">
         <div className="min-w-0">
-          <p className="eyebrow !text-accent">
-            Live session
-            {data.cycle?.cycle_position ? (
-              <span className="num ml-2 text-ink-3">
-                cycle {data.cycle.cycle_number ?? '—'} · day {data.cycle.cycle_position}
-              </span>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            <p className="eyebrow !text-accent">
+              Live session
+              {data.cycle?.cycle_position ? (
+                <span className="num ml-2 text-ink-3">
+                  cycle {data.cycle.cycle_number ?? '—'} · day {data.cycle.cycle_position}
+                </span>
+              ) : null}
+            </p>
+            {wake.supported && data.status === 'in_progress' ? (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={keepAwake}
+                data-on={keepAwake}
+                className="pill min-h-[44px] !text-[12.5px] lg:min-h-[30px]"
+                title={keepAwake ? 'The screen stays on while this session is live. Tap to allow sleep.' : 'Keep the screen on between sets'}
+                onClick={() => setKeepAwake(!keepAwake)}
+              >
+                <Sun size={13} aria-hidden /> {keepAwake ? (wake.active ? 'Screen awake' : 'Keep awake · waiting') : 'Keep screen awake'}
+              </button>
             ) : null}
-          </p>
+          </div>
           <h2 className="kin mt-1 truncate text-[38px] leading-[0.92] sm:text-[54px]">{data.title ?? data.cycle?.day_name ?? 'Workout'}</h2>
         </div>
         <dl className="grid w-full grid-cols-4 gap-2 sm:flex sm:w-auto sm:items-end sm:gap-7">
@@ -339,7 +508,23 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
             </div>
           ) : null}
 
-          {picked?.last && (picked.last.kg !== null || picked.last.reps !== null) ? (
+          {picked && pickedCue ? (
+            <div className="mt-2.5 border-l-2 border-accent/70 pl-3">
+              <p className="num text-[13px] leading-snug text-ink-2">
+                <span className="text-ink-3">Last ({monthDay(pickedCue.date)}):</span> <span className="font-semibold text-ink">{cueText(pickedCue, draft.unit)}</span>
+              </p>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                <button type="button" className="btn btn-sm tactile min-h-[44px] lg:min-h-[38px]" onClick={() => applyCue(pickedCue, 0)} title="Fill the top set from last time">
+                  <Repeat2 size={14} aria-hidden /> Match last
+                </button>
+                {draft.load_mode === 'external' && pickedCue.top.weight_kg !== null ? (
+                  <button type="button" className="btn btn-sm tactile num min-h-[44px] lg:min-h-[38px]" onClick={() => applyCue(pickedCue, step)} title={`Last top set plus ${step} ${draft.unit}`}>
+                    +{fmtTrim(step, 1)} {draft.unit}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ) : picked?.last && (picked.last.kg !== null || picked.last.reps !== null) ? (
             <p className="mt-2 text-[12px] text-ink-3">
               Last time{picked.last.date ? ` (${fmtDate(picked.last.date)})` : ''}: <Num value={picked.last.kg} decimals={1} unit="kg" unknownTip="No load recorded" /> × <Num value={picked.last.reps} unknownTip="No reps recorded" />
             </p>
@@ -389,6 +574,23 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
             <BigStepper label="Reps" value={draft.reps} step={1} min={1} integer onChange={(reps) => patch({ reps })} />
           </div>
 
+          {ramp ? (
+            <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+              <button
+                type="button"
+                className="btn btn-quiet btn-sm tactile min-h-[44px] !px-2 lg:min-h-[38px]"
+                disabled={busy}
+                onClick={() => void logSets(ramp)}
+                title={`Log three warm-up sets toward ${fmtTrim(draft.load, 2)} ${draft.unit}: 50% × 5, 70% × 3, 85% × 1`}
+              >
+                <Flame size={14} aria-hidden /> Warm-up ramp
+              </button>
+              <span className="num text-[12px] text-ink-3">
+                {ramp.map((d) => `${fmtTrim(d.load, 2)}×${d.reps}`).join(' · ')} {draft.unit}
+              </span>
+            </div>
+          ) : null}
+
           <div className="mt-4">
             <span className="label">Set type</span>
             <div role="radiogroup" aria-label="Set type" className="flex flex-wrap gap-1.5">
@@ -434,7 +636,7 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
 
         {/* ── rest ring (desktop multi-column; mobile uses the sticky bottom rest bar) */}
         <div className="hidden items-center justify-center bg-bg px-4 py-5 lg:col-span-3 lg:flex">
-          <RestTimer rest={rest} onChange={setRest} preset={preset} onPreset={setPreset} muted={muted} onToggleMute={toggleMute} suppressAlert />
+          <RestTimer rest={rest} onChange={setRest} preset={preset} onPreset={setPreset} muted={muted} onToggleMute={toggleMute} suppressAlert autoStart={autoRest} onAutoStart={setAutoRest} />
         </div>
 
         {/* ── plate loader */}
@@ -480,7 +682,7 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
                   ttlMs: 9000,
                 });
               } else toast.push({ title: 'Session abandoned', detail: 'Logged sets are kept. The cycle did not advance.', tone: 'attn', undo: result.undo });
-              onFinished(result);
+              onFinished(result, action);
             }}
           />
         </div>
@@ -492,19 +694,25 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
         {data.blocks.length === 0 ? (
           <p className="rounded-[4px] border border-dashed border-line px-4 py-6 text-center text-[13.5px] text-ink-3">No sets yet. Pick an exercise above to log your first set.</p>
         ) : (
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="grid gap-x-8 gap-y-6 md:grid-cols-2">
             {data.blocks.map((block) => {
               const exercise: Picked = { id: block.exercise_id, name: block.exercise_name, mode: block.load_mode, last: null };
+              const blockCue = cueOf(block.exercise_id);
               return (
-                <section key={`${block.block_index}-${block.exercise_id}`} className="rounded-[4px] border border-line">
-                  <header className="flex items-center justify-between gap-2 border-b border-line px-3.5 py-2.5">
+                <section key={`${block.block_index}-${block.exercise_id}`} className="min-w-0 border-t border-line">
+                  <header className="flex items-center justify-between gap-2 py-2.5">
                     <div className="min-w-0">
                       <p className="truncate text-[14.5px] font-semibold">{block.exercise_name}</p>
                       {block.variant_name ? <p className="truncate text-[11.5px] text-ink-3">{block.variant_name}</p> : null}
+                      {blockCue ? (
+                        <p className="num truncate text-[11.5px] text-ink-3">
+                          Last ({monthDay(blockCue.date)}): {cueText(blockCue, block.sets[block.sets.length - 1]?.input_unit ?? draft.unit)}
+                        </p>
+                      ) : null}
                     </div>
                     <button
                       type="button"
-                      className="btn btn-quiet btn-sm shrink-0"
+                      className="btn btn-quiet btn-sm min-h-[44px] shrink-0 lg:min-h-[38px]"
                       onClick={() => {
                         const lastSet = block.sets[block.sets.length - 1];
                         setPicked(exercise);
@@ -516,37 +724,60 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
                       <Repeat2 size={13} /> Repeat
                     </button>
                   </header>
-                  <ol>
+                  <ol className="divide-y divide-line border-t border-line">
                     {block.sets.map((s, i) => {
                       const asDraft = setToDraft(s, draft);
                       const pr = flash.has(s.id);
+                      const open = editing === s.id;
                       return (
-                        <li
-                          key={s.id}
-                          className={cx(
-                            'flex items-center gap-2.5 border-b border-line px-3.5 py-2 last:border-b-0',
-                            pr && 'animate-enter border-l-2 border-gold bg-gold/12',
-                          )}
-                        >
-                          <span className="num w-5 shrink-0 text-[12px] text-ink-3">{i + 1}</span>
-                          <span className="num min-w-0 flex-1 truncate text-[14.5px] font-semibold">
-                            {describeLoad(s.load_mode, s.input_load, s.input_unit)} × {s.reps ?? '—'}
-                            <span className={cx('ml-2 text-[11px] font-medium', pr ? 'opacity-80' : 'text-ink-3')}>
-                              {TYPE_LABEL[s.set_type] ?? s.set_type}
-                              {s.rir !== null ? ` · RPE ${fmtTrim(10 - s.rir, 1)}` : ''}
-                            </span>
-                          </span>
-                          {s.pr_flags.map((f) => (
-                            <span key={f} title={`Personal record: ${PR_LABEL[f]}`} className="shrink-0">
-                              <PrMedal flag={f} size={18} />
-                            </span>
-                          ))}
-                          <span className="shrink-0 text-[12px] text-ink-2">
-                            <Num value={s.e1rm_kg} decimals={1} estimated why="Estimated one-rep max (Epley)" unknownTip="No e1RM for this set" />
-                          </span>
-                          <button type="button" className="btn btn-quiet btn-icon btn-sm shrink-0" aria-label={`Remove set ${i + 1} of ${block.exercise_name}`} onClick={() => void removeSet(s.id, { exercise, draft: asDraft })}>
-                            <Trash2 size={13} />
-                          </button>
+                        <li key={s.id} className={cx(pr && 'animate-enter border-l-2 border-gold bg-gold/12', open && 'bg-surface/50')}>
+                          <div className="flex items-center gap-1.5 pl-1">
+                            <button
+                              type="button"
+                              className="flex min-h-[44px] min-w-0 flex-1 items-center gap-2.5 text-left"
+                              aria-expanded={open}
+                              title={open ? 'Close the editor' : 'Edit this set'}
+                              onClick={() => setEditing(open ? null : s.id)}
+                            >
+                              <span className="num w-5 shrink-0 text-[12px] text-ink-3">{i + 1}</span>
+                              <span className="num min-w-0 flex-1 truncate text-[14.5px] font-semibold">
+                                {describeLoad(s.load_mode, s.input_load, s.input_unit)} × {s.reps ?? '—'}
+                                <span className={cx('ml-2 text-[11px] font-medium', pr ? 'opacity-80' : 'text-ink-3')}>
+                                  {TYPE_LABEL[s.set_type] ?? s.set_type}
+                                  {s.rir !== null ? ` · RPE ${fmtTrim(10 - s.rir, 1)}` : ''}
+                                </span>
+                              </span>
+                              {s.pr_flags.map((f) => (
+                                <span key={f} title={`Personal record: ${PR_LABEL[f]}`} className="shrink-0">
+                                  <PrMedal flag={f} size={18} />
+                                </span>
+                              ))}
+                              <span className="num shrink-0 text-[12px] text-ink-2" title={s.e1rm_kg !== null ? 'Estimated one-rep max (Epley)' : 'No e1RM for this set'}>
+                                {s.e1rm_kg !== null ? `~${fmtTrim(s.e1rm_kg, 1)}` : '—'}
+                              </span>
+                              <Pencil size={12} className={cx('shrink-0', open ? 'text-accent' : 'text-ink-3 opacity-60')} aria-hidden />
+                              <span className="sr-only">{open ? 'Close editor' : 'Edit set'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-quiet btn-icon btn-sm !h-11 !min-h-[44px] !w-11 shrink-0 lg:!h-9 lg:!min-h-[36px] lg:!w-9"
+                              aria-label={`Remove set ${i + 1} of ${block.exercise_name}`}
+                              onClick={() => void removeSet(s.id, { exercise, draft: asDraft })}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                          {open ? (
+                            <SetEditor
+                              key={s.id}
+                              sessionId={sessionId}
+                              set={s}
+                              exerciseName={block.exercise_name}
+                              fallback={draft}
+                              onClose={() => setEditing(null)}
+                              onDelete={() => removeSet(s.id, { exercise, draft: asDraft })}
+                            />
+                          ) : null}
                         </li>
                       );
                     })}
@@ -572,6 +803,9 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
           onNudge={nudgeRest}
           onSkip={() => setRest({ endsAt: null, totalS: preset })}
           onToggleMute={toggleMute}
+          onPreset={choosePreset}
+          autoStart={autoRest}
+          onAutoStart={setAutoRest}
         />
         <div className="flex items-stretch gap-2 px-3 py-2.5 sm:px-6">
           <button type="button" className="btn btn-primary tactile min-h-[48px] min-w-0 flex-[2.2] !text-[16px]" disabled={!canLog || busy} onClick={() => void logSets([draft])}>
@@ -656,6 +890,9 @@ function MobileRestBar({
   onNudge,
   onSkip,
   onToggleMute,
+  onPreset,
+  autoStart,
+  onAutoStart,
 }: {
   rest: RestState;
   restNow: number;
@@ -665,7 +902,12 @@ function MobileRestBar({
   onNudge: (delta: number) => void;
   onSkip: () => void;
   onToggleMute: () => void;
+  onPreset: (seconds: number) => void;
+  autoStart: boolean;
+  onAutoStart: (next: boolean) => void;
 }) {
+  const trayId = useId();
+  const [tray, setTray] = useState(false);
   const running = rest.endsAt !== null;
   const remainingMs = rest.endsAt === null ? 0 : Math.max(0, rest.endsAt - restNow);
   const remaining = running ? Math.ceil(remainingMs / 1000) : preset;
@@ -673,7 +915,7 @@ function MobileRestBar({
   const frac = running && rest.totalS > 0 ? Math.min(1, Math.max(0, remainingMs / (rest.totalS * 1000))) : 0;
 
   return (
-    <div className="relative border-b border-line px-3 py-2 sm:px-6 lg:hidden" role="timer" aria-label={running ? `Rest: ${fmtClock(remaining)} remaining` : `Rest timer ready (${fmtClock(preset)})`}>
+    <div className="relative border-b border-line px-3 py-1.5 sm:px-6 lg:hidden" role="timer" aria-label={running ? `Rest: ${fmtClock(remaining)} remaining` : `Rest timer ready (${fmtClock(preset)})`}>
       {running ? (
         <span
           className="pointer-events-none absolute inset-x-0 top-0 h-[2px] origin-left transition-transform duration-200 linear"
@@ -685,29 +927,39 @@ function MobileRestBar({
         />
       ) : null}
       <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
+        <button
+          type="button"
+          className="flex min-h-[44px] min-w-0 items-center gap-2 rounded-[3px] pr-1.5 text-left"
+          aria-expanded={tray}
+          aria-controls={trayId}
+          title="Rest length & auto-start"
+          onClick={() => setTray(!tray)}
+        >
           <Timer size={15} className={cx('shrink-0', done ? 'text-ok' : running ? 'text-accent' : 'text-ink-3')} aria-hidden />
           <span className={cx('eyebrow !text-[10px]', done ? '!text-ok' : running ? '!text-accent' : undefined)}>{done ? 'Go' : 'Rest'}</span>
           <span className={cx('kin text-[26px] leading-none', done ? 'text-ok' : running ? 'text-ink' : 'text-ink-2')} style={{ fontVariantNumeric: 'tabular-nums' }}>
             {fmtClock(remaining)}
           </span>
-        </div>
+          {autoStart ? <span className="chip !h-5 !px-1.5 !text-[9.5px] font-bold uppercase tracking-[0.08em]">Auto</span> : null}
+          <ChevronDown size={14} className={cx('shrink-0 text-ink-3 transition-transform', tray && 'rotate-180')} aria-hidden />
+          <span className="sr-only">Rest length and auto-start options</span>
+        </button>
         <div className="flex shrink-0 items-center gap-1.5">
-          <button type="button" className="btn btn-sm !min-h-[34px] !px-2.5 num" onClick={() => onNudge(15)} aria-label="Add 15 seconds to rest timer">
+          <button type="button" className="btn btn-sm num !min-h-[44px] !px-2.5" onClick={() => onNudge(15)} aria-label="Add 15 seconds to rest timer">
             +15s
           </button>
           {running ? (
-            <button type="button" className="btn btn-quiet btn-sm !min-h-[34px] !px-2.5" onClick={onSkip} aria-label={done ? 'Reset rest timer' : 'Skip rest timer'}>
+            <button type="button" className="btn btn-quiet btn-sm !min-h-[44px] !px-2.5" onClick={onSkip} aria-label={done ? 'Reset rest timer' : 'Skip rest timer'}>
               <SkipForward size={13} aria-hidden /> {done ? 'Reset' : 'Skip'}
             </button>
           ) : (
-            <button type="button" className="btn btn-sm !min-h-[34px] !px-2.5" onClick={onStart} aria-label={`Start ${preset} second rest timer`}>
+            <button type="button" className="btn btn-sm !min-h-[44px] !px-2.5" onClick={onStart} aria-label={`Start ${preset} second rest timer`}>
               <Play size={12} aria-hidden /> Start
             </button>
           )}
           <button
             type="button"
-            className="btn btn-quiet btn-icon btn-sm !h-[34px] !min-h-[34px] !w-[34px]"
+            className="btn btn-quiet btn-icon btn-sm !h-11 !min-h-[44px] !w-11"
             aria-label={muted ? 'Unmute rest chime' : 'Mute rest chime'}
             aria-pressed={muted}
             onClick={onToggleMute}
@@ -715,6 +967,216 @@ function MobileRestBar({
             {muted ? <VolumeX size={14} className="text-ink-3" /> : <Volume2 size={14} />}
           </button>
         </div>
+      </div>
+      {tray ? (
+        <div id={trayId} className="-mx-3 flex items-center gap-1.5 overflow-x-auto px-3 pb-1 pt-1 sm:-mx-6 sm:px-6">
+          <div role="radiogroup" aria-label="Rest length" className="flex shrink-0 gap-1.5">
+            {REST_PRESETS.map((sec) => (
+              <button key={sec} type="button" role="radio" aria-checked={preset === sec} data-on={preset === sec} className="pill num min-h-[44px] shrink-0" onClick={() => onPreset(sec)}>
+                {sec}s
+              </button>
+            ))}
+          </div>
+          <span className="mx-0.5 h-6 w-px shrink-0 bg-line" aria-hidden />
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoStart}
+            data-on={autoStart}
+            className="pill min-h-[44px] shrink-0 whitespace-nowrap"
+            onClick={() => {
+              if (!autoStart && !muted) primeRestAudio();
+              onAutoStart(!autoStart);
+            }}
+          >
+            Auto-start rest
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────── inline set editor
+
+type SetDto = WorkoutSessionDto['blocks'][number]['sets'][number];
+interface SetPatch {
+  weight?: number | null;
+  load_unit?: 'kg' | 'lb';
+  reps?: number | null;
+  rpe?: number | null;
+  set_type?: string;
+}
+
+/** Only the fields that changed, so unknown set types (AMRAP, cluster…) are never overwritten by an edit to reps. */
+function setPatch(from: DraftSet, to: DraftSet): SetPatch {
+  const out: SetPatch = {};
+  if (to.load_mode !== 'bodyweight_only' && (to.load !== from.load || to.unit !== from.unit)) {
+    out.weight = to.load;
+    out.load_unit = to.unit;
+  }
+  if (to.reps !== from.reps) out.reps = to.reps;
+  if (to.rpe !== from.rpe) out.rpe = to.rpe;
+  if (to.set_type !== from.set_type) out.set_type = to.set_type;
+  return out;
+}
+
+function SetEditor({
+  sessionId,
+  set,
+  exerciseName,
+  fallback,
+  onClose,
+  onDelete,
+}: {
+  sessionId: string;
+  set: SetDto;
+  exerciseName: string;
+  fallback: DraftSet;
+  onClose: () => void;
+  onDelete: () => Promise<boolean>;
+}) {
+  const toast = useToast();
+  const [initial] = useState(() => setToDraft(set, fallback));
+  const [d, setD] = useState<DraftSet>(initial);
+  const [busy, setBusy] = useState<'save' | 'delete' | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const change = setPatch(initial, d);
+  const dirty = Object.keys(change).length > 0;
+  const weighted = d.load_mode !== 'bodyweight_only';
+  const step = d.unit === 'kg' ? 2.5 : 5;
+  const patchD = (next: Partial<DraftSet>) => {
+    setD((x) => ({ ...x, ...next }));
+    setError(null);
+  };
+
+  const save = async () => {
+    if (!dirty || busy) return;
+    setBusy('save');
+    setError(null);
+    try {
+      await api.workouts.updateSet(sessionId, set.id, change);
+      const revert = setPatch(d, initial);
+      notifyDataChanged();
+      toast.push({
+        title: 'Set updated',
+        detail: `${exerciseName} · ${draftLabel(d)}`,
+        tone: 'ok',
+        undo: async () => {
+          await api.workouts.updateSet(sessionId, set.id, revert);
+          notifyDataChanged();
+        },
+      });
+      onClose();
+    } catch (cause) {
+      setError(cause);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <form
+      className="animate-enter mb-3 ml-2 mt-1 border-l-2 border-accent pl-3"
+      aria-label={`Edit ${exerciseName} set`}
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+    >
+      <div className="flex flex-wrap items-end gap-3">
+        {weighted ? (
+          <InlineStepper label={`Load (${d.unit})`} value={d.load} step={step} min={0} onChange={(load) => patchD({ load })} />
+        ) : (
+          <div>
+            <span className="label">Load</span>
+            <p className="kin flex h-11 items-center text-[26px] leading-none text-ink-2">BW</p>
+          </div>
+        )}
+        <InlineStepper label="Reps" value={d.reps} step={1} min={1} integer onChange={(reps) => patchD({ reps })} />
+        {weighted ? (
+          <Segmented
+            label="Unit"
+            size="sm"
+            value={d.unit}
+            onChange={(unit) => patchD({ unit, load: Number(roundLoad(fromKg(toKg(d.load, d.unit), unit), unit === 'kg' ? 2.5 : 5).toFixed(2)) })}
+            options={[
+              { value: 'kg', label: 'kg' },
+              { value: 'lb', label: 'lb' },
+            ]}
+          />
+        ) : null}
+      </div>
+      <div className="mt-3">
+        <span className="label">Set type</span>
+        <div role="radiogroup" aria-label="Set type" className="flex gap-1.5 overflow-x-auto pb-0.5">
+          {SET_TYPES.map((t) => (
+            <button key={t.value} type="button" role="radio" aria-checked={d.set_type === t.value} data-on={d.set_type === t.value} className="pill min-h-[44px] shrink-0 lg:min-h-[34px]" onClick={() => patchD({ set_type: t.value })}>
+              {t.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="mt-3">
+        <span className="label">RPE · tap again to clear</span>
+        <div role="radiogroup" aria-label="Rate of perceived exertion" className="flex gap-1.5 overflow-x-auto pb-0.5">
+          {RPES.map((r) => (
+            <button key={r} type="button" role="radio" aria-checked={d.rpe === r} data-on={d.rpe === r} className="pill num min-h-[44px] shrink-0 lg:min-h-[34px]" onClick={() => patchD({ rpe: d.rpe === r ? null : r })}>
+              {fmtTrim(r, 1)}
+            </button>
+          ))}
+        </div>
+      </div>
+      {error ? <InlineError error={error} /> : null}
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <button type="submit" className="btn btn-primary btn-sm tactile min-h-[44px] lg:min-h-[38px]" disabled={!dirty || busy !== null}>
+          {busy === 'save' ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} strokeWidth={3} />} Save
+        </button>
+        <button type="button" className="btn btn-quiet btn-sm min-h-[44px] lg:min-h-[38px]" disabled={busy !== null} onClick={onClose}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="btn btn-quiet btn-sm ml-auto min-h-[44px] !text-err lg:min-h-[38px]"
+          disabled={busy !== null}
+          onClick={() => {
+            setBusy('delete');
+            void onDelete().finally(() => setBusy(null));
+          }}
+        >
+          {busy === 'delete' ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />} Delete set
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function InlineStepper({ label, value, step, min, integer = false, onChange }: { label: string; value: number; step: number; min: number; integer?: boolean; onChange: (value: number) => void }) {
+  const [text, setText] = useState<string | null>(null);
+  const bump = (delta: number) => onChange(Math.max(min, Number((value + delta).toFixed(2))));
+  return (
+    <div>
+      <span className="label">{label}</span>
+      <div className="flex items-center gap-1">
+        <button type="button" className="btn btn-icon tactile !h-11 !min-h-[44px] !w-11 shrink-0" aria-label={`${label}: decrease by ${step}`} onClick={() => bump(-step)}>
+          <Minus size={15} />
+        </button>
+        <input
+          className="input input-num !h-11 !w-[76px] text-center text-[16px]"
+          inputMode={integer ? 'numeric' : 'decimal'}
+          aria-label={label}
+          value={text ?? fmtTrim(value, 2)}
+          onFocus={(e) => e.currentTarget.select()}
+          onChange={(e) => {
+            setText(e.target.value);
+            const n = toNumber(e.target.value);
+            if (n !== null && n >= min) onChange(integer ? Math.round(n) : n);
+          }}
+          onBlur={() => setText(null)}
+        />
+        <button type="button" className="btn btn-icon tactile !h-11 !min-h-[44px] !w-11 shrink-0" aria-label={`${label}: increase by ${step}`} onClick={() => bump(step)}>
+          <Plus size={15} />
+        </button>
       </div>
     </div>
   );
@@ -758,6 +1220,7 @@ function BigStepper({ label, value, step, min, integer = false, onChange, aside 
 function ExercisePicker({ picked, onPick, onClear }: { picked: Picked | null; onPick: (p: Picked) => void; onClear: () => void }) {
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
+  const [creating, setCreating] = useState<string | null>(null);
   const q = useDebounced(query.trim(), 180);
   const results = useApi(open && q.length >= 2 ? `ex:${q}` : null, (signal) => api.exercises.search(q, signal));
 
@@ -768,52 +1231,222 @@ function ExercisePicker({ picked, onPick, onClear }: { picked: Picked | null; on
           <p className="eyebrow !text-[10px] !text-accent">Exercise</p>
           <p className="truncate text-[17px] font-semibold">{picked.name}</p>
         </div>
-        <button type="button" className="btn btn-quiet btn-sm shrink-0" onClick={onClear}>
+        <button type="button" className="btn btn-quiet btn-sm min-h-[44px] shrink-0 lg:min-h-[38px]" onClick={onClear}>
           Change <ChevronDown size={13} />
         </button>
       </div>
     );
   }
+  const startCreate = (name: string) => {
+    setCreating(name);
+    setOpen(false);
+  };
   return (
-    <div className="relative">
-      <Search size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-ink-3" aria-hidden />
-      <input
-        className="input !h-12 !pl-10 text-[15px]"
-        placeholder="Search exercises — bench, squat, pull-up…"
-        aria-label="Search exercises"
-        value={query}
-        onChange={(e) => {
-          setQuery(e.target.value);
-          setOpen(true);
-        }}
-        onFocus={() => setOpen(true)}
-      />
-      {open && q.length >= 2 ? (
-        <div className="absolute inset-x-0 top-full z-30 mt-1.5 max-h-[280px] overflow-auto rounded-[4px] border border-line bg-elevated p-1.5 shadow-[var(--shadow-sheet)]">
-          {results.initial || results.loading ? <p className="px-3 py-2.5 text-[13px] text-ink-3">Searching…</p> : null}
-          {results.error && !results.data ? <LoadError error={results.error} what="exercises" onRetry={results.reload} compact /> : null}
-          {results.data && results.data.length === 0 && !results.loading ? <p className="px-3 py-2.5 text-[13px] text-ink-3">No exercise matches “{q}”.</p> : null}
-          {(results.data ?? []).map((r) => (
-            <button
-              key={r.exercise_id}
-              type="button"
-              className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left hover:bg-surface"
-              onClick={() => {
-                onPick(toPicked(r));
-                setQuery('');
-                setOpen(false);
-              }}
-            >
-              <span className="min-w-0">
-                <span className="block truncate text-[14px] font-semibold">{r.name}</span>
-                <span className="block truncate text-[11.5px] text-ink-3">{[...(r.primary_muscles ?? []), ...(r.equipment ?? [])].map((x) => x.replace(/_/g, ' ')).join(' · ') || LOAD_MODE_LABEL[r.default_load_mode]}</span>
-              </span>
-              <span className="chip shrink-0">{LOAD_MODE_LABEL[r.default_load_mode]}</span>
+    <div>
+      <div className="relative">
+        <Search size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-ink-3" aria-hidden />
+        <input
+          className="input !h-12 !pl-10 text-[15px]"
+          placeholder="Search exercises — bench, squat, pull-up…"
+          aria-label="Search exercises"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setOpen(true);
+          }}
+          onFocus={() => setOpen(true)}
+        />
+        {open && q.length >= 2 ? (
+          <div className="absolute inset-x-0 top-full z-30 mt-1.5 max-h-[300px] overflow-auto rounded-[4px] border border-line bg-elevated p-1.5 shadow-[var(--shadow-sheet)]">
+            {results.initial || results.loading ? <p className="px-3 py-2.5 text-[13px] text-ink-3">Searching…</p> : null}
+            {results.error && !results.data ? <LoadError error={results.error} what="exercises" onRetry={results.reload} compact /> : null}
+            {results.data && results.data.length === 0 && !results.loading ? <p className="px-3 py-2.5 text-[13px] text-ink-3">No exercise matches “{q}”.</p> : null}
+            {(results.data ?? []).map((r) => (
+              <button
+                key={r.exercise_id}
+                type="button"
+                className="flex min-h-[44px] w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left hover:bg-surface"
+                onClick={() => {
+                  onPick(toPicked(r));
+                  setQuery('');
+                  setOpen(false);
+                }}
+              >
+                <span className="min-w-0">
+                  <span className="block truncate text-[14px] font-semibold">{r.name}</span>
+                  <span className="block truncate text-[11.5px] text-ink-3">{[...(r.primary_muscles ?? []), ...(r.equipment ?? [])].map((x) => x.replace(/_/g, ' ')).join(' · ') || LOAD_MODE_LABEL[r.default_load_mode]}</span>
+                </span>
+                <span className="chip shrink-0">{LOAD_MODE_LABEL[r.default_load_mode]}</span>
+              </button>
+            ))}
+            {!results.initial && !results.loading ? (
+              <button type="button" className="mt-1 flex min-h-[44px] w-full items-center gap-2 rounded-xl border-t border-line px-3 py-2 text-left text-[13px] font-semibold text-accent hover:bg-surface" onClick={() => startCreate(q)}>
+                <Plus size={14} aria-hidden /> Create “{q}” as a custom exercise
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+      {creating !== null ? (
+        <CreateExercise
+          key={creating}
+          initialName={creating}
+          onCancel={() => setCreating(null)}
+          onCreated={(p) => {
+            setCreating(null);
+            setQuery('');
+            onPick(p);
+          }}
+        />
+      ) : (
+        <button type="button" className="btn btn-quiet btn-sm mt-1 min-h-[44px] !px-1.5 lg:min-h-[34px]" onClick={() => startCreate(query.trim())}>
+          <Plus size={13} aria-hidden /> Create custom exercise
+        </button>
+      )}
+    </div>
+  );
+}
+
+const CUSTOM_MUSCLES: [string, string][] = [
+  ['chest', 'Chest'],
+  ['upper_chest', 'Upper chest'],
+  ['lats', 'Lats'],
+  ['upper_back', 'Upper back'],
+  ['traps', 'Traps'],
+  ['lower_back', 'Lower back'],
+  ['front_delts', 'Front delts'],
+  ['side_delts', 'Side delts'],
+  ['rear_delts', 'Rear delts'],
+  ['biceps', 'Biceps'],
+  ['triceps', 'Triceps'],
+  ['forearms', 'Forearms'],
+  ['quadriceps', 'Quads'],
+  ['hamstrings', 'Hamstrings'],
+  ['glutes', 'Glutes'],
+  ['calves', 'Calves'],
+  ['abs', 'Abs'],
+  ['hip_flexors', 'Hip flexors'],
+  ['full_body', 'Full body'],
+];
+const CUSTOM_EQUIPMENT: [string, string][] = [
+  ['', 'None / other'],
+  ['barbell', 'Barbell'],
+  ['dumbbell', 'Dumbbell'],
+  ['machine', 'Machine'],
+  ['cable', 'Cable'],
+  ['bodyweight', 'Bodyweight'],
+  ['pull_up_bar', 'Pull-up bar'],
+  ['kettlebell', 'Kettlebell'],
+  ['ez_bar', 'EZ bar'],
+  ['trap_bar', 'Trap bar'],
+  ['smith_machine', 'Smith machine'],
+  ['band', 'Band'],
+];
+const BODYWEIGHT_EQUIPMENT = ['bodyweight', 'pull_up_bar'];
+
+function isLoadMode(v: unknown): v is LoadMode {
+  return typeof v === 'string' && MODES.some((m) => m.value === v);
+}
+
+/** Inline "+ Create custom exercise": name, primary muscle, equipment, load mode → created and picked for logging. */
+function CreateExercise({ initialName, onCreated, onCancel }: { initialName: string; onCreated: (p: Picked) => void; onCancel: () => void }) {
+  const toast = useToast();
+  const [name, setName] = useState(initialName ? titleCase(initialName) : '');
+  const [muscle, setMuscle] = useState('chest');
+  const [equipment, setEquipment] = useState('');
+  const [mode, setMode] = useState<LoadMode>('external');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const valid = name.trim().length >= 2 && name.trim().length <= 120;
+
+  const create = async () => {
+    if (!valid || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.exercises.create({ name: name.trim(), primary_muscle: muscle, load_mode: mode, ...(equipment ? { equipment } : {}) });
+      const ex = res.exercise;
+      const eq = ex.equipment ?? (equipment || null);
+      toast.push({ title: `${ex.name} created`, detail: 'Custom exercise · ready to log', tone: 'ok' });
+      notifyDataChanged();
+      onCreated({ id: ex.id, name: ex.name, mode: isLoadMode(ex.load_mode) ? ex.load_mode : mode, last: null, equipment: eq ? [eq] : null });
+    } catch (cause) {
+      setError(cause);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form
+      className="animate-enter mt-3 border-l-2 border-accent pl-3"
+      aria-label="Create a custom exercise"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void create();
+      }}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <p className="eyebrow !text-accent">Custom exercise</p>
+        <button type="button" className="btn btn-quiet btn-icon btn-sm !h-11 !min-h-[44px] !w-11 lg:!h-9 lg:!min-h-[36px] lg:!w-9" aria-label="Cancel creating an exercise" onClick={onCancel}>
+          <X size={15} />
+        </button>
+      </div>
+      <label className="mt-2 block">
+        <span className="label">Name</span>
+        <input className="input min-h-[44px]" value={name} maxLength={120} placeholder="e.g. Landmine press" autoFocus onChange={(e) => setName(e.target.value)} />
+      </label>
+      <div className="mt-2.5 grid grid-cols-1 gap-2.5 min-[420px]:grid-cols-2">
+        <label className="block">
+          <span className="label">Primary muscle</span>
+          <select className="input min-h-[44px]" value={muscle} onChange={(e) => setMuscle(e.target.value)}>
+            {CUSTOM_MUSCLES.map(([v, l]) => (
+              <option key={v} value={v}>
+                {l}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="block">
+          <span className="label">Equipment</span>
+          <select
+            className="input min-h-[44px]"
+            value={equipment}
+            onChange={(e) => {
+              const next = e.target.value;
+              setEquipment(next);
+              if (BODYWEIGHT_EQUIPMENT.includes(next) && mode === 'external') setMode('bodyweight_only');
+              else if (next && !BODYWEIGHT_EQUIPMENT.includes(next) && mode === 'bodyweight_only') setMode('external');
+            }}
+          >
+            {CUSTOM_EQUIPMENT.map(([v, l]) => (
+              <option key={v || 'none'} value={v}>
+                {l}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="mt-2.5">
+        <span className="label">Load mode</span>
+        <div role="radiogroup" aria-label="Load mode" className="flex gap-1.5 overflow-x-auto pb-0.5">
+          {MODES.map((m) => (
+            <button key={m.value} type="button" role="radio" aria-checked={mode === m.value} data-on={mode === m.value} className="pill min-h-[44px] shrink-0 lg:min-h-[34px]" onClick={() => setMode(m.value)} title={LOAD_MODE_LABEL[m.value]}>
+              {m.label}
             </button>
           ))}
         </div>
-      ) : null}
-    </div>
+      </div>
+      {error ? <InlineError error={error} /> : null}
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="submit" className="btn btn-primary btn-sm tactile min-h-[44px] lg:min-h-[38px]" disabled={!valid || busy}>
+          {busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />} Create &amp; log
+        </button>
+        <button type="button" className="btn btn-quiet btn-sm min-h-[44px] lg:min-h-[38px]" disabled={busy} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
   );
 }
 

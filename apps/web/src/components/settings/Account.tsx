@@ -1,7 +1,7 @@
 'use client';
 
 import type { SettingsDto } from '@cadence/contracts';
-import { Check, Copy, Loader2, Trash2, UserPlus } from 'lucide-react';
+import { Check, Copy, Download, Loader2, Share, Trash2, UserPlus } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useId, useState, type ReactNode } from 'react';
 import { api, ApiError, type InviteCreatedDto, type InviteDto, type ManagedUserDto } from '../../lib/client/api';
@@ -9,6 +9,7 @@ import { fmtDate, fmtRelative, localDate } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
 import { useToast } from '../ui/Toast';
 import { cx, Field, InlineError, LoadError, Segmented, SkeletonRows } from '../ui/kit';
+import { useInstallPrompt } from './install';
 
 /** Copies text and confirms in place. */
 export function CopyButton({ text, label = 'Copy', className }: { text: string; label?: string; className?: string }) {
@@ -286,6 +287,83 @@ function PasswordForm({ onDone }: { onDone: () => void }) {
         </button>
       </div>
     </InlineForm>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────── install on a phone
+
+const IOS_STEPS: ReactNode[] = [
+  <>
+    Open this page in <strong className="font-semibold text-ink">Safari</strong>.
+  </>,
+  <>
+    Tap the <strong className="font-semibold text-ink">Share</strong> button <Share size={13} className="mx-0.5 inline align-[-2px] text-ink-2" aria-hidden /> in the toolbar.
+  </>,
+  <>
+    Choose <strong className="font-semibold text-ink">Add to Home Screen</strong>, then <strong className="font-semibold text-ink">Add</strong>.
+  </>,
+];
+
+/**
+ * Puts Tidemark on a Home Screen. Chromium browsers (Android, and Chrome or Edge on a computer) hand over a
+ * native prompt, so that is one tap; Safari on iPhone and iPad has no such prompt, so the three steps are spelled
+ * out. The block for the device in hand comes first.
+ */
+export function InstallPanel() {
+  const toast = useToast();
+  const installer = useInstallPrompt();
+  const [busy, setBusy] = useState(false);
+
+  const install = async () => {
+    setBusy(true);
+    const outcome = await installer.install();
+    setBusy(false);
+    if (outcome === 'accepted') toast.push({ title: 'Tidemark installed', detail: 'Open it from your Home Screen', tone: 'ok' });
+    else if (outcome === 'unavailable') toast.push({ title: "The browser didn't offer an install", detail: 'Use its menu: Install app, or Add to Home screen.', tone: 'attn' });
+  };
+
+  const chromium = (
+    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2.5 py-4">
+      <div className="min-w-0">
+        <p className="text-[13.5px] font-medium text-ink">Android, and Chrome or Edge on a computer</p>
+        <p className="mt-0.5 max-w-[58ch] text-[12px] leading-snug text-ink-3">
+          {installer.canInstall ? 'One tap. Tidemark then opens full screen from your Home Screen or dock.' : 'No Install button here? Open the browser menu (⋮) and choose Install app or Add to Home screen.'}
+        </p>
+      </div>
+      <button type="button" className="btn btn-primary tactile shrink-0" disabled={!installer.canInstall || busy} onClick={() => void install()}>
+        {busy ? <Loader2 size={14} className="animate-spin" /> : <Download size={15} />} Install
+      </button>
+    </div>
+  );
+
+  const ios = (
+    <div className="py-4">
+      <p className="text-[13.5px] font-medium text-ink">iPhone and iPad</p>
+      <ol className="mt-2.5 space-y-2">
+        {IOS_STEPS.map((step, i) => (
+          <li key={i} className="flex gap-3 text-[12.5px] leading-snug text-ink-3">
+            <span className="num w-4 shrink-0 font-semibold text-accent-ink" aria-hidden>
+              {i + 1}
+            </span>
+            <span className="min-w-0">{step}</span>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+
+  return (
+    <div>
+      {installer.installed ? (
+        <p className="mb-1 flex items-center gap-2 text-[12.5px] font-medium text-ink-2">
+          <Check size={14} className="text-ok" aria-hidden /> Installed on this device.
+        </p>
+      ) : null}
+      <div className="divide-y divide-line [&>*:first-child]:pt-0 [&>*:last-child]:pb-0">
+        {installer.platform === 'ios' ? ios : chromium}
+        {installer.platform === 'ios' ? chromium : ios}
+      </div>
+    </div>
   );
 }
 

@@ -227,13 +227,16 @@ export function createAppContainer(options: AppContainerOptions = {}): AppContai
   const base: AppDeps = { db, config, keyring: buildKeyring(config), off: buildOff(config), now };
   const deps: CommandDeps = { ...base, breakers };
   const oauthStore = new PgOAuthStore(db);
-  const oauth = new OAuthService({ publicUrl: config.publicUrl, resourcePath: '/api/mcp', dcrMode: 'open', now, newId: () => uuidv7(now().getTime()) }, { store: oauthStore, rateLimiter });
+  const oauth = new OAuthService({ publicUrl: config.publicUrl, resourcePath: '/api/mcp', resourceName: 'Tidemark', dcrMode: 'open', now, newId: () => uuidv7(now().getTime()) }, { store: oauthStore, rateLimiter });
   const mcp = createMcpHttpHandler({
     oauth,
     executor: new McpToolExecutor(base),
     rateLimiter,
-    allowedOrigins: [new URL(config.publicUrl).origin],
-    ...(options.mcpJsonResponse ? { enableJsonResponse: true } : {}),
+    allowedOrigins: [
+      new URL(config.publicUrl).origin, 'https://chatgpt.com', 'https://chat.openai.com', 'https://claude.ai',
+      ...(process.env.CADENCE_MCP_ALLOWED_ORIGINS ?? '').split(',').map((origin) => origin.trim()).filter(Boolean),
+    ],
+    enableJsonResponse: Boolean(process.env.VERCEL) || options.mcpJsonResponse === true,
   });
   const auth = new AuthService(db, config, now);
   const googleAuth = new GoogleAuthService({

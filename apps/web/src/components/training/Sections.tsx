@@ -1,6 +1,6 @@
 'use client';
 
-import { ArrowLeft, ArrowRight, Calendar, ChevronRight, Copy, Loader2, Pencil, Play, Plus, Trash2, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Bookmark, Calendar, ChevronRight, Copy, Loader2, Pencil, Play, Plus, Trash2, X } from 'lucide-react';
 import { useId, useMemo, useState, type CSSProperties } from 'react';
 import type { WorkoutSessionDto } from '@cadence/contracts';
 import { api, notifyDataChanged, type TrainingOverviewDto } from '../../lib/client/api';
@@ -17,6 +17,7 @@ import { useToast } from '../ui/Toast';
 import { cx, EmptyState, Field, InlineError, LoadError, Sheet, SkeletonRows } from '../ui/kit';
 import { CycleWheel } from './CycleWheel';
 import { MuscleMap } from './MuscleMap';
+import { SaveTemplateInline, useSavedTemplates, type SavedTemplateRef } from './SessionRecap';
 
 type Template = NonNullable<TrainingOverviewDto['template']>;
 type TemplateDay = Template['days'][number];
@@ -49,6 +50,10 @@ export function StartCard({ overview, onStarted }: { overview: TrainingOverviewD
   const planned = day ? plannedOf(day) : [];
   const lastDone = overview.recent_sessions.find((s) => s.status === 'completed') ?? null;
   const isBackdated = workoutDate !== today;
+  const saved = useSavedTemplates(overview);
+  const splitDays = (overview.template?.days ?? []).filter((d) => d.id !== next?.template_day_id).sort((a, b) => a.cycle_position - b.cycle_position);
+  const savedInput = (t: SavedTemplateRef): Parameters<typeof api.workouts.start>[0] | null =>
+    t.template_day_id ? { template_day_id: t.template_day_id } : t.source_session_id ? { clone_session_id: t.source_session_id } : null;
 
   const start = async (key: string, input: Parameters<typeof api.workouts.start>[0], title: string) => {
     setBusy(key);
@@ -123,6 +128,42 @@ export function StartCard({ overview, onStarted }: { overview: TrainingOverviewD
               {busy === 'open' ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />} Open session
             </button>
           </div>
+
+          {splitDays.length > 0 || saved.length > 0 ? (
+            <div className="mt-5 border-t border-line pt-4">
+              <p className="eyebrow !text-[10px]">Quick start</p>
+              <div className="-mx-5 mt-2 flex gap-1.5 overflow-x-auto px-5 pb-1 sm:-mx-7 sm:px-7" role="group" aria-label="Quick start a split day or saved template">
+                {splitDays.map((d) => (
+                  <button
+                    key={d.id}
+                    type="button"
+                    className="pill tactile min-h-[44px] shrink-0 whitespace-nowrap"
+                    disabled={busy !== null}
+                    title={`${overview.template?.name ?? 'Rotation'} · ${d.focus ?? 'No focus set'}`}
+                    onClick={() => void start(`day:${d.id}`, { template_day_id: d.id }, `${d.name} started`)}
+                  >
+                    {busy === `day:${d.id}` ? <Loader2 size={13} className="animate-spin" /> : <span className="num opacity-60">{d.cycle_position}</span>} {d.name}
+                  </button>
+                ))}
+                {splitDays.length > 0 && saved.length > 0 ? <span className="mx-1 h-6 w-px shrink-0 self-center bg-line" aria-hidden /> : null}
+                {saved.map((t) => {
+                  const input = savedInput(t);
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      className="pill tactile min-h-[44px] shrink-0 whitespace-nowrap border-dashed"
+                      disabled={busy !== null || input === null}
+                      title={input === null ? 'This template has no session to start from yet' : `Start “${t.name}”`}
+                      onClick={() => input && void start(`tpl:${t.id}`, input, `${t.name} started`)}
+                    >
+                      {busy === `tpl:${t.id}` ? <Loader2 size={13} className="animate-spin" /> : <Bookmark size={13} aria-hidden />} {t.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
         </div>
 
         <div className="min-w-0 bg-bg px-5 py-6 sm:px-7 md:col-span-5">
@@ -584,9 +625,23 @@ function RotationForm({ template, onClose }: { template: Template | null; onClos
 
 const FLAG_ORDER: PrFlagKind[] = ['e1rm', 'load', 'reps_at_load', 'volume'];
 
-export function TrophyShelf({ overview, filter, onClearFilter }: { overview: TrainingOverviewDto; filter: Muscle | null; onClearFilter?: () => void }) {
+type PrGroup = { id: string; name: string; records: TrainingOverviewDto['personal_records']; latest: string };
+
+export function TrophyShelf({
+  overview,
+  filter,
+  onClearFilter,
+  onStarted,
+}: {
+  overview: TrainingOverviewDto;
+  filter: Muscle | null;
+  onClearFilter?: () => void;
+  onStarted?: (sessionId: string) => void;
+}) {
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [inspectedId, setInspectedId] = useState<string | null>(null);
   const groups = useMemo(() => {
-    const byExercise = new Map<string, { id: string; name: string; records: TrainingOverviewDto['personal_records']; latest: string }>();
+    const byExercise = new Map<string, PrGroup>();
     for (const pr of overview.personal_records) {
       const entry = byExercise.get(pr.exercise_id) ?? { id: pr.exercise_id, name: pr.exercise_name, records: [], latest: pr.achieved_on };
       entry.records.push(pr);
@@ -618,32 +673,49 @@ export function TrophyShelf({ overview, filter, onClearFilter }: { overview: Tra
     );
   }
 
+  const openGroup = openId ? (groups.find((g) => g.id === openId) ?? null) : null;
+  const inspectedSummary = inspectedId ? (overview.recent_sessions.find((s) => s.id === inspectedId) ?? null) : null;
+
   return (
     <div className="grid gap-x-8 gap-y-7 sm:grid-cols-2 lg:grid-cols-3">
       {shown.map((g) => {
         const trend = overview.e1rm_trends?.find((t) => t.exercise_id === g.id)?.points ?? [];
         const best = g.records.find((r) => r.flag === 'e1rm') ?? g.records[0];
         return (
-          <article key={g.id} className="min-w-0 border-t border-line pt-4">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <h4 className="truncate text-[14.5px] font-semibold text-ink">{g.name}</h4>
-                <p className="text-[11.5px] text-ink-3">{g.latest ? `Latest ${fmtDate(g.latest)}` : 'No record yet'}</p>
-              </div>
-              <div className="flex shrink-0 -space-x-1">
-                {FLAG_ORDER.filter((flag) => g.records.some((r) => r.flag === flag)).map((flag) => (
-                  <span key={flag} title={PR_LABEL[flag]}>
-                    <PrMedal flag={flag} size={24} active />
+          <article key={g.id} className="min-w-0 border-t border-line pt-2.5">
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              className="tactile -mx-2 block min-h-[44px] w-[calc(100%+1rem)] rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-surface/65"
+              onClick={() => setOpenId(g.id)}
+            >
+              <span className="flex items-start justify-between gap-2">
+                <span className="min-w-0">
+                  <span className="block truncate text-[14.5px] font-semibold text-ink">{g.name}</span>
+                  <span className="block text-[11.5px] text-ink-3">{g.latest ? `Latest ${fmtDate(g.latest)}` : 'No record yet'}</span>
+                </span>
+                <span className="flex shrink-0 -space-x-1">
+                  {FLAG_ORDER.filter((flag) => g.records.some((r) => r.flag === flag)).map((flag) => (
+                    <span key={flag} title={PR_LABEL[flag]}>
+                      <PrMedal flag={flag} size={24} active />
+                    </span>
+                  ))}
+                </span>
+              </span>
+              {best ? (
+                <span className="mt-2 block text-[26px] font-semibold leading-none text-ink">
+                  <span className="num" title={best.flag === 'e1rm' ? 'Estimated one-rep max (Epley)' : undefined}>
+                    {best.flag === 'e1rm' ? '~' : ''}
+                    {fmtTrim(best.value, best.unit === 'reps' ? 0 : 1)}
+                    <span className="ml-1 text-[13px] font-normal text-ink-3">{best.unit}</span>
                   </span>
-                ))}
-              </div>
-            </div>
-            {best ? (
-              <p className="mt-2 text-[26px] font-semibold leading-none text-ink">
-                <Num value={best.value} decimals={best.unit === 'reps' ? 0 : 1} unit={best.unit} estimated={best.flag === 'e1rm'} why="Estimated one-rep max (Epley)" />
-                <span className="ml-2 text-[11px] font-medium uppercase tracking-[0.1em] text-ink-3">{PR_LABEL[best.flag]}</span>
-              </p>
-            ) : null}
+                  <span className="ml-2 text-[11px] font-medium uppercase tracking-[0.1em] text-ink-3">{PR_LABEL[best.flag]}</span>
+                </span>
+              ) : null}
+              <span className="mt-1.5 inline-flex items-center gap-0.5 text-[11.5px] font-medium text-ink-3">
+                Best sets &amp; history <ChevronRight size={12} aria-hidden />
+              </span>
+            </button>
             <E1rmSpark points={trend} name={g.name} />
             {g.records.length > 1 ? (
               <ul className="mt-2.5 flex flex-wrap gap-1.5">
@@ -659,7 +731,143 @@ export function TrophyShelf({ overview, filter, onClearFilter }: { overview: Tra
           </article>
         );
       })}
+      <PrDetailSheet
+        group={openGroup}
+        overview={overview}
+        onClose={() => setOpenId(null)}
+        onOpenSession={(id) => {
+          setOpenId(null);
+          setInspectedId(id);
+        }}
+      />
+      <SessionInspectorSheet
+        sessionId={inspectedId}
+        fallbackTitle={inspectedSummary?.title ?? 'Session'}
+        fallbackDate={inspectedSummary?.local_date ?? null}
+        hasActiveSession={overview.active_session !== null}
+        onClose={() => setInspectedId(null)}
+        onStarted={onStarted}
+      />
     </div>
+  );
+}
+
+type SessionSetDto = WorkoutSessionDto['blocks'][number]['sets'][number];
+
+/** One exercise's records, each resolved to the set that earned it (weight × reps, e1RM, date) with a jump to its session. */
+function PrDetailSheet({
+  group,
+  overview,
+  onClose,
+  onOpenSession,
+}: {
+  group: PrGroup | null;
+  overview: TrainingOverviewDto;
+  onClose: () => void;
+  onOpenSession: (sessionId: string) => void;
+}) {
+  const records = group ? [...group.records].sort((a, b) => FLAG_ORDER.indexOf(a.flag) - FLAG_ORDER.indexOf(b.flag)) : [];
+  const dates = new Set(records.map((r) => r.achieved_on));
+  const ids = overview.recent_sessions.filter((s) => s.status === 'completed' && dates.has(s.local_date)).slice(0, 6).map((s) => s.id);
+  const detail = useApi(group && ids.length > 0 ? `pr-sets:${ids.join(',')}` : null, (signal) => Promise.all(ids.map((id) => api.workouts.get(id, signal))));
+  const bySet = useMemo(() => {
+    const out = new Map<string, { session: WorkoutSessionDto; set: SessionSetDto }>();
+    for (const session of detail.data ?? []) for (const block of session.blocks) for (const set of block.sets) out.set(set.id, { session, set });
+    return out;
+  }, [detail.data]);
+  const trend = group ? (overview.e1rm_trends?.find((t) => t.exercise_id === group.id)?.points ?? []) : [];
+  const history = [...trend].reverse().slice(0, 10);
+  const best = records.find((r) => r.flag === 'e1rm') ?? records[0];
+
+  return (
+    <Sheet open={group !== null} onClose={onClose} eyebrow="Personal records" title={group?.name ?? 'Records'} width={540}>
+      {group ? (
+        <div className="space-y-6">
+          {best ? (
+            <div className="border-y border-line py-4">
+              <p className="eyebrow !text-[10px]">{PR_LABEL[best.flag]}</p>
+              <p className="mt-1 text-[34px] font-semibold leading-none text-ink">
+                <Num value={best.value} decimals={best.unit === 'reps' ? 0 : 1} unit={best.unit} estimated={best.flag === 'e1rm'} why="Estimated one-rep max (Epley)" />
+              </p>
+              <p className="mt-1.5 text-[12px] text-ink-3">Set {fmtDate(best.achieved_on, { year: true })}</p>
+            </div>
+          ) : null}
+
+          <section>
+            <p className="eyebrow">Best sets</p>
+            {records.length === 0 ? (
+              <p className="mt-1.5 text-[13px] text-ink-3">No marks yet — the e1RM trend below comes from your logged sets.</p>
+            ) : (
+              <ul className="mt-2 divide-y divide-line border-y border-line">
+                {records.map((r) => {
+                  const hit = bySet.get(r.set_id);
+                  return (
+                    <li key={`${r.flag}-${r.set_id}`} className="flex items-center gap-3 py-2.5">
+                      <PrMedal flag={r.flag} size={22} active />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-baseline gap-x-2">
+                          <span className="text-[13.5px] font-semibold text-ink">{PR_LABEL[r.flag]}</span>
+                          <span className="num text-[13.5px] text-ink">
+                            {r.flag === 'e1rm' ? '~' : ''}
+                            {fmtTrim(r.value, r.unit === 'reps' ? 0 : 1)} {r.unit}
+                          </span>
+                          <span className="num text-[11.5px] text-ink-3">{fmtDate(r.achieved_on)}</span>
+                        </span>
+                        <span className="num block text-[12.5px] text-ink-2">
+                          {hit ? (
+                            <>
+                              {describeLoad(hit.set.load_mode, hit.set.input_load, hit.set.input_unit)} × {hit.set.reps ?? '—'}
+                              {hit.set.e1rm_kg !== null ? <span className="text-ink-3"> · e1RM ~{fmtTrim(hit.set.e1rm_kg, 1)} kg</span> : null}
+                            </>
+                          ) : detail.loading ? (
+                            <span className="text-ink-3">Loading the set…</span>
+                          ) : (
+                            <span className="text-ink-3" title="The set is in a session older than the recent list">— set details not in recent sessions</span>
+                          )}
+                        </span>
+                      </span>
+                      {hit ? (
+                        <button type="button" className="btn btn-quiet btn-sm min-h-[44px] shrink-0" onClick={() => onOpenSession(hit.session.id)}>
+                          Session <ChevronRight size={13} aria-hidden />
+                        </button>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+
+          <section>
+            <p className="eyebrow">e1RM history</p>
+            {history.length === 0 ? (
+              <p className="mt-1.5 text-[13px] text-ink-3">No e1RM history yet.</p>
+            ) : (
+              <ol className="mt-2 divide-y divide-line border-y border-line">
+                {history.map((p, i) => {
+                  const prev = history[i + 1];
+                  const delta = prev ? p.e1rm_kg - prev.e1rm_kg : null;
+                  return (
+                    <li key={`${p.date}-${i}`} className="flex items-baseline justify-between gap-3 py-2 text-[13px]">
+                      <span className="text-ink-2">{fmtDate(p.date, { year: true })}</span>
+                      <span className="num flex items-baseline gap-3">
+                        {delta !== null && Math.abs(delta) >= 0.05 ? (
+                          <span className={cx('text-[11.5px]', delta > 0 ? 'text-ok' : 'text-ink-3')}>
+                            {delta > 0 ? '+' : '−'}
+                            {fmtTrim(Math.abs(delta), 1)}
+                          </span>
+                        ) : null}
+                        <span className="font-semibold text-ink">~{fmtTrim(p.e1rm_kg, 1)} kg</span>
+                      </span>
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
+          </section>
+        </div>
+      ) : null}
+    </Sheet>
   );
 }
 
@@ -966,6 +1174,13 @@ function SessionInspectorSheet({
                 <p className="num text-[11.5px] font-semibold uppercase tracking-[0.08em] text-ink-3">Session RPE {fmtTrim(session.session_rpe, 1)}</p>
               ) : null}
               {session.notes ? <p className={session.session_rpe !== null ? 'mt-1' : undefined}>{session.notes}</p> : null}
+            </div>
+          ) : null}
+
+          {session.status === 'completed' ? (
+            <div>
+              <SaveTemplateInline key={session.id} session={session} />
+              <p className="mt-1.5 text-[11.5px] text-ink-3">Saved templates appear in Quick start.</p>
             </div>
           ) : null}
 

@@ -73,7 +73,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await pool?.end();
   if (admin) {
-    await admin.query(`DROP DATABASE IF EXISTS ${testDbName} WITH (FORCE)`);
+    await admin.query(`DROP DATABASE IF EXISTS ${testDbName}`);
     await admin.end();
   }
 }, 60_000);
@@ -505,7 +505,7 @@ describe('catalog-only seed (production-safe)', () => {
 
   afterAll(async () => {
     await cPool?.end();
-    await admin.query(`DROP DATABASE IF EXISTS ${catalogDb} WITH (FORCE)`);
+    await admin.query(`DROP DATABASE IF EXISTS ${catalogDb}`);
   }, 60_000);
 
   it('seeds global foods and exercises with ZERO users, on a size-1 pool, and is idempotent', async () => {

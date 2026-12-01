@@ -293,6 +293,22 @@ export interface HydrationDay {
   entries: HydrationEntry[];
 }
 
+/** One day of water exactly as `GET|POST /hydration` answers it. */
+export interface HydrationDayDto {
+  date: string;
+  total_ml: number;
+  target_ml: number;
+  entries: Array<{ id: string; ml: number; at: string }>;
+}
+
+/** `POST /hydration`: add a delta, set the day's total outright, and/or change the daily target. */
+export interface HydrationUpdateInput {
+  date?: string;
+  add_ml?: number;
+  set_total_ml?: number;
+  target_ml?: number;
+}
+
 export interface CustomFoodInput {
   name: string;
   brand?: string;
@@ -334,6 +350,47 @@ export interface TemplatePatch {
   advance?: 'next' | 'previous';
   set_next_cycle_position?: number;
   days?: TemplateInput['days'];
+}
+
+/** `GET /workouts/previous-sets`: the most recent completed session's sets, per requested exercise id. */
+export interface PreviousSetsDto {
+  by_exercise: Record<
+    string,
+    {
+      session_id: string;
+      local_date: string;
+      sets: Array<{ set_index: number; weight_kg: number | null; reps: number | null; rpe: number | null; set_type: string }>;
+    }
+  >;
+}
+
+/** `PATCH /workouts/:id/sets/:setId`. Omitted fields are left alone; `null` clears a value. */
+export interface SetUpdateInput {
+  /** In `load_unit` (kilograms when omitted). Send this or `weight_kg`, never both. */
+  weight?: number | null;
+  load_unit?: 'kg' | 'lb';
+  weight_kg?: number | null;
+  reps?: number | null;
+  rpe?: number | null;
+  set_type?: string;
+  notes?: string | null;
+  is_completed?: boolean;
+}
+
+export interface CustomExerciseInput {
+  name: string;
+  primary_muscle: string;
+  equipment?: string | string[];
+  movement_pattern?: string;
+  load_mode?: string;
+}
+
+export interface ExerciseCreatedDto {
+  exercise: { id: string; name: string; primary_muscle: string; load_mode?: string; equipment?: string | null };
+}
+
+export interface TemplateSavedDto {
+  template: { id: string; name: string };
 }
 
 /** Default model connection per purpose, as `SettingsDto.model_defaults` reports it. */
@@ -451,6 +508,42 @@ export interface CalendarMonthDto {
   days: CalendarDayDto[];
 }
 
+// ─────────────────────────────────────────────────────────────── streaks & consistency
+
+export interface StreakDayDto {
+  date: string;
+  has_meal: boolean;
+  has_workout: boolean;
+  has_cardio: boolean;
+  has_weigh_in: boolean;
+  /** Anything at all was logged on this day. */
+  active: boolean;
+  kcal: number | null;
+  protein_g: number | null;
+}
+
+export interface StreaksSummaryDto {
+  logging_streak_days: number;
+  longest_logging_streak_days: number;
+  logged_today: boolean;
+  /** A streak is running but nothing is logged today yet. */
+  streak_at_risk: boolean;
+  nutrition_streak_days: number;
+  longest_nutrition_streak_days: number;
+  protein_streak_days: number;
+  training_weeks_streak: number;
+  sessions_this_week: number;
+  sessions_target: number | null;
+  weigh_in_days_7d: number;
+  active_days_30d: number;
+  last_7_days: StreakDayDto[];
+}
+
+/** `GET /today`. `streaks` is optional so an older server still renders. */
+export type TodayView = TodayDashboardDto & { streaks?: StreaksSummaryDto };
+/** `GET /calendar`. `streaks` is optional so an older server still renders. */
+export type CalendarView = CalendarMonthDto & { streaks?: StreaksSummaryDto };
+
 export type ConsentType = 'external_ai_transmission' | 'remote_stt' | 'remote_vision' | 'tts';
 
 export interface ConsentStatusDto {
@@ -531,7 +624,11 @@ export interface VisionAnalysisDto {
 /** A connection purpose as newer servers know it (`vision` joined `chat` / `stt` / `tts`). */
 export type ModelPurpose = 'chat' | 'stt' | 'tts' | 'vision';
 export type ModelConnection = Omit<ModelConnectionDto, 'purpose'> & { purpose: ModelPurpose };
-export type ModelConnectionInput = Omit<ModelConnectionUpsertDto, 'purpose'> & { purpose: ModelPurpose };
+export type ModelConnectionInput = Omit<ModelConnectionUpsertDto, 'purpose' | 'scope'> & {
+  purpose: ModelPurpose;
+  /** `instance` shares the connection with every account; only an owner or admin may create one. Default `user`. */
+  scope?: 'user' | 'instance';
+};
 
 export interface PasswordChangeInput {
   /** Omitted only by accounts that have no password yet (e.g. Google sign-in). */
@@ -779,8 +876,8 @@ function normaliseHydration(data: unknown, date: string): HydrationDay {
   const rec = isRecord(data) ? data : {};
   const entries = asList<Record<string, unknown>>(data, 'entries', 'logs').map((e, i) => ({
     id: typeof e.id === 'string' ? e.id : `h${i}`,
-    amount_ml: typeof e.amount_ml === 'number' ? e.amount_ml : typeof e.volume_ml === 'number' ? e.volume_ml : 0,
-    logged_at: typeof e.logged_at === 'string' ? e.logged_at : '',
+    amount_ml: typeof e.amount_ml === 'number' ? e.amount_ml : typeof e.ml === 'number' ? e.ml : typeof e.volume_ml === 'number' ? e.volume_ml : 0,
+    logged_at: typeof e.logged_at === 'string' ? e.logged_at : typeof e.at === 'string' ? e.at : '',
     kind: typeof e.kind === 'string' ? e.kind : null,
   }));
   const total =
@@ -795,6 +892,19 @@ function normaliseHydration(data: unknown, date: string): HydrationDay {
     potassium_mg: mg('potassium_mg'),
     magnesium_mg: mg('magnesium_mg'),
     entries,
+  };
+}
+
+/** The fallback daily target when a server omits one (the same reference the gauge draws against). */
+const HYDRATION_TARGET_ML = 2500;
+
+function toHydrationDto(data: unknown, date: string): HydrationDayDto {
+  const day = normaliseHydration(data, date);
+  return {
+    date: day.date,
+    total_ml: day.total_ml,
+    target_ml: day.target_ml ?? HYDRATION_TARGET_ML,
+    entries: day.entries.map((e) => ({ id: e.id, ml: e.amount_ml, at: e.logged_at })),
   };
 }
 
@@ -852,11 +962,11 @@ export const api = {
     },
   },
 
-  today: (date: string, signal?: AbortSignal) => request<TodayDashboardDto>('GET', '/today', { query: { date }, signal }),
+  today: (date: string, signal?: AbortSignal) => request<TodayView>('GET', '/today', { query: { date }, signal }),
 
   calendar: {
     /** `month` is `YYYY-MM`; omitted, the server answers for the month containing its `today`. */
-    month: (month?: string, signal?: AbortSignal) => request<CalendarMonthDto>('GET', '/calendar', { query: { month }, signal }),
+    month: (month?: string, signal?: AbortSignal) => request<CalendarView>('GET', '/calendar', { query: { month }, signal }),
   },
 
   consents: {
@@ -921,10 +1031,21 @@ export const api = {
       normaliseHydration(await request<unknown>('GET', '/hydration', { query: { date }, signal }), date),
     add: (date: string, amount_ml: number, kind: 'water' | 'electrolyte' = 'water') =>
       queueable<unknown>('hydration', `${kind === 'electrolyte' ? 'Electrolytes' : 'Water'} +${amount_ml} ml`, 'POST', '/hydration', {
-        logged_date: date,
-        amount_ml,
+        date,
+        add_ml: amount_ml,
         ...(kind === 'electrolyte' ? { kind } : {}),
       }),
+    /**
+     * Add water, set the day's total, or change the target. Only a plain `+N ml` queues offline: an absolute
+     * total or a new target is only correct against the live day, so those fail instead of replaying later.
+     */
+    update: async (input: HydrationUpdateInput): Promise<HydrationDayDto | Queued> => {
+      const addOnly = input.add_ml !== undefined && input.add_ml > 0 && input.set_total_ml === undefined && input.target_ml === undefined;
+      const res = addOnly
+        ? await queueable<unknown>('hydration', `Water +${input.add_ml} ml`, 'POST', '/hydration', input)
+        : await request<unknown>('POST', '/hydration', { body: input });
+      return isQueued(res) ? res : toHydrationDto(res, input.date ?? '');
+    },
   },
 
   goals: {
@@ -942,6 +1063,8 @@ export const api = {
   exercises: {
     search: async (query: string, signal?: AbortSignal) =>
       asList<ExerciseSearchResult>(await request<unknown>('GET', '/exercises', { query: { query, limit: 25 }, signal }), 'exercises'),
+    /** A custom exercise owned by this account. */
+    create: (body: CustomExerciseInput) => request<ExerciseCreatedDto>('POST', '/exercises', { body }),
   },
 
   workouts: {
@@ -950,6 +1073,20 @@ export const api = {
     addSets: (id: string, sets: SetInput[]) =>
       queueable<SetsLoggedDto>('sets', `${sets.length} set${sets.length === 1 ? '' : 's'}`, 'POST', `/workouts/${id}/sets`, { sets }),
     removeSet: (id: string, setId: string) => request<WorkoutSessionDto>('DELETE', `/workouts/${id}/sets/${setId}`),
+    /** What was done last time, per exercise: the ghost numbers beside a new set. Unknown ids are simply absent. */
+    previousSets: async (exerciseIds: string[], signal?: AbortSignal): Promise<PreviousSetsDto> => {
+      const ids = [...new Set(exerciseIds.filter(Boolean))];
+      if (ids.length === 0) return { by_exercise: {} };
+      const res = await request<Partial<PreviousSetsDto> | null>('GET', '/workouts/previous-sets', { query: { exercise_ids: ids.join(',') }, signal });
+      return { by_exercise: res?.by_exercise ?? {} };
+    },
+    updateSet: (workoutId: string, setId: string, body: SetUpdateInput) =>
+      request<WorkoutSessionDto>('PATCH', `/workouts/${encodeURIComponent(workoutId)}/sets/${encodeURIComponent(setId)}`, { body }),
+    /** Answers with the session as it stands after the set is gone. */
+    deleteSet: (workoutId: string, setId: string) =>
+      request<WorkoutSessionDto>('DELETE', `/workouts/${encodeURIComponent(workoutId)}/sets/${encodeURIComponent(setId)}`),
+    saveAsTemplate: (workoutId: string, body: { name: string; description?: string }) =>
+      request<TemplateSavedDto>('POST', `/workouts/${encodeURIComponent(workoutId)}/save-template`, { body }),
     finish: (id: string, input: { action?: 'finish' | 'abandon' | 'reopen'; session_rpe?: number; notes?: string } = {}) =>
       request<WorkoutFinishedDto>('POST', `/workouts/${id}/finish`, { body: { action: 'finish', ...input } }),
   },
@@ -1029,7 +1166,9 @@ export const api = {
 
   models: {
     list: async (signal?: AbortSignal) => asList<ModelConnection>(await request<unknown>('GET', '/models', { signal }), 'models', 'connections'),
-    create: (input: ModelConnectionInput) => request<ModelConnection>('POST', '/models', { body: input }),
+    /** `scope: 'instance'` (owner or admin only) shares the connection with every account; `user` is the default and is not sent. */
+    create: ({ scope, ...input }: ModelConnectionInput) =>
+      request<ModelConnection>('POST', '/models', { body: scope === 'instance' ? { ...input, scope } : input }),
     update: (id: string, patch: ModelConnectionPatch) => request<ModelConnection>('PATCH', `/models/${id}`, { body: patch }),
     remove: (id: string) => request<unknown>('DELETE', '/models', { query: { id } }),
     probe: (id: string) => request<ProbeResultDto>('POST', `/models/${id}/probe`, { body: {} }),

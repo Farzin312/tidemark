@@ -132,7 +132,7 @@ afterAll(async () => {
   await container?.close();
   await pool?.end();
   if (admin) {
-    await admin.query(`DROP DATABASE IF EXISTS ${testDbName} WITH (FORCE)`);
+    await admin.query(`DROP DATABASE IF EXISTS ${testDbName}`);
     await admin.end();
   }
 }, 60_000);

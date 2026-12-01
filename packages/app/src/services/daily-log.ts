@@ -9,7 +9,7 @@ import type { ActorContext } from '../core';
 import { audit, getPreferenceValue, getProfileInfo, setPreferenceValue, todayFor } from '../core';
 import { Errors } from '../errors';
 import { round } from '../util/num';
-import { getHydrationDay, type HydrationDay, type HydrationEntry } from './nutrition';
+import { removeHydrationEntry } from './hydration';
 
 const LocalDate = z.iso.date();
 
@@ -22,31 +22,11 @@ export interface AppUndoRef {
   expires_at?: string;
 }
 
-export const HydrationRemoveArgs = z.object({ date: LocalDate, at: z.iso.datetime({ offset: true }) });
+export const HydrationRemoveArgs = z.object({ date: LocalDate, at: z.iso.datetime({ offset: true }), id: z.string().optional() });
 export const DailyMetricRestoreArgs = z.object({ date: LocalDate, metric: z.enum(['sleep_h', 'steps']), previous: z.number().min(0).nullable() });
 
-function hydrationKey(date: string): string {
+function biometricKey(date: string): string {
   return `log.d${date.replace(/-/g, '')}`;
-}
-
-export async function removeHydrationEntry(tx: UserTx, ctx: ActorContext, date: string, at: string): Promise<HydrationDay> {
-  const day = await getHydrationDay(tx, date);
-  const idx = day.entries.findIndex((e) => e.at === at);
-  if (idx < 0) throw Errors.notFound('Hydration entry');
-  const entry = day.entries[idx]!;
-  const sub = (total: number, v: number | null) => round(Math.max(0, total - (v ?? 0)), 1);
-  const entries: HydrationEntry[] = day.entries.filter((_, i) => i !== idx);
-  const next = {
-    date,
-    water_ml: sub(day.water_ml, entry.water_ml),
-    sodium_mg: sub(day.sodium_mg, entry.sodium_mg),
-    potassium_mg: sub(day.potassium_mg, entry.potassium_mg),
-    magnesium_mg: sub(day.magnesium_mg, entry.magnesium_mg),
-    entries,
-  };
-  await setPreferenceValue(tx, 'hydration', hydrationKey(date), next, ctx.actor);
-  await audit(tx, ctx, { action: 'hydration.remove', entityType: 'preference', entityId: null, metadata: { date, at, water_ml: entry.water_ml } });
-  return { ...next, target_ml: day.target_ml };
 }
 
 export type DailyMetric = 'sleep_h' | 'steps';
@@ -59,7 +39,7 @@ export interface DailyBiometrics {
 }
 
 export async function getDailyBiometrics(tx: UserTx, date: string): Promise<DailyBiometrics> {
-  const v = await getPreferenceValue<Partial<DailyBiometrics>>(tx, 'biometrics', hydrationKey(date));
+  const v = await getPreferenceValue<Partial<DailyBiometrics>>(tx, 'biometrics', biometricKey(date));
   return { date, sleep_h: v?.sleep_h ?? null, steps: v?.steps ?? null, updated_at: v?.updated_at ?? null };
 }
 
@@ -81,7 +61,7 @@ export async function logDailyMetric(tx: UserTx, ctx: ActorContext, now: Date, i
   const previous = day[input.metric];
   const value = input.value === null ? null : input.metric === 'steps' ? Math.round(input.value) : round(input.value, 2);
   const next: DailyBiometrics = { ...day, [input.metric]: value, updated_at: now.toISOString() };
-  await setPreferenceValue(tx, 'biometrics', hydrationKey(date), next, ctx.actor);
+  await setPreferenceValue(tx, 'biometrics', biometricKey(date), next, ctx.actor);
   await audit(tx, ctx, { action: 'biometrics.log', entityType: 'preference', entityId: null, metadata: { date, metric: input.metric, value, previous } });
   return {
     day: next,
@@ -94,7 +74,7 @@ export async function executeAppUndo(tx: UserTx, ctx: ActorContext, now: Date, t
   if (tool === 'hydration_remove') {
     const a = HydrationRemoveArgs.safeParse(args);
     if (!a.success) throw Errors.validation('Invalid undo arguments', a.error.issues[0]?.path.join('.'));
-    return removeHydrationEntry(tx, ctx, a.data.date, a.data.at);
+    return removeHydrationEntry(tx, ctx, a.data.date, a.data.at, a.data.id);
   }
   const a = DailyMetricRestoreArgs.safeParse(args);
   if (!a.success) throw Errors.validation('Invalid undo arguments', a.error.issues[0]?.path.join('.'));

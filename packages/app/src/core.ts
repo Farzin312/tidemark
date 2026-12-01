@@ -59,6 +59,7 @@ export interface ProfileInfo {
   dayBoundaryMinutes: number;
   weekStart: number;
   displayName: string | null;
+  unitSystem: 'metric' | 'imperial';
   loadUnit: 'kg' | 'lb';
   bodyWeightUnit: 'kg' | 'lb' | 'st';
   distanceUnit: 'km' | 'mi';
@@ -75,6 +76,7 @@ export async function getProfileInfo(tx: UserTx): Promise<ProfileInfo> {
     day_boundary_minutes: number;
     week_start: number;
     display_name: string | null;
+    unit_system: 'metric' | 'imperial';
     load_unit: 'kg' | 'lb';
     body_weight_unit: 'kg' | 'lb' | 'st';
     distance_unit: 'km' | 'mi';
@@ -84,7 +86,7 @@ export async function getProfileInfo(tx: UserTx): Promise<ProfileInfo> {
     height_cm: string | null;
     activity_level: string | null;
   }>(
-    `SELECT timezone, day_boundary_minutes, week_start, display_name, load_unit, body_weight_unit, distance_unit, energy_unit,
+    `SELECT timezone, day_boundary_minutes, week_start, display_name, unit_system, load_unit, body_weight_unit, distance_unit, energy_unit,
             birth_year, sex_for_energy_equations, height_cm, activity_level
        FROM profiles WHERE user_id = $1`,
     [tx.userId],
@@ -92,7 +94,7 @@ export async function getProfileInfo(tx: UserTx): Promise<ProfileInfo> {
   const p = rows[0];
   if (!p) {
     return {
-      timezone: 'UTC', dayBoundaryMinutes: 0, weekStart: 1, displayName: null, loadUnit: 'kg', bodyWeightUnit: 'kg', distanceUnit: 'km',
+      timezone: 'UTC', dayBoundaryMinutes: 0, weekStart: 1, displayName: null, unitSystem: 'metric', loadUnit: 'kg', bodyWeightUnit: 'kg', distanceUnit: 'km',
       energyUnit: 'kcal', birthYear: null, sex: null, heightCm: null, activityLevel: null,
     };
   }
@@ -101,6 +103,7 @@ export async function getProfileInfo(tx: UserTx): Promise<ProfileInfo> {
     dayBoundaryMinutes: p.day_boundary_minutes,
     weekStart: p.week_start,
     displayName: p.display_name,
+    unitSystem: p.unit_system,
     loadUnit: p.load_unit,
     bodyWeightUnit: p.body_weight_unit,
     distanceUnit: p.distance_unit,

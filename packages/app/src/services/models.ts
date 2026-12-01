@@ -14,10 +14,10 @@ import {
   type ResolvedConnection,
 } from '@cadence/agent';
 import { decryptSecret, encryptSecret, type Keyring } from '@cadence/crypto';
-import type { UserTx } from '@cadence/db';
+import type { ScopedDb, SystemTx, UserTx } from '@cadence/db';
 import { checkUrl, EgressError, resolveAndCheck, safeFetch, type SafeResponse } from '@cadence/food-sources';
 import type { AppConfig } from '../config';
-import type { ActorContext } from '../core';
+import type { ActorContext, AuditInput } from '../core';
 import { audit, uuidv7 } from '../core';
 import { AppError, Errors } from '../errors';
 
@@ -129,7 +129,7 @@ export function modelEgressProfile(config: AppConfig, role?: ModelCallerRole | n
 
 /** The caller's role, read inside their own (RLS-scoped) transaction; unknown → `member` (least privilege). */
 export async function callerRole(tx: UserTx): Promise<ModelCallerRole> {
-  const { rows } = await tx.query<{ role: ModelCallerRole }>(`SELECT role FROM users WHERE id = $1`, [tx.userId]);
+  const { rows } = await tx.query<{ role: ModelCallerRole }>(`SELECT role FROM users WHERE id = $1 AND status = 'active'`, [tx.userId]);
   const role = rows[0]?.role;
   return role === 'owner' || role === 'admin' ? role : 'member';
 }
@@ -264,8 +264,57 @@ export function modelFetch(config: AppConfig, scope?: ResolvedConnection | Model
   };
 }
 
-async function loadRow(tx: UserTx, id: string): Promise<ConnRow> {
-  const { rows } = await tx.query<ConnRow>(`SELECT ${PUBLIC_COLS} FROM model_connections WHERE id = $1 AND (user_id = $2 OR user_id IS NULL)`, [id, tx.userId]);
+type ModelWriteTx = UserTx | SystemTx;
+
+function connectionOwner(tx: ModelWriteTx): string | null {
+  return tx.kind === 'user' ? tx.userId : null;
+}
+
+export async function modelMutationScope(tx: UserTx, id: string): Promise<ModelConnectionDto['scope']> {
+  const { rows } = await tx.query<{ user_id: string | null }>(
+    'SELECT user_id FROM model_connections WHERE id = $1 AND (user_id = $2 OR user_id IS NULL)', [id, tx.userId],
+  );
+  const row = rows[0];
+  if (!row) throw Errors.notFound('Model connection');
+  if (row.user_id !== null) return 'user';
+  if (await callerRole(tx) === 'member') throw Errors.forbidden('Only owners and admins can manage instance model connections');
+  return 'instance';
+}
+
+export function withInstanceModelWrite<T>(db: ScopedDb, ctx: ActorContext, fn: (tx: SystemTx) => Promise<T>): Promise<T> {
+  return db.withSystemTransaction(async (tx) => {
+    const { rows } = await tx.query<{ role: ModelCallerRole }>(
+      "SELECT role FROM users WHERE id = $1 AND status = 'active' FOR SHARE", [ctx.userId],
+    );
+    if (rows[0]?.role !== 'owner' && rows[0]?.role !== 'admin') {
+      throw Errors.forbidden('Only owners and admins can manage instance model connections');
+    }
+    return fn(tx);
+  });
+}
+
+async function auditModelWrite(tx: ModelWriteTx, ctx: ActorContext, event: AuditInput): Promise<void> {
+  if (tx.kind === 'user') {
+    await audit(tx, ctx, event);
+    return;
+  }
+  await tx.query(
+    `INSERT INTO audit_events (actor_type, actor_ref, action, outcome, entity_type, entity_id, request_id, metadata_json)
+     VALUES ('admin', $1, $2, $3, $4, $5, $6, $7::jsonb)`,
+    [ctx.userId, event.action, event.outcome ?? 'success', event.entityType, event.entityId, ctx.requestId ?? null, JSON.stringify(event.metadata ?? {})],
+  );
+}
+
+async function lockDefault(tx: ModelWriteTx, owner: string | null, purpose: ModelPurpose): Promise<void> {
+  await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`model_default:${owner ?? 'instance'}:${purpose}`]);
+}
+
+async function clearDefault(tx: ModelWriteTx, owner: string | null, purpose: ModelPurpose): Promise<void> {
+  await tx.query('UPDATE model_connections SET is_default = false WHERE user_id IS NOT DISTINCT FROM $1 AND purpose = $2 AND is_default', [owner, purpose]);
+}
+
+async function loadRow(tx: ModelWriteTx, id: string): Promise<ConnRow> {
+  const { rows } = await tx.query<ConnRow>(`SELECT ${PUBLIC_COLS} FROM model_connections WHERE id = $1 AND user_id IS NOT DISTINCT FROM $2`, [id, connectionOwner(tx)]);
   const r = rows[0];
   if (!r) throw Errors.notFound('Model connection');
   return r;
@@ -276,18 +325,20 @@ export async function listModelConnections(tx: UserTx): Promise<ModelConnectionD
   return rows.map(toModelConnectionDto);
 }
 
-export async function createModelConnection(tx: UserTx, ctx: ActorContext, config: AppConfig, keyring: Keyring | null, input: ModelConnectionUpsertDto): Promise<ModelConnectionDto> {
-  await assertModelHostAllowed(config, input.base_url, await callerRole(tx));
+export async function createModelConnection(tx: ModelWriteTx, ctx: ActorContext, config: AppConfig, keyring: Keyring | null, input: ModelConnectionUpsertDto): Promise<ModelConnectionDto> {
+  const owner = connectionOwner(tx);
+  await assertModelHostAllowed(config, input.base_url, tx.kind === 'user' ? await callerRole(tx) : undefined);
   const id = uuidv7();
   const host = new URL(input.base_url).hostname;
   const egress = isPrivateHost(host) ? 'local_network' : 'remote_third_party';
   let enc: ReturnType<typeof encryptSecret> | null = null;
   if (input.api_key) {
     if (!keyring) throw new AppError('INTERNAL', 'CADENCE_MASTER_KEY is not configured; API keys cannot be stored', 500);
-    enc = encryptSecret({ id, userId: tx.userId }, input.api_key, keyring);
+    enc = encryptSecret({ id, userId: owner }, input.api_key, keyring);
   }
-  if (input.is_default) await tx.query(`UPDATE model_connections SET is_default = false WHERE user_id = $1 AND purpose = $2 AND is_default`, [tx.userId, input.purpose]);
-  const existingDefault = await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM model_connections WHERE user_id = $1 AND purpose = $2 AND is_default`, [tx.userId, input.purpose]);
+  await lockDefault(tx, owner, input.purpose);
+  if (input.is_default) await clearDefault(tx, owner, input.purpose);
+  const existingDefault = await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM model_connections WHERE user_id IS NOT DISTINCT FROM $1 AND purpose = $2 AND is_default`, [owner, input.purpose]);
   const makeDefault = input.is_default ?? (existingDefault.rows[0]?.n ?? 0) === 0;
   await tx.query(
     `INSERT INTO model_connections (id, user_id, display_name, purpose, provider_kind, provider_label, base_url, model_id, data_egress,
@@ -295,7 +346,7 @@ export async function createModelConnection(tx: UserTx, ctx: ActorContext, confi
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
     [
       id,
-      tx.userId,
+      owner,
       input.display_name,
       input.purpose,
       input.provider_kind,
@@ -314,20 +365,22 @@ export async function createModelConnection(tx: UserTx, ctx: ActorContext, confi
       makeDefault,
     ],
   );
-  await audit(tx, ctx, { action: 'model_connection.create', entityType: 'model_connection', entityId: id, metadata: { purpose: input.purpose, provider_label: input.provider_label, data_egress: egress } });
+  await auditModelWrite(tx, ctx, { action: 'model_connection.create', entityType: 'model_connection', entityId: id, metadata: { purpose: input.purpose, provider_label: input.provider_label, data_egress: egress } });
   return toModelConnectionDto(await loadRow(tx, id));
 }
 
-export async function updateModelConnection(tx: UserTx, ctx: ActorContext, id: string, input: ModelConnectionPatchDto): Promise<ModelConnectionDto> {
+export async function updateModelConnection(tx: ModelWriteTx, ctx: ActorContext, id: string, input: ModelConnectionPatchDto): Promise<ModelConnectionDto> {
+  const owner = connectionOwner(tx);
+  if (input.is_default) await lockDefault(tx, owner, (await loadRow(tx, id)).purpose);
   const { rows } = await tx.query<{ purpose: ModelPurpose; capabilities_overrides_json: Record<string, unknown> | null }>(
-    `SELECT purpose, capabilities_overrides_json FROM model_connections WHERE id = $1 AND user_id = $2 FOR UPDATE`,
-    [id, tx.userId],
+    `SELECT purpose, capabilities_overrides_json FROM model_connections WHERE id = $1 AND user_id IS NOT DISTINCT FROM $2 FOR UPDATE`,
+    [id, owner],
   );
   const row = rows[0];
   if (!row) throw Errors.notFound('Model connection');
   const changed: string[] = [];
   if (input.display_name !== undefined) {
-    await tx.query(`UPDATE model_connections SET display_name = $3 WHERE id = $1 AND user_id = $2`, [id, tx.userId, input.display_name]);
+    await tx.query(`UPDATE model_connections SET display_name = $3 WHERE id = $1 AND user_id IS NOT DISTINCT FROM $2`, [id, owner, input.display_name]);
     changed.push('display_name');
   }
   if (input.capabilities_overrides) {
@@ -336,22 +389,25 @@ export async function updateModelConnection(tx: UserTx, ctx: ActorContext, id: s
       if (v === null) delete next[k];
       else if (typeof v === 'boolean') next[k] = v;
     }
-    await tx.query(`UPDATE model_connections SET capabilities_overrides_json = $3::jsonb WHERE id = $1 AND user_id = $2`, [id, tx.userId, JSON.stringify(next)]);
+    await tx.query(`UPDATE model_connections SET capabilities_overrides_json = $3::jsonb WHERE id = $1 AND user_id IS NOT DISTINCT FROM $2`, [id, owner, JSON.stringify(next)]);
     changed.push('capabilities_overrides');
   }
   if (input.is_default !== undefined) {
-    if (input.is_default) await setDefaultConnection(tx, ctx, row.purpose, id);
-    else await tx.query(`UPDATE model_connections SET is_default = false WHERE id = $1 AND user_id = $2`, [id, tx.userId]);
+    if (input.is_default) await clearDefault(tx, owner, row.purpose);
+    await tx.query(`UPDATE model_connections SET is_default = $3 WHERE id = $1 AND user_id IS NOT DISTINCT FROM $2`, [id, owner, input.is_default]);
+    if (input.is_default) {
+      await auditModelWrite(tx, ctx, { action: 'model_connection.set_default', entityType: 'model_connection', entityId: id, metadata: { purpose: row.purpose } });
+    }
     changed.push('is_default');
   }
-  await audit(tx, ctx, { action: 'model_connection.update', entityType: 'model_connection', entityId: id, metadata: { fields: changed } });
+  await auditModelWrite(tx, ctx, { action: 'model_connection.update', entityType: 'model_connection', entityId: id, metadata: { fields: changed } });
   return toModelConnectionDto(await loadRow(tx, id));
 }
 
-export async function deleteModelConnection(tx: UserTx, ctx: ActorContext, id: string): Promise<{ id: string; deleted: true }> {
-  const res = await tx.query(`DELETE FROM model_connections WHERE id = $1 AND user_id = $2`, [id, tx.userId]);
+export async function deleteModelConnection(tx: ModelWriteTx, ctx: ActorContext, id: string): Promise<{ id: string; deleted: true }> {
+  const res = await tx.query(`DELETE FROM model_connections WHERE id = $1 AND user_id IS NOT DISTINCT FROM $2`, [id, connectionOwner(tx)]);
   if (!res.rowCount) throw Errors.notFound('Model connection');
-  await audit(tx, ctx, { action: 'model_connection.delete', entityType: 'model_connection', entityId: id });
+  await auditModelWrite(tx, ctx, { action: 'model_connection.delete', entityType: 'model_connection', entityId: id });
   return { id, deleted: true };
 }
 
@@ -437,13 +493,14 @@ export async function getModelDefaults(tx: UserTx): Promise<ModelDefaultsDto> {
  * purpose). The connection's purpose must match; instance-wide rows cannot be re-flagged by members.
  */
 export async function setDefaultConnection(tx: UserTx, ctx: ActorContext, purpose: ModelPurpose, id: string | null): Promise<void> {
+  await lockDefault(tx, tx.userId, purpose);
   if (id !== null) {
     const { rows } = await tx.query<{ purpose: string }>(`SELECT purpose FROM model_connections WHERE id = $1 AND user_id = $2`, [id, tx.userId]);
     const row = rows[0];
     if (!row) throw Errors.notFound('Model connection');
     if (row.purpose !== purpose) throw Errors.validation(`That connection is a '${row.purpose}' model, not '${purpose}'`, `model_defaults.${purpose}`);
   }
-  await tx.query(`UPDATE model_connections SET is_default = false WHERE user_id = $1 AND purpose = $2 AND is_default`, [tx.userId, purpose]);
+  await clearDefault(tx, tx.userId, purpose);
   if (id !== null) await tx.query(`UPDATE model_connections SET is_default = true WHERE id = $1 AND user_id = $2`, [id, tx.userId]);
   await audit(tx, ctx, { action: 'model_connection.set_default', entityType: 'model_connection', entityId: id, metadata: { purpose } });
 }
@@ -464,14 +521,15 @@ export async function runProbe(config: AppConfig, conn: ResolvedConnection, role
   return probeModelConnection(provider, AbortSignal.timeout(Math.min(conn.timeoutMs ?? 60_000, 60_000)), { vision: opts.vision ?? true });
 }
 
-export async function recordProbe(tx: UserTx, ctx: ActorContext, id: string, result: ProbeResult): Promise<ProbeOutcome> {
-  await tx.query(
+export async function recordProbe(tx: ModelWriteTx, ctx: ActorContext, id: string, result: ProbeResult): Promise<ProbeOutcome> {
+  const updated = await tx.query(
     `UPDATE model_connections SET capabilities_json = $3::jsonb, capabilities_probed_at = now(), status = $4, last_error_code = $5,
             last_verified_at = CASE WHEN $6::boolean THEN now() ELSE last_verified_at END
-      WHERE id = $1 AND user_id = $2`,
-    [id, tx.userId, JSON.stringify(result.capabilities), result.ok ? 'active' : 'error', result.ok ? null : (result.errors[0] ?? 'PROBE_FAILED').slice(0, 60), result.ok],
+      WHERE id = $1 AND user_id IS NOT DISTINCT FROM $2`,
+    [id, connectionOwner(tx), JSON.stringify(result.capabilities), result.ok ? 'active' : 'error', result.ok ? null : (result.errors[0] ?? 'PROBE_FAILED').slice(0, 60), result.ok],
   );
-  await audit(tx, ctx, { action: 'model_connection.probe', entityType: 'model_connection', entityId: id, outcome: result.ok ? 'success' : 'failed', metadata: { mode: result.mode, errors: result.errors.slice(0, 5) } });
+  if (!updated.rowCount) throw Errors.notFound('Model connection');
+  await auditModelWrite(tx, ctx, { action: 'model_connection.probe', entityType: 'model_connection', entityId: id, outcome: result.ok ? 'success' : 'failed', metadata: { mode: result.mode, errors: result.errors.slice(0, 5) } });
   return {
     connection: toModelConnectionDto(await loadRow(tx, id)),
     probe: { ok: result.ok, mode: result.mode, errors: result.errors, checks: result.checks, capabilities: { ...result.capabilities } },

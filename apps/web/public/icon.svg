@@ -1,7 +1,69 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="116" fill="#f7f5f0"/>
-  <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="38">
-    <path d="M94 372q41-48 81 0t81 0 81 0 81 0" stroke="#181715"/>
-    <path d="M175 272v-44M256 272v-96M337 272V124" stroke="#c84b31"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <!-- Precision radial studio lighting on obsidian-graphite tile -->
+    <radialGradient id="tm-tile-bg" cx="35%" cy="18%" r="88%" fx="35%" fy="18%">
+      <stop offset="0%" stop-color="#282420"/>
+      <stop offset="50%" stop-color="#171614"/>
+      <stop offset="100%" stop-color="#100F0D"/>
+    </radialGradient>
+    <linearGradient id="tm-tile-sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.055"/>
+      <stop offset="42%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.26"/>
+    </linearGradient>
+    <!-- Crisp subtle inner chamfer highlight -->
+    <linearGradient id="tm-chamfer" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.14"/>
+      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.02"/>
+    </linearGradient>
+    <!-- Warm bone-ivory architectural fill -->
+    <linearGradient id="tm-ivory" x1="256" y1="112" x2="256" y2="404" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FCFBF7"/>
+      <stop offset="58%" stop-color="#F5F1E8"/>
+      <stop offset="100%" stop-color="#E6E0D3"/>
+    </linearGradient>
+    <!-- Signature vermilion-terracotta high-water accent -->
+    <linearGradient id="tm-terracotta" x1="100" y1="330" x2="412" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C84A2E"/>
+      <stop offset="52%" stop-color="#DF5B3D"/>
+      <stop offset="100%" stop-color="#EE6C4D"/>
+    </linearGradient>
+    <!-- Clean negative-space channel where the rising tide crosses the T stem -->
+    <mask id="tm-stem-cutout">
+      <rect width="512" height="512" fill="white"/>
+      <path
+        d="M 88 334 C 166 334, 206 266, 286 254 C 344 245, 378 232, 424 204"
+        stroke="black"
+        stroke-width="62"
+        stroke-linecap="round"
+        fill="none"
+      />
+    </mask>
+  </defs>
+
+  <!-- Precision-beveled obsidian-graphite squircle tile -->
+  <rect width="512" height="512" rx="116" fill="url(#tm-tile-bg)"/>
+  <rect width="512" height="512" rx="116" fill="url(#tm-tile-sheen)"/>
+  <rect x="2" y="2" width="508" height="508" rx="114" stroke="url(#tm-chamfer)" stroke-width="2.5"/>
+
+  <!-- Architectural bone-ivory "T" (crossbar + monolithic stem with precision tidal cutout) -->
+  <g fill="url(#tm-ivory)" mask="url(#tm-stem-cutout)">
+    <!-- Primary horizontal datum beam -->
+    <rect x="100" y="114" width="234" height="56" rx="10"/>
+    <!-- Central monolithic vertical pillar -->
+    <rect x="223" y="148" width="66" height="252" rx="10"/>
   </g>
+
+  <!-- Vermilion-terracotta High-Water Mark cap (aligned with right edge of datum bar) -->
+  <rect x="354" y="114" width="58" height="56" rx="10" fill="url(#tm-terracotta)"/>
+
+  <!-- Sweeping rising tidal crest ribbon crossing through the stem channel toward the high-water mark -->
+  <path
+    d="M 104 330 C 178 330, 212 264, 290 252 C 342 244, 376 232, 408 208"
+    stroke="url(#tm-terracotta)"
+    stroke-width="34"
+    stroke-linecap="round"
+    fill="none"
+  />
 </svg>

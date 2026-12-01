@@ -18,10 +18,13 @@ export const metadata: Metadata = {
   description: 'Self-hosted AI fitness instrument for nutrition, training, and body trends.',
   applicationName: 'Tidemark',
   manifest: '/manifest.json',
-  appleWebApp: { capable: true, title: 'Tidemark', statusBarStyle: 'default' },
+  appleWebApp: { capable: true, statusBarStyle: 'default', title: 'Tidemark' },
   icons: {
-    icon: [{ url: '/icon.svg', type: 'image/svg+xml' }],
-    apple: [{ url: '/icon-maskable.svg' }],
+    icon: [
+      { url: '/icon.svg', type: 'image/svg+xml' },
+      { url: '/icon-192.png', sizes: '192x192', type: 'image/png' },
+    ],
+    apple: [{ url: '/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
   },
   formatDetection: { telephone: false },
 };
@@ -33,7 +36,7 @@ export const viewport: Viewport = {
   /* Media-aware so the browser chrome matches before JS runs; the boot script then pins it to the saved theme. */
   themeColor: [
     { media: '(prefers-color-scheme: light)', color: '#f7f5f0' },
-    { media: '(prefers-color-scheme: dark)', color: '#111110' },
+    { media: '(prefers-color-scheme: dark)', color: '#141311' },
   ],
 };
 

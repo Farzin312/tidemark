@@ -13,6 +13,7 @@ import {
   UpdateAccountSchema,
   UpdateConsentSchema,
   type CalendarSummaryDto,
+  type HydrationDayDto,
   type ConsentStatusDto,
   type TodayDashboardDto,
   type VisionAnalyzeResultDto,
@@ -47,6 +48,7 @@ import { hasGrantedConsent, listConsents, updateConsent } from './services/conse
 import { CommandInput, confirmCommand, ConfirmInput, runCommand } from './services/command';
 import { CORE_CODES } from './services/food-core';
 import { createCustomFood, CustomFoodInput, foodDetail, FoodSearchQuery, recentFoods, RecentFoodsQuery, searchFoods } from './services/foods';
+import { getHydrationDay, HydrationInput, logHydration, type HydrationDay } from './services/hydration';
 import { createGoal, decideGoal, GoalCreateInput, GoalDecisionInput, getGoalOverview } from './services/goals';
 import {
   createModelConnection,
@@ -54,10 +56,12 @@ import {
   deleteModelConnection,
   listModelConnections,
   modelFetch,
+  modelMutationScope,
   recordProbe,
   resolveConnection,
   runProbe,
   updateModelConnection,
+  withInstanceModelWrite,
 } from './services/models';
 import {
   BulkMealInput,
@@ -65,17 +69,13 @@ import {
   createMeal,
   DayCompletenessInput,
   deleteMeal,
-  getHydrationDay,
   getNutritionDay,
-  HydrationInput,
-  logHydration,
   MealCreateInput,
   MealReviseInput,
   MealUndoInput,
   reviseMeal,
   setDayCompleteness,
   undoMeal,
-  type HydrationDay,
 } from './services/nutrition';
 import { getProgressOverview, logMeasurement, MeasurementInput, voidMeasurement } from './services/progress';
 import { archiveRecipe, createRecipe, getRecipe, listRecipes, RecipeInput, RecipePatchInput, updateRecipe } from './services/recipes';
@@ -83,7 +83,9 @@ import { getToday } from './services/today';
 import { decideInvocation } from './services/tools';
 import { analyzeVision, VisionAnalyzeInput, type VisionProviderFactory } from './services/vision';
 import {
+  createCustomExercise,
   createTemplate,
+  CustomExerciseInput,
   deleteSets,
   ExerciseSearchQuery,
   finishWorkout,
@@ -92,11 +94,17 @@ import {
   getTrainingOverview,
   logSets,
   LogSetsInput,
+  previousSets,
+  PreviousSetsInput,
+  saveWorkoutTemplate,
+  SaveWorkoutTemplateInput,
   searchExercises,
   startWorkout,
   TemplateInput,
   TemplatePatchInput,
+  updateSet,
   updateTemplate,
+  WorkoutSetPatchInput,
   WorkoutStartInput,
 } from './services/training';
 
@@ -175,25 +183,23 @@ export function normalizeDecision(raw: unknown): unknown {
   return raw.decision === 'accept' ? { ...raw, decision: 'approve' } : raw;
 }
 
-/** UI hydration `{ logged_date, amount_ml, kind? }` → service input. */
+/** Normalise hydration increments sent by the web client and older API callers. */
 export function normalizeHydration(raw: unknown): unknown {
-  if (!isRecord(raw) || raw.amount_ml === undefined) return raw;
+  if (!isRecord(raw)) return raw;
   return {
-    ...(raw.logged_date !== undefined ? { date: raw.logged_date } : raw.date !== undefined ? { date: raw.date } : {}),
-    water_ml: raw.amount_ml,
-    ...(raw.kind === 'electrolyte' ? { note: 'electrolyte' } : {}),
+    ...raw,
+    date: raw.logged_date ?? raw.date,
+    water_ml: raw.amount_ml ?? raw.add_ml ?? raw.ml ?? raw.water_ml,
+    note: raw.kind === 'electrolyte' ? 'electrolyte' : raw.note,
   };
 }
 
-export interface HydrationView {
-  date: string;
-  total_ml: number;
-  target_ml: number | null;
+export type HydrationView = HydrationDayDto & {
   sodium_mg: number;
   potassium_mg: number;
   magnesium_mg: number;
-  entries: { id: string; amount_ml: number; logged_at: string; kind: string | null }[];
-}
+  entries: Array<HydrationDayDto['entries'][number] & { amount_ml: number; logged_at: string; kind: string }>;
+};
 
 export function hydrationView(day: HydrationDay): HydrationView {
   return {
@@ -203,7 +209,10 @@ export function hydrationView(day: HydrationDay): HydrationView {
     sodium_mg: day.sodium_mg,
     potassium_mg: day.potassium_mg,
     magnesium_mg: day.magnesium_mg,
-    entries: day.entries.map((e, i) => ({ id: `${day.date}-${i}`, amount_ml: e.water_ml ?? 0, logged_at: e.at, kind: e.note === 'electrolyte' ? 'electrolyte' : 'water' })),
+    entries: day.entries.map((e) => ({
+      id: e.id, ml: e.water_ml ?? 0, at: e.at,
+      amount_ml: e.water_ml ?? 0, logged_at: e.at, kind: e.note === 'electrolyte' ? 'electrolyte' : 'water',
+    })),
   };
 }
 
@@ -438,6 +447,14 @@ export class CadenceApi {
     });
     return this.tx(userId, (tx) => searchExercises(tx, input), true);
   }
+  createExercise(userId: string, raw: RawInput) {
+    const input = parseInput(CustomExerciseInput, raw);
+    return this.tx(userId, (tx, ctx) => createCustomExercise(tx, ctx, input));
+  }
+  previousSets(userId: string, q: QueryInput) {
+    const ids = parseInput(PreviousSetsInput, one(q, 'exercise_ids')?.split(',').map((value) => value.trim()));
+    return this.tx(userId, (tx) => previousSets(tx, ids), true);
+  }
   startWorkout(userId: string, raw: RawInput) {
     const input = parseInput(WorkoutStartInput, normalizeWorkoutStart(raw));
     return this.tx(userId, (tx, ctx, now) => startWorkout(tx, ctx, now, input));
@@ -450,6 +467,17 @@ export class CadenceApi {
     const sid = parseId(id, 'session_id');
     const input = parseInput(LogSetsInput, raw);
     return this.tx(userId, (tx, ctx, now) => logSets(tx, ctx, now, sid, input));
+  }
+  updateSet(userId: string, id: string, setId: string, raw: RawInput) {
+    const sid = parseId(id, 'session_id');
+    const set = parseId(setId, 'set_id');
+    const input = parseInput(WorkoutSetPatchInput, raw);
+    return this.tx(userId, (tx, ctx, now) => updateSet(tx, ctx, now, sid, set, input));
+  }
+  saveWorkoutTemplate(userId: string, id: string, raw: RawInput) {
+    const sid = parseId(id, 'session_id');
+    const input = parseInput(SaveWorkoutTemplateInput, raw);
+    return this.tx(userId, (tx, ctx, now) => saveWorkoutTemplate(tx, ctx, now, sid, input));
   }
   deleteSet(userId: string, id: string, setId: string) {
     const sid = parseId(id, 'session_id');
@@ -626,24 +654,45 @@ export class CadenceApi {
   }
   createModel(userId: string, raw: RawInput) {
     const input = parseInput(ModelConnectionUpsertDto, raw);
+    if (input.scope === 'instance') {
+      const ctx = this.ctx(userId);
+      return withInstanceModelWrite(this.c.db, ctx, (tx) => createModelConnection(tx, ctx, this.c.config, this.c.deps.keyring, input));
+    }
     return this.tx(userId, (tx, ctx) => createModelConnection(tx, ctx, this.c.config, this.c.deps.keyring, input));
   }
-  updateModel(userId: string, id: string, raw: RawInput) {
+  async updateModel(userId: string, id: string, raw: RawInput) {
     const mid = parseId(id, 'id');
     const input = parseInput(ModelConnectionPatchDto, raw);
+    const scope = await this.tx(userId, (tx) => modelMutationScope(tx, mid), true);
+    if (input.scope !== undefined && input.scope !== scope) throw Errors.validation('Model scope cannot be changed', 'scope');
+    if (scope === 'instance') {
+      const ctx = this.ctx(userId);
+      return withInstanceModelWrite(this.c.db, ctx, (tx) => updateModelConnection(tx, ctx, mid, input));
+    }
     return this.tx(userId, (tx, ctx) => updateModelConnection(tx, ctx, mid, input));
   }
-  deleteModel(userId: string, id: string | null, q: QueryInput = {}) {
+  async deleteModel(userId: string, id: string | null, q: QueryInput = {}) {
     const mid = parseId(id ?? one(q, 'id'), 'id');
+    const scope = await this.tx(userId, (tx) => modelMutationScope(tx, mid), true);
+    if (scope === 'instance') {
+      const ctx = this.ctx(userId);
+      return withInstanceModelWrite(this.c.db, ctx, (tx) => deleteModelConnection(tx, ctx, mid));
+    }
     return this.tx(userId, (tx, ctx) => deleteModelConnection(tx, ctx, mid));
   }
   async probeModel(userId: string, id: string) {
     const mid = parseId(id, 'id');
-    const conn = await this.tx(userId, (tx) => resolveConnection(tx, this.c.deps.keyring, mid, this.c.config), true);
+    const { scope, conn } = await this.tx(userId, async (tx) => ({
+      scope: await modelMutationScope(tx, mid),
+      conn: await resolveConnection(tx, this.c.deps.keyring, mid, this.c.config),
+    }), true);
     const started = Date.now();
     const result = await runProbe(this.c.config, conn);
     const latency = Date.now() - started;
-    const outcome = await this.tx(userId, (tx, ctx) => recordProbe(tx, ctx, mid, result));
+    const ctx = this.ctx(userId);
+    const outcome = scope === 'instance'
+      ? await withInstanceModelWrite(this.c.db, ctx, (tx) => recordProbe(tx, ctx, mid, result))
+      : await this.tx(userId, (tx) => recordProbe(tx, ctx, mid, result));
     return {
       compatibility_tier: outcome.connection.compatibility_tier,
       ok: result.ok,

@@ -33,6 +33,26 @@ interface Template {
   build: () => SegmentDraft[];
 }
 
+/** One-tap presets: open the logger already filled, so a common session is two taps from the page. */
+interface QuickPreset {
+  id: string;
+  label: string;
+  type: CardioActivityType;
+  segment: string;
+  minutes: number;
+  zone: number | null;
+  note?: string;
+}
+
+const QUICK_PRESETS: QuickPreset[] = [
+  { id: 'z2-run', label: '30m Zone 2 Run', type: 'run', segment: 'Zone 2 steady', minutes: 30, zone: 2 },
+  { id: 'brisk-walk', label: '45m Brisk Walk', type: 'walk', segment: 'Brisk walk', minutes: 45, zone: 2, note: 'Brisk walk' },
+  { id: 'cycling', label: '30m Cycling', type: 'cycle', segment: 'Steady ride', minutes: 30, zone: 2 },
+  { id: 'rowing', label: '20m Rowing', type: 'row', segment: 'Steady row', minutes: 20, zone: 3 },
+];
+
+const presetSegments = (p: QuickPreset): SegmentDraft[] => [seg(p.segment, p.minutes, null, 'km', p.zone)];
+
 const TEMPLATES: Template[] = [
   { name: 'Zone 2 · 45 min Base', blurb: 'Steady aerobic block', type: 'run', build: () => [seg('Zone 2 steady', 45, null, 'km', 2)] },
   {
@@ -52,6 +72,11 @@ export default function CardioPage() {
   const [range, setRange] = useState<RangeKey>('12');
   const [tab, setTab] = useState<CardioTab>('overview');
   const [logOpen, setLogOpen] = useState(false);
+  const [logSeed, setLogSeed] = useState<{ key: string; preset: QuickPreset | null }>({ key: 'blank', preset: null });
+  const openLog = (preset: QuickPreset | null = null) => {
+    setLogSeed({ key: uuid(), preset });
+    setLogOpen(true);
+  };
   const from = today ? addDays(today, -(Number(range) * 7 - 1)) : null;
   const overview = useApi(today && from ? `cardio:${from}:${today}` : null, (signal) => api.cardio.overview({ from: from ?? '', to: today ?? '', limit: 200 }, signal));
   const settings = useApi('settings', (signal) => api.settings.get(signal));
@@ -80,14 +105,25 @@ export default function CardioPage() {
                 { value: '26', label: '26 W' },
               ]}
             />
-            <button type="button" className="btn btn-primary tactile" onClick={() => setLogOpen(true)}>
+            <button type="button" className="btn btn-primary tactile" onClick={() => openLog()}>
               <Plus size={15} /> Log activity
             </button>
           </>
         }
       />
 
-      <QuickLogBar context="cardio" className="-mt-1 mb-6" />
+      <QuickLogBar context="cardio" className="-mt-1 mb-5" />
+
+      <section aria-label="Quick presets" className="mb-6">
+        <p className="eyebrow !text-[10px]">Quick start</p>
+        <div className="mt-2 flex gap-1.5 overflow-x-auto pb-1" role="group" aria-label="Open the logger with a preset">
+          {QUICK_PRESETS.map((p) => (
+            <button key={p.id} type="button" className="pill tactile min-h-[44px] shrink-0 whitespace-nowrap !text-[13px]" onClick={() => openLog(p)} title={`Open the logger prefilled: ${p.label}${p.zone ? `, target zone ${p.zone}` : ''}`}>
+              <CardioIcon type={p.type} size={16} /> <span className="num">{p.label}</span>
+            </button>
+          ))}
+        </div>
+      </section>
 
       {overview.initial || !today ? (
         <div className="space-y-6">
@@ -117,7 +153,7 @@ export default function CardioPage() {
 
               <section aria-label="Weekly volume and pace" className="border-t border-line pt-8">
                 <SectionHead title="Weekly volume & pace" />
-                <WeeklyChart data={data} onOpenLog={() => setLogOpen(true)} />
+                <WeeklyChart data={data} onOpenLog={() => openLog()} />
               </section>
             </div>
           ) : null}
@@ -125,14 +161,14 @@ export default function CardioPage() {
           {tab === 'activities' ? (
             <section role="tabpanel" aria-label="Activities" className="animate-enter pt-6">
               <SectionHead title="Activities" aside={<span className="num text-[11.5px] text-ink-3">{data.activities.length} in range</span>} />
-              <ActivityList data={data} onOpenLog={() => setLogOpen(true)} />
+              <ActivityList data={data} onOpenLog={() => openLog()} />
             </section>
           ) : null}
         </div>
       )}
 
-      <Sheet open={logOpen} onClose={() => setLogOpen(false)} eyebrow="Interval builder" title="Log cardio" width={760}>
-        {logOpen ? <Builder onLogged={() => setLogOpen(false)} /> : null}
+      <Sheet open={logOpen} onClose={() => setLogOpen(false)} eyebrow={logSeed.preset ? 'Quick preset' : 'Interval builder'} title={logSeed.preset ? logSeed.preset.label : 'Log cardio'} width={760}>
+        {logOpen ? <Builder key={logSeed.key} preset={logSeed.preset} onLogged={() => setLogOpen(false)} /> : null}
       </Sheet>
     </div>
   );
@@ -500,15 +536,15 @@ interface Staged {
   input: CardioInput;
 }
 
-function Builder({ onLogged }: { onLogged?: () => void }) {
+function Builder({ onLogged, preset = null }: { onLogged?: () => void; preset?: QuickPreset | null }) {
   const toast = useToast();
-  const [type, setType] = useState<CardioActivityType>('run');
-  const [segments, setSegments] = useState<SegmentDraft[]>(() => [seg('Main', 30)]);
+  const [type, setType] = useState<CardioActivityType>(preset?.type ?? 'run');
+  const [segments, setSegments] = useState<SegmentDraft[]>(() => (preset ? presetSegments(preset) : [seg('Main', 30)]));
   const [avgHr, setAvgHr] = useState('');
   const [maxHr, setMaxHr] = useState('');
   const [rpe, setRpe] = useState<number | null>(null);
   const [when, setWhen] = useState('');
-  const [note, setNote] = useState('');
+  const [note, setNote] = useState(preset?.note ?? '');
   const [batch, setBatch] = useState<Staged[]>([]);
   const [busy, setBusy] = useState<'one' | 'batch' | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -646,11 +682,26 @@ function Builder({ onLogged }: { onLogged?: () => void }) {
         <div className="mt-4">
           <span className="label">Templates</span>
           <div className="flex flex-wrap gap-1.5">
+            {QUICK_PRESETS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                className="pill tactile min-h-[44px] sm:min-h-[30px]"
+                title={`${p.minutes} min${p.zone ? ` · zone ${p.zone}` : ''}`}
+                onClick={() => {
+                  setType(p.type);
+                  setSegments(presetSegments(p));
+                  setNote(p.note ?? '');
+                }}
+              >
+                <CardioIcon type={p.type} size={14} /> {p.label}
+              </button>
+            ))}
             {TEMPLATES.map((t) => (
               <button
                 key={t.name}
                 type="button"
-                className="pill tactile border-dashed"
+                className="pill tactile min-h-[44px] border-dashed sm:min-h-[30px]"
                 title={t.blurb}
                 onClick={() => {
                   setType(t.type);

@@ -3,12 +3,13 @@
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
-import { api, notifyDataChanged } from '../../../lib/client/api';
+import { api, notifyDataChanged, type WorkoutFinishedDto } from '../../../lib/client/api';
 import { useApi } from '../../../lib/client/hooks';
 import { MUSCLE_LABEL, type Muscle } from '../../../lib/client/muscles';
 import { QuickLogBar } from '../../../components/coach/QuickLogBar';
 import { LiveSession } from '../../../components/training/LiveSession';
 import { CyclePlanner, MuscleSection, RecentSessions, StartCard, TrophyShelf } from '../../../components/training/Sections';
+import { SessionRecapSheet } from '../../../components/training/SessionRecap';
 import { AnimatedNumber } from '../../../components/ui/AnimatedNumber';
 import { Num } from '../../../components/ui/Num';
 import { useToast } from '../../../components/ui/Toast';
@@ -27,6 +28,8 @@ export default function TrainingPage() {
   const [muscle, setMuscle] = useState<Muscle | null>(null);
   const [tab, setTab] = useState<TrainingTab>('recent');
   const [showHistoryWhileLive, setShowHistoryWhileLive] = useState(false);
+  // Workout Complete recap: lives here so it outlasts the HUD, which unmounts once the session is finished.
+  const [recap, setRecap] = useState<WorkoutFinishedDto | null>(null);
   const hudRef = useRef<HTMLDivElement>(null);
   const autoStarted = useRef(false);
 
@@ -102,10 +105,11 @@ export default function TrainingPage() {
               <LiveSession
                 key={activeId}
                 sessionId={activeId}
-                onFinished={() => {
+                onFinished={(result, action) => {
                   setFinishedId(activeId);
                   setStartedId(null);
                   setShowHistoryWhileLive(false);
+                  if (action === 'finish') setRecap(result);
                 }}
               />
             ) : (
@@ -195,13 +199,15 @@ export default function TrainingPage() {
                       ) : undefined
                     }
                   />
-                  <TrophyShelf overview={data} filter={muscle} onClearFilter={muscle ? () => setMuscle(null) : undefined} />
+                  <TrophyShelf overview={data} filter={muscle} onClearFilter={muscle ? () => setMuscle(null) : undefined} onStarted={handleStarted} />
                 </section>
               ) : null}
             </div>
           ) : null}
         </div>
       )}
+
+      <SessionRecapSheet result={recap} onClose={() => setRecap(null)} />
     </div>
   );
 }

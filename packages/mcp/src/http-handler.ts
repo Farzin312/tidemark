@@ -148,9 +148,6 @@ export function createMcpHttpHandler(opts: McpHttpHandlerOptions): McpHttpHandle
 
     const limited = await rateLimit(principal, msgs);
     if (limited) return limited;
-    const forbidden = scopeCheck(principal, msgs);
-    if (forbidden) return forbidden;
-
     const sessionId = req.headers.get('mcp-session-id');
     if (sessionId) {
       // Session binding: (user_id, client_id, family) must match, otherwise 404 → client re-initialises.
@@ -158,18 +155,41 @@ export function createMcpHttpHandler(opts: McpHttpHandlerOptions): McpHttpHandle
       const entry = sessions.get(sessionId);
       if (
         !check.ok ||
-        !entry ||
-        entry.userId !== principal.userId ||
-        entry.clientRowId !== principal.clientRowId ||
-        entry.familyId !== principal.familyId
+        (entry && (entry.userId !== principal.userId || entry.clientRowId !== principal.clientRowId || entry.familyId !== principal.familyId))
       ) {
         return jsonRpcError(404, -32001, 'Session not found');
       }
+      const forbidden = scopeCheck(principal, msgs);
+      if (forbidden) return forbidden;
       if (req.method === 'DELETE') {
         await opts.oauth.terminateMcpSession(principal, sessionId);
+        if (!entry) return new Response(null, { status: 200 });
         const res = await entry.transport.handleRequest(req, { authInfo: authInfoFor(principal, sessionId) });
         sessions.delete(sessionId);
         return res;
+      }
+      if (!entry) {
+        if (req.method === 'GET') {
+          return jsonRpcError(405, -32000, 'No live SSE stream on this instance. Use POST for MCP requests.', { allow: 'POST, DELETE' });
+        }
+        if (msgs.some((m) => isInitializeRequest(m))) {
+          return jsonRpcError(400, -32600, 'Invalid Request: Server already initialized');
+        }
+        // OAuth storage owns the session. A cold process only needs an SDK transport for this request.
+        const server = createCadenceMcpServer({ executor: opts.executor, catalog });
+        const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
+        const headers = new Headers(req.headers);
+        headers.delete('mcp-session-id');
+        const transportRequest = new Request(req.url, { method: req.method, headers, signal: req.signal });
+        try {
+          await server.connect(transport);
+          const response = await transport.handleRequest(transportRequest, { parsedBody: body, authInfo: authInfoFor(principal, sessionId) });
+          const responseHeaders = new Headers(response.headers);
+          responseHeaders.set('mcp-session-id', sessionId);
+          return new Response(response.body, { status: response.status, headers: responseHeaders });
+        } finally {
+          await server.close();
+        }
       }
       return entry.transport.handleRequest(req, {
         ...(req.method === 'POST' ? { parsedBody: body } : {}),
@@ -177,6 +197,8 @@ export function createMcpHttpHandler(opts: McpHttpHandlerOptions): McpHttpHandle
       });
     }
 
+    const forbidden = scopeCheck(principal, msgs);
+    if (forbidden) return forbidden;
     if (req.method !== 'POST' || !msgs.some((m) => isInitializeRequest(m))) {
       return jsonRpcError(400, -32000, 'Bad Request: Mcp-Session-Id header is required');
     }

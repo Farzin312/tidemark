@@ -15,7 +15,9 @@ import { toCsv } from '../util/csv';
 import { toNum } from '../util/num';
 import { isValidTimezone } from '../util/time';
 import { deleteCardio, restoreCardio } from './cardio';
+import { COACH_PROFILE_PREFS } from './coach-profile';
 import { decideGoal } from './goals';
+import { HydrationTargetInput } from './hydration';
 import { undoMeal } from './nutrition';
 import { voidMeasurement } from './progress';
 import { deleteSets, finishWorkout } from './training';
@@ -352,11 +354,12 @@ const COACH_MODES = ['quick_log', 'nutritionist', 'strength', 'analyst', 'meal_p
 
 /** Known preference keys get typed validation; any other "namespace.key" is accepted as small JSON. */
 const KNOWN_PREFS: Record<string, z.ZodType> = {
+  ...Object.fromEntries(Object.entries(COACH_PROFILE_PREFS).map(([key, schema]) => [`coach_profile.${key}`, schema])),
   'ui.shell': z.enum(['atelier', 'chronicle']),
   'ui.theme': z.enum(['light', 'dark', 'system']),
   'ui.units': z.enum(['metric', 'imperial']),
   'coach.default_mode': z.enum(COACH_MODES),
-  'hydration.target_ml': z.number().int().min(500).max(10000),
+  'hydration.target_ml': HydrationTargetInput,
   'training.rest_timer_s': z.number().int().min(0).max(900),
   'notifications.daily_digest': z.boolean(),
 };
@@ -403,7 +406,7 @@ export type SettingsPatchInput = z.infer<typeof SettingsPatchInput>;
 
 /** Server-managed namespaces/keys that the settings endpoint neither lists nor accepts. */
 function isInternalPref(namespace: string, key: string): boolean {
-  return (namespace === 'hydration' && key.startsWith('log.')) || namespace === 'system' || namespace === 'internal';
+  return (namespace === 'hydration' && (key.startsWith('log.') || key.startsWith('day_'))) || namespace === 'system' || namespace === 'internal';
 }
 
 export async function getSettings(tx: UserTx, config: AppConfig): Promise<SettingsDto> {

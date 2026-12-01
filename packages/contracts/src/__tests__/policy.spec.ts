@@ -154,7 +154,7 @@ describe('tool catalogue', () => {
   it('resolves action-dependent scopes', () => {
     expect(requiredScopesFor('preferences_manage', { action: 'get' }).allOf).toEqual(['profile:read']);
     expect(requiredScopesFor('preferences_manage', { action: 'propose_alias' }).allOf).toEqual(['nutrition:write']);
-    expect(requiredScopesFor('progress_summary', {}).anyOf).toHaveLength(4);
+    expect(requiredScopesFor('progress_summary', {}).anyOf).toEqual(['nutrition:read', 'metrics:read', 'training:read', 'goals:read', 'profile:read']);
     expect(requiredScopesFor('meals_commit_log', {}).allOf).toEqual(['nutrition:write']);
   });
 });
