@@ -7,8 +7,22 @@
  *  - Hashed build assets are cached on first use (immutable by name).
  *  - Navigations are network-first; when the network is gone the last cached copy of that page is served,
  *    and if there is none, a small offline page.
+ *  - Auth / setup / OAuth navigations (/login, /setup, /oauth/) and API routes are never cached, and no response
+ *    carrying `Cache-Control: no-store` (or a redirect) is ever written to the cache.
+ *  - Bumping VERSION purges every older cache on activate (v1 could hold auth-page HTML).
  */
-const VERSION = 'cadence-shell-v1';
+const VERSION = 'cadence-shell-v2';
+const NEVER_CACHE_PREFIXES = ['/api/', '/oauth/', '/.well-known/', '/login', '/setup'];
+
+function isNeverCached(pathname) {
+  return NEVER_CACHE_PREFIXES.some((p) => pathname === p || pathname.startsWith(p.endsWith('/') ? p : `${p}/`) || (p.endsWith('/') && pathname === p.slice(0, -1)));
+}
+
+function isCacheable(response) {
+  if (!response || !response.ok || response.redirected || response.type === 'opaqueredirect') return false;
+  const cc = (response.headers.get('Cache-Control') || '').toLowerCase();
+  return !/(^|,)\s*no-store\s*(,|$)/.test(cc);
+}
 const STATIC = ['/manifest.json', '/icon.svg', '/icon-maskable.svg'];
 
 const OFFLINE_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Offline · Tidemark</title><style>html{background:#f7f5f0;color:#181715;font-family:ui-sans-serif,system-ui,sans-serif}@media(prefers-color-scheme:dark){html{background:#111110;color:#f4f1ea}}main{max-width:34rem;margin:22vh auto 0;padding:0 1.5rem}h1{font-weight:600;font-size:2.4rem;letter-spacing:-.02em;margin:0 0 .75rem}p{line-height:1.55;opacity:.8}button{margin-top:1rem;height:44px;padding:0 1.2rem;border-radius:999px;border:0;background:#c84b31;color:#fff;font-weight:600;font-size:15px}</style></head><body><main><h1>You're offline.</h1><p>This page hasn't been opened on this device before, so there is no saved copy to show. Anything you logged while offline is safe in the device outbox and will sync when you reconnect.</p><button onclick="location.reload()">Try again</button></main></body></html>`;
@@ -17,7 +31,13 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(VERSION)
-      .then((cache) => cache.addAll(STATIC))
+      .then((cache) =>
+        Promise.all(
+          STATIC.map((url) =>
+            fetch(url, { cache: 'reload' }).then((res) => (isCacheable(res) ? cache.put(url, res) : undefined)),
+          ),
+        ),
+      )
       .then(() => self.skipWaiting()),
   );
 });
@@ -37,6 +57,8 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/oauth/') || url.pathname.startsWith('/.well-known/')) return;
+  // Auth and setup pages always go straight to the network (never cached, never served stale).
+  if (isNeverCached(url.pathname)) return;
 
   // Immutable, content-hashed build output.
   if (url.pathname.startsWith('/_next/static/') || STATIC.includes(url.pathname)) {
@@ -45,7 +67,7 @@ self.addEventListener('fetch', (event) => {
         (hit) =>
           hit ||
           fetch(request).then((response) => {
-            if (response.ok) {
+            if (isCacheable(response)) {
               const copy = response.clone();
               caches.open(VERSION).then((cache) => cache.put(request, copy));
             }
@@ -60,7 +82,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          if (response.ok) {
+          if (isCacheable(response)) {
             const copy = response.clone();
             caches.open(VERSION).then((cache) => cache.put(request, copy));
           }

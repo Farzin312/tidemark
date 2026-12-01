@@ -230,7 +230,7 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
     return true;
   };
 
-  if (session.initial) return <Skeleton className="h-[420px] w-full rounded-3xl" />;
+  if (session.initial) return <Skeleton className="h-[420px] w-full rounded-lg" />;
   if (!data) return <LoadError error={session.error} what="this session" onRetry={session.reload} />;
 
   const elapsed = data.started_at ? Math.max(0, Math.round(((data.ended_at ? new Date(data.ended_at).getTime() : now) - new Date(data.started_at).getTime()) / 1000)) : null;
@@ -240,7 +240,7 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
   const step = draft.unit === 'kg' ? 2.5 : 5;
 
   return (
-    <div className="kinetic relative overflow-hidden rounded-[28px] border border-line bg-bg text-ink">
+    <div className="kinetic relative overflow-hidden rounded-lg border border-line bg-bg text-ink">
       {/* ── HUD header */}
       <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3 border-b border-line px-4 py-4 sm:px-6">
         <div className="min-w-0">
@@ -252,9 +252,9 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
               </span>
             ) : null}
           </p>
-          <h2 className="kin mt-1 truncate text-[44px] leading-[0.92] sm:text-[58px]">{data.title ?? data.cycle?.day_name ?? 'Workout'}</h2>
+          <h2 className="kin mt-1 truncate text-[38px] leading-[0.92] sm:text-[54px]">{data.title ?? data.cycle?.day_name ?? 'Workout'}</h2>
         </div>
-        <dl className="flex items-end gap-5 sm:gap-7">
+        <dl className="grid w-full grid-cols-4 gap-2 sm:flex sm:w-auto sm:items-end sm:gap-7">
           <HudStat label="Elapsed" value={elapsed === null ? '—' : fmtClock(elapsed)} />
           <HudStat label="Sets" value={String(data.summary.set_count)} />
           <HudStat label="Volume" value={`${fmt(data.summary.volume_kg)}`} unit="kg" />
@@ -304,13 +304,13 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
             </div>
           </div>
 
-          <div className="mt-4 grid grid-cols-2 gap-3">
+          <div className="mt-4 grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
             {draft.load_mode === 'bodyweight_only' ? (
-              <div className="rounded-2xl border border-dashed border-line px-3 py-3">
+              <div className="rounded-[4px] border border-dashed border-line px-3 py-3">
                 <p className="eyebrow !text-[10px]">Load</p>
                 <p className="kin mt-1 text-[34px] leading-none">BW</p>
                 <p className="mt-1 text-[11.5px] text-ink-3">
-                  ref <Num value={bodyweightKg} decimals={1} unit="kg" unknownTip="No bodyweight reference yet — log a weigh-in" />
+                  ref <Num value={bodyweightKg} decimals={1} unit="kg" unknownTip="Log a weigh-in for bodyweight ref" />
                 </p>
               </div>
             ) : (
@@ -397,7 +397,7 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
                 {draft.load_mode !== 'bodyweight_only' ? <span className="ml-1.5 text-[20px] text-ink-3">{draft.unit}</span> : null}
               </p>
               <p className="mt-2 text-[12.5px] leading-snug text-ink-2">
-                Effective load uses your bodyweight reference (<Num value={bodyweightKg} decimals={1} unit="kg" unknownTip="No bodyweight reference yet" />) so pull-ups and dips compare fairly as you gain or lose weight. Switch to Weighted to load the bar.
+                Uses <Num value={bodyweightKg} decimals={1} unit="kg" unknownTip="No bodyweight ref" /> bodyweight ref. Switch to Weighted to load the bar.
               </p>
             </div>
           )}
@@ -438,13 +438,13 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
       <div className="border-t border-line px-4 py-5 sm:px-6">
         <p className="eyebrow mb-3">This session</p>
         {data.blocks.length === 0 ? (
-          <p className="rounded-2xl border border-dashed border-line px-4 py-6 text-center text-[13.5px] text-ink-3">No sets yet. Pick an exercise above, tap plates onto the bar, and log the first one.</p>
+          <p className="rounded-[4px] border border-dashed border-line px-4 py-6 text-center text-[13.5px] text-ink-3">No sets yet. Pick an exercise above to log your first set.</p>
         ) : (
           <div className="grid gap-4 md:grid-cols-2">
             {data.blocks.map((block) => {
               const exercise: Picked = { id: block.exercise_id, name: block.exercise_name, mode: block.load_mode, last: null };
               return (
-                <section key={`${block.block_index}-${block.exercise_id}`} className="rounded-2xl border border-line">
+                <section key={`${block.block_index}-${block.exercise_id}`} className="rounded-[4px] border border-line">
                   <header className="flex items-center justify-between gap-2 border-b border-line px-3.5 py-2.5">
                     <div className="min-w-0">
                       <p className="truncate text-[14.5px] font-semibold">{block.exercise_name}</p>
@@ -468,7 +468,13 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
                       const asDraft = setToDraft(s, draft);
                       const pr = flash.has(s.id);
                       return (
-                        <li key={s.id} className={cx('flex items-center gap-2.5 border-b border-line px-3.5 py-2 last:border-b-0', pr && 'pr-shimmer rounded-lg')}>
+                        <li
+                          key={s.id}
+                          className={cx(
+                            'flex items-center gap-2.5 border-b border-line px-3.5 py-2 last:border-b-0',
+                            pr && 'animate-enter border-l-2 border-gold bg-gold/12',
+                          )}
+                        >
                           <span className="num w-5 shrink-0 text-[12px] text-ink-3">{i + 1}</span>
                           <span className="num min-w-0 flex-1 truncate text-[14.5px] font-semibold">
                             {describeLoad(s.load_mode, s.input_load, s.input_unit)} × {s.reps ?? '—'}
@@ -499,25 +505,25 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
         )}
       </div>
 
-      {/* ── bottom action deck: thumb-reachable on a phone, pinned above the tab bar */}
-      <div className="sticky bottom-[calc(env(safe-area-inset-bottom)+68px)] z-20 border-t border-line bg-bg/95 px-3 py-2.5 backdrop-blur md:bottom-0 sm:px-6">
+      {/* ── bottom action deck: pinned cleanly above mobile tab bar (and above CoachOrb z-45 so Finish is never blocked) */}
+      <div className="sticky bottom-[calc(env(safe-area-inset-bottom)+58px)] z-[46] border-t border-line bg-bg/95 px-3 py-2.5 backdrop-blur md:bottom-0 md:z-20 sm:px-6">
         <div className="flex items-stretch gap-2">
-          <button type="button" className="btn btn-primary tactile h-14 min-w-0 flex-[2.2] !text-[16px]" disabled={!canLog || busy} onClick={() => void logSets([draft])}>
+          <button type="button" className="btn btn-primary tactile min-h-[48px] min-w-0 flex-[2.2] !text-[16px]" disabled={!canLog || busy} onClick={() => void logSets([draft])}>
             {busy ? <Loader2 size={18} className="animate-spin" /> : <Check size={18} strokeWidth={3} />}
             <span className="truncate">{picked ? `Log ${draftLabel(draft)}` : 'Pick an exercise'}</span>
           </button>
           <button
             type="button"
-            className="btn tactile h-14 flex-1"
+            className="btn tactile min-h-[48px] flex-1"
             onClick={() => setRest(rest.endsAt === null ? { endsAt: Date.now() + preset * 1000, totalS: preset } : { endsAt: null, totalS: preset })}
             aria-label={rest.endsAt === null ? `Start a ${preset} second rest` : 'Stop the rest timer'}
           >
             <Timer size={17} /> <DeckClock rest={rest} preset={preset} />
           </button>
-          <button type="button" className="btn tactile h-14 flex-1" aria-expanded={panel === 'bulk'} onClick={() => setPanel(panel === 'bulk' ? 'none' : 'bulk')}>
+          <button type="button" className="btn tactile min-h-[48px] min-w-[44px] flex-1" aria-label="Bulk set tools" aria-expanded={panel === 'bulk'} onClick={() => setPanel(panel === 'bulk' ? 'none' : 'bulk')}>
             <Layers size={17} /> <span className="hidden sm:inline">Bulk</span>
           </button>
-          <button type="button" className="btn tactile h-14 flex-1" aria-expanded={panel === 'finish'} onClick={() => setPanel(panel === 'finish' ? 'none' : 'finish')}>
+          <button type="button" className="btn tactile min-h-[48px] min-w-[44px] flex-1" aria-label="Finish workout" aria-expanded={panel === 'finish'} onClick={() => setPanel(panel === 'finish' ? 'none' : 'finish')}>
             <Flag size={17} /> <span className="hidden sm:inline">Finish</span>
           </button>
         </div>
@@ -555,11 +561,11 @@ function prefillLoose(text: string, pickByName: (name: string, then?: () => void
 
 function HudStat({ label, value, unit, gold }: { label: string; value: string; unit?: string; gold?: boolean }) {
   return (
-    <div>
+    <div className="min-w-0">
       <dt className="eyebrow !text-[10px]">{label}</dt>
-      <dd className={cx('kin mt-0.5 text-[30px] leading-none sm:text-[36px]', gold && 'text-gold')} style={{ fontVariantNumeric: 'tabular-nums' }}>
+      <dd className={cx('kin mt-0.5 truncate text-[24px] leading-none sm:text-[34px]', gold && 'text-gold')} style={{ fontVariantNumeric: 'tabular-nums' }}>
         {value}
-        {unit ? <span className="ml-1 text-[13px] text-ink-3">{unit}</span> : null}
+        {unit ? <span className="ml-1 text-[12px] text-ink-3 sm:text-[13px]">{unit}</span> : null}
       </dd>
     </div>
   );
@@ -576,17 +582,17 @@ function BigStepper({ label, value, step, min, integer = false, onChange, aside 
   const [text, setText] = useState<string | null>(null);
   const bump = (delta: number) => onChange(Math.max(min, Number((value + delta).toFixed(2))));
   return (
-    <div className="rounded-2xl border border-line px-3 py-3">
+    <div className="rounded-[4px] border border-line px-3 py-3">
       <div className="flex items-center justify-between gap-2">
         <p className="eyebrow !text-[10px]">{label}</p>
         {aside}
       </div>
       <div className="mt-1.5 flex items-center gap-1.5">
-        <button type="button" className="btn btn-icon tactile shrink-0" aria-label={`${label}: decrease by ${step}`} onClick={() => bump(-step)}>
+        <button type="button" className="btn btn-icon tactile !h-11 !min-h-[44px] !w-11 shrink-0" aria-label={`${label}: decrease by ${step}`} onClick={() => bump(-step)}>
           <Minus size={16} />
         </button>
         <input
-          className="kin w-full min-w-0 bg-transparent text-center text-[40px] leading-none text-ink outline-none"
+          className="kin w-full min-w-0 bg-transparent text-center text-[34px] leading-none text-ink outline-none sm:text-[40px]"
           style={{ fontVariantNumeric: 'tabular-nums' }}
           inputMode={integer ? 'numeric' : 'decimal'}
           aria-label={label}
@@ -599,7 +605,7 @@ function BigStepper({ label, value, step, min, integer = false, onChange, aside 
           }}
           onBlur={() => setText(null)}
         />
-        <button type="button" className="btn btn-icon tactile shrink-0" aria-label={`${label}: increase by ${step}`} onClick={() => bump(step)}>
+        <button type="button" className="btn btn-icon tactile !h-11 !min-h-[44px] !w-11 shrink-0" aria-label={`${label}: increase by ${step}`} onClick={() => bump(step)}>
           <Plus size={16} />
         </button>
       </div>
@@ -615,7 +621,7 @@ function ExercisePicker({ picked, onPick, onClear }: { picked: Picked | null; on
 
   if (picked) {
     return (
-      <div className="flex items-center gap-2 rounded-2xl border border-accent/60 bg-surface px-3.5 py-2.5">
+      <div className="flex items-center gap-2 rounded-[4px] border border-accent/60 bg-surface px-3.5 py-2.5">
         <div className="min-w-0 flex-1">
           <p className="eyebrow !text-[10px] !text-accent">Exercise</p>
           <p className="truncate text-[17px] font-semibold">{picked.name}</p>
@@ -641,7 +647,7 @@ function ExercisePicker({ picked, onPick, onClear }: { picked: Picked | null; on
         onFocus={() => setOpen(true)}
       />
       {open && q.length >= 2 ? (
-        <div className="absolute inset-x-0 top-full z-30 mt-1.5 max-h-[280px] overflow-auto rounded-2xl border border-line bg-elevated p-1.5 shadow-[var(--shadow-sheet)]">
+        <div className="absolute inset-x-0 top-full z-30 mt-1.5 max-h-[280px] overflow-auto rounded-[4px] border border-line bg-elevated p-1.5 shadow-[var(--shadow-sheet)]">
           {results.initial || results.loading ? <p className="px-3 py-2.5 text-[13px] text-ink-3">Searching…</p> : null}
           {results.error && !results.data ? <LoadError error={results.error} what="exercises" onRetry={results.reload} compact /> : null}
           {results.data && results.data.length === 0 && !results.loading ? <p className="px-3 py-2.5 text-[13px] text-ink-3">No exercise matches “{q}”.</p> : null}
@@ -761,7 +767,7 @@ function BulkSets({
         </div>
       ) : (
         <>
-          {!picked ? <p className="mb-3 rounded-xl border border-dashed border-line px-3 py-2 text-[12.5px] text-ink-3">Pick an exercise in the logger first — these tools generate sets for it.</p> : null}
+          {!picked ? <p className="mb-3 rounded-[4px] border border-dashed border-line px-3 py-2 text-[12.5px] text-ink-3">Pick an exercise above first.</p> : null}
           <div className="flex flex-wrap items-end gap-3">
             {tab === 'matrix' ? <MiniField label="Sets" value={count} onChange={setCount} min={1} max={20} integer /> : null}
             {tab === 'matrix' ? <MiniField label="Reps" value={reps} onChange={setReps} min={1} max={100} integer /> : null}
@@ -772,10 +778,10 @@ function BulkSets({
           </div>
           <p className="mt-2 text-[11.5px] text-ink-3">
             {tab === 'matrix'
-              ? 'Identical working sets, logged in one write.'
+              ? 'Identical working sets in one write.'
               : tab === 'ramp'
-                ? `50 % × 5 → 70 % × 3 → 85 % × 1, rounded to ${step} ${draft.unit}, never below the empty ${BARS[bar].label} bar.`
-                : `One top set, then back-offs at −10 % (rounded to ${step} ${draft.unit}).`}
+                ? `50% × 5 → 70% × 3 → 85% × 1 (min ${BARS[bar].label} bar).`
+                : `Top set + back-offs at −10%.`}
           </p>
           <ol className="mt-3 flex flex-wrap gap-1.5">
             {drafts.map((d, i) => (
@@ -852,7 +858,7 @@ function FinishPanel({ session, onClose, onDone }: { session: WorkoutSessionDto;
       </div>
       <p className="text-[13px] text-ink-2">
         <span className="num text-ink">{session.summary.set_count}</span> sets · <span className="num text-ink">{fmt(session.summary.volume_kg)}</span> kg ·{' '}
-        <span className="num text-ink">{session.summary.pr_count}</span> PR{session.summary.pr_count === 1 ? '' : 's'}. Finishing advances the rotation to the next day — by sequence, never by calendar.
+        <span className="num text-ink">{session.summary.pr_count}</span> PR{session.summary.pr_count === 1 ? '' : 's'}. Finishing advances your cycle.
       </p>
       <div className="mt-3">
         <span className="label">Session RPE · optional</span>

@@ -8,6 +8,10 @@ export type Json = unknown;
 export interface UserRow {
   id: string;
   email: string | null;
+  /** Case-insensitive login handle (citext); NULL until set. */
+  username: string | null;
+  /** Google OIDC `sub` once linked; NULL for password-only accounts. */
+  google_sub: string | null;
   email_verified_at: Date | null;
   password_hash: string | null;
   role: 'owner' | 'admin' | 'member';

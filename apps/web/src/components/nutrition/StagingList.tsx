@@ -19,9 +19,8 @@ interface Committed {
 }
 
 /**
- * Editable bulk staging list: food match, grams, cooked/raw chip, slot, checkbox and a live
- * kcal/P/C/F subtotal, then one atomic "Commit All" (`POST /api/v1/meals/bulk`).
- * Used by the Coach's Bulk Staging Card and the Nutrition Bulk Add Studio.
+ * Editable bulk staging list: food match, grams, cooked/raw, slot, checkbox and a live kcal/P/C/F subtotal,
+ * then one atomic commit (`POST /api/v1/meals/bulk`). Used by the Coach's staging card and Bulk add.
  */
 export function StagingList({
   initialRows,
@@ -105,17 +104,17 @@ export function StagingList({
 
   if (done) {
     return (
-      <div className="pop rounded-2xl border border-ok/50 bg-surface px-4 py-3.5">
+      <div className="animate-enter rounded-2xl border border-line bg-surface px-4 py-3.5">
         <div className="flex items-center gap-2.5">
           <span className="grid h-7 w-7 place-items-center rounded-full bg-ok text-bg">
             <Check size={15} strokeWidth={3} />
           </span>
           <div className="min-w-0 flex-1">
             <p className="text-[14px] font-semibold text-ink">
-              {undone ? 'Undone' : 'Committed'} · <span className="num">{done.items}</span> item{done.items === 1 ? '' : 's'} in{' '}
+              {undone ? 'Undone' : 'Logged'} · <span className="num">{done.items}</span> item{done.items === 1 ? '' : 's'} in{' '}
               <span className="num">{done.meals}</span> meal{done.meals === 1 ? '' : 's'}
             </p>
-            <p className="text-[12px] text-ink-3">One atomic write · {date}</p>
+            <p className="num text-[12px] text-ink-3">{date}</p>
           </div>
           {done.undo && onUndo && !undone ? (
             <button
@@ -138,19 +137,19 @@ export function StagingList({
     <div>
       <ul className="divide-y divide-line border-y border-line">
         {computed.map(({ row: r, food, grams, macros }) => (
-          <li key={r.id} className={cx('rise py-3', !r.checked && 'opacity-50')}>
+          <li key={r.id} className={cx('py-3 transition-opacity duration-150', !r.checked && 'opacity-50')}>
             <div className="flex items-start gap-2.5">
               <input
                 type="checkbox"
                 checked={r.checked}
                 onChange={(e) => patch(r.id, { checked: e.target.checked })}
                 aria-label={`Include ${r.name}`}
-                className="mt-1 h-[18px] w-[18px] shrink-0 accent-[var(--accent)]"
+                className="mt-1.5 h-5 w-5 shrink-0 accent-[var(--accent)]"
               />
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1">
                   <input
-                    className="min-w-0 flex-1 truncate bg-transparent text-[14px] font-semibold text-ink outline-none placeholder:text-ink-3"
+                    className="min-h-9 min-w-0 flex-1 truncate bg-transparent text-[14px] font-semibold text-ink outline-none placeholder:text-ink-3"
                     value={r.name}
                     aria-label="Food phrase"
                     onChange={(e) => patch(r.id, { name: e.target.value })}
@@ -177,9 +176,9 @@ export function StagingList({
                 {/* match line */}
                 <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-ink-3">
                   {r.matching ? (
-                    <span>Matching against your foods &amp; USDA…</span>
+                    <span>Matching…</span>
                   ) : r.match_error ? (
-                    <span className="text-attn">Match unavailable ({r.match_error}) — the server will resolve “{r.name}” on commit.</span>
+                    <span className="text-attn">Match unavailable — resolved on commit.</span>
                   ) : r.candidates && r.candidates.length > 0 ? (
                     <select
                       className="input input-sm !w-auto max-w-full !py-0 !text-[12px]"
@@ -193,12 +192,12 @@ export function StagingList({
                           {c.brand ? ` · ${c.brand}` : ''} ({c.preparation_state.replace('_', ' ')})
                         </option>
                       ))}
-                      <option value="">Let the server decide from the phrase</option>
+                      <option value="">Resolve on commit</option>
                     </select>
                   ) : r.candidates ? (
-                    <span>No match in the database yet — it will be sent as typed.</span>
+                    <span>No match — sent as typed.</span>
                   ) : (
-                    <span>Client preview · not matched yet</span>
+                    <span>Not matched yet</span>
                   )}
                   {food ? <SourceChip food={food} /> : null}
                 </div>
@@ -292,7 +291,7 @@ export function StagingList({
       {/* live subtotal */}
       <div className="panel-sunk mt-3 px-4 py-3">
         <div className="flex items-baseline justify-between gap-3">
-          <span className="eyebrow">Live subtotal · {checked.length} selected</span>
+          <span className="eyebrow">Subtotal · {checked.length} selected</span>
           <span className="text-[22px] font-semibold text-ink">
             <Num value={sum.totals.energy_kcal} unit="kcal" partial={{ known: sum.known.energy_kcal, total: sum.count }} />
           </span>
@@ -311,48 +310,34 @@ export function StagingList({
             <Num value={sum.totals.fat_g} decimals={1} unit="g" partial={{ known: sum.known.fat_g, total: sum.count }} />
           </span>
         </div>
-        <p className="mt-2 text-[11.5px] text-ink-3">
-          Preview computed on this device as per-100 g × grams ÷ 100. The server recomputes and snapshots nutrients on commit.
-        </p>
       </div>
 
       {error ? (
         <div className="mt-3">
           <InlineError error={error} />
-          <p className="mt-1 text-[11.5px] text-ink-3">Nothing was changed.</p>
+          <p className="mt-1 text-[11.5px] text-ink-3">Nothing was logged.</p>
         </div>
       ) : null}
 
       <button type="button" className="btn btn-primary btn-lg mt-3 w-full" disabled={busy || committable.length === 0} onClick={() => void commit()}>
         {busy ? <Loader2 size={16} className="animate-spin" /> : <ChefHat size={16} />}
-        Commit All · <span className="num">{committable.length}</span> item{committable.length === 1 ? '' : 's'}
+        Log <span className="num">{committable.length}</span> item{committable.length === 1 ? '' : 's'}
       </button>
       {checked.length > committable.length ? (
         <p className="mt-1.5 text-center text-[11.5px] text-attn">
-          {checked.length - committable.length} selected row{checked.length - committable.length === 1 ? ' needs' : 's need'} a quantity before it can be logged.
+          {checked.length - committable.length} row{checked.length - committable.length === 1 ? ' needs' : 's need'} a quantity.
         </p>
       ) : null}
     </div>
   );
 }
 
-/** Cooked ↔ Raw basis chip. Raw vs cooked is a 2–3× energy error, so the basis is always explicit. */
+/** Cooked ↔ Raw basis toggle. Raw vs cooked is a 2–3× energy error, so the basis is always explicit. */
 export function PrepToggle({ value, onChange, disabled }: { value: PrepState | null; onChange: (prep: PrepState) => void; disabled?: boolean }) {
   return (
-    <div role="radiogroup" aria-label="Preparation basis" className="inline-flex overflow-hidden rounded-full border border-line-strong">
+    <div role="radiogroup" aria-label="Preparation basis" className="seg shrink-0" data-size="sm">
       {(['cooked', 'raw'] as const).map((p) => (
-        <button
-          key={p}
-          type="button"
-          role="radio"
-          aria-checked={value === p}
-          disabled={disabled}
-          onClick={() => onChange(p)}
-          className={cx(
-            'h-[32px] px-2.5 text-[11.5px] font-bold uppercase tracking-[0.06em] transition-colors',
-            value === p ? 'bg-ink text-bg' : 'text-ink-3 hover:text-ink',
-          )}
-        >
+        <button key={p} type="button" role="radio" aria-checked={value === p} data-on={value === p} disabled={disabled} onClick={() => onChange(p)} className="seg-opt capitalize">
           {p}
         </button>
       ))}
@@ -370,7 +355,7 @@ export function SourceChip({ food }: { food: Pick<FoodSearchResult, 'source' | '
           ? 'Recipe'
           : 'Yours';
   return (
-    <span className="chip" data-tip={`${food.source.source_type.replace(/_/g, ' ')} · ${food.verification} · core nutrients ${Math.round(food.completeness_core_pct)}% known`}>
+    <span className="chip" data-tip={`${food.verification} · ${Math.round(food.completeness_core_pct)}% of core nutrients reported`}>
       {label}
       <span className="num opacity-70">{Math.round(food.completeness_core_pct)}%</span>
     </span>

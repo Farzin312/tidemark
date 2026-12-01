@@ -1,17 +1,17 @@
 'use client';
 
-import { Copy, Layers, Loader2 } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { Check, Copy, Layers, Loader2 } from 'lucide-react';
+import { useId, useState, type CSSProperties } from 'react';
 import type { MealEntryDto, TodayDashboardDto } from '@cadence/contracts';
 import { api, isQueued, notifyDataChanged, type HydrationDay } from '../../lib/client/api';
 import { fmt, SLOT_LABEL } from '../../lib/client/format';
-import { arcLength, arcPath } from '../../lib/client/geometry';
+import { arcLength, arcPath, polar } from '../../lib/client/geometry';
 import type { ApiState } from '../../lib/client/hooks';
+import { AnimatedNumber } from '../ui/AnimatedNumber';
+import { IconDrop, IconElectrolyte, MealSlotIcon } from '../ui/CadenceIcons';
 import { Num, TotalNum, totalsState, type CoreCode } from '../ui/Num';
 import { cx, Meter, QueuedChip } from '../ui/kit';
 import { useToast } from '../ui/Toast';
-import { IconDrop, IconElectrolyte, MealSlotIcon } from '../ui/CadenceIcons';
-import { celebrateFrom } from '../ui/Celebrate';
 
 type Nutrition = TodayDashboardDto['nutrition'];
 
@@ -21,108 +21,119 @@ const SLOT_ORDER = ['breakfast', 'lunch', 'dinner', 'snack'] as const;
 const SLOT_TINT: Record<string, number> = { breakfast: 0.92, lunch: 0.66, dinner: 0.42, snack: 0.24 };
 
 /**
- * Hero Fuel & Hydration Dial: a layered calorie arc, a protein-first inner ring, the meal-slot bar
- * and the quick hydration gauge. One hue (terracotta) plus ink; protein is told apart by position and label.
+ * The hero fuel dial: an energy arc with a glowing end-cap over a quiet protein ring, on a soft luminous
+ * field. One hue (terracotta) plus ink; protein is told apart by position. The centre number rolls up.
  */
-export function FuelDial({
-  nutrition,
-  size = 288,
-}: {
-  nutrition: Nutrition;
-  size?: number;
-}) {
+export function FuelDial({ nutrition, size = 260 }: { nutrition: Nutrition; size?: number }) {
+  const gradId = useId();
   const energy = totalsState(nutrition.totals, 'energy_kcal');
   const protein = totalsState(nutrition.totals, 'protein_g');
   const target = nutrition.targets?.energy_kcal ?? null;
   const proteinTarget = nutrition.targets?.protein_g ?? null;
   const eaten = energy.value;
-  const frac = target && eaten !== null ? Math.min(1, eaten / target) : 0;
+  const frac = target && eaten !== null ? Math.min(1, Math.max(0, eaten / target)) : 0;
   const over = target !== null && eaten !== null && eaten > target;
-  const pFrac = proteinTarget && protein.value !== null ? Math.min(1, protein.value / proteinTarget) : 0;
+  const pFrac = proteinTarget && protein.value !== null ? Math.min(1, Math.max(0, protein.value / proteinTarget)) : 0;
   const remaining = nutrition.remaining.energy_kcal;
 
   const c = 150;
-  const rOuter = 124;
-  const rInner = 101;
+  const rOuter = 128;
+  const rInner = 107;
   const lenOuter = arcLength(rOuter, SWEEP);
   const lenInner = arcLength(rInner, SWEEP);
-  const lowerBound = energy.partial !== null;
+  const track = arcPath(c, c, rOuter, START, START + SWEEP);
+  const innerTrack = arcPath(c, c, rInner, START, START + SWEEP);
+  const capAt = polar(c, c, rOuter, START);
 
   return (
-    <div className="relative mx-auto" style={{ width: size, maxWidth: '100%' }}>
-      <svg viewBox="0 0 300 300" className="block w-full" role="img" aria-label={target !== null && eaten !== null ? `${fmt(eaten)} of ${fmt(target)} kilocalories eaten` : 'Energy today'}>
-        {/* tick marks every 10 % */}
-        {Array.from({ length: 11 }, (_, i) => {
-          const a = ((START + (SWEEP * i) / 10 - 90) * Math.PI) / 180;
-          const r1 = rOuter + 13;
-          const r2 = rOuter + (i % 5 === 0 ? 20 : 17);
-          return <line key={i} x1={c + r1 * Math.cos(a)} y1={c + r1 * Math.sin(a)} x2={c + r2 * Math.cos(a)} y2={c + r2 * Math.sin(a)} stroke="var(--line-strong)" strokeWidth={i % 5 === 0 ? 1.4 : 1} />;
-        })}
-        {/* calorie arc */}
-        <path d={arcPath(c, c, rOuter, START, START + SWEEP)} fill="none" stroke="var(--line)" strokeWidth={15} strokeLinecap="round" />
+    <div className="surface-luminous relative mx-auto w-full" style={{ maxWidth: size, ['--glow-inset' as string]: '-6%' } as CSSProperties}>
+      <svg
+        viewBox="0 0 300 300"
+        className="block w-full overflow-visible"
+        role="img"
+        aria-label={target !== null && eaten !== null ? `${fmt(eaten)} of ${fmt(target)} kilocalories eaten` : 'Energy today'}
+      >
+        <defs>
+          <linearGradient id={`${gradId}-arc`} gradientUnits="userSpaceOnUse" x1="40" y1="250" x2="260" y2="60">
+            <stop offset="0" stopColor="var(--accent)" stopOpacity="0.6" />
+            <stop offset="1" stopColor="var(--accent)" />
+          </linearGradient>
+          <radialGradient id={`${gradId}-well`} cx="50%" cy="40%" r="62%">
+            <stop offset="0" stopColor="var(--elevated)" />
+            <stop offset="1" stopColor="var(--elevated)" stopOpacity="0" />
+          </radialGradient>
+        </defs>
+        <circle cx={c} cy={c} r={96} fill={`url(#${gradId}-well)`} />
+
+        {/* energy */}
         {target === null ? (
-          <path d={arcPath(c, c, rOuter, START, START + SWEEP)} fill="none" stroke="var(--line-strong)" strokeWidth={15} strokeDasharray="2 7" />
+          <path d={track} fill="none" stroke="var(--line-strong)" strokeWidth={13} strokeDasharray="2 7" />
         ) : (
-          <path
-            className="arc"
-            d={arcPath(c, c, rOuter, START, START + SWEEP)}
-            fill="none"
-            stroke="var(--accent)"
-            strokeWidth={15}
-            strokeLinecap="round"
-            strokeDasharray={`${lenOuter} ${lenOuter}`}
-            strokeDashoffset={lenOuter * (1 - frac)}
-            opacity={frac === 0 ? 0 : 1}
-          />
+          <>
+            <path d={track} fill="none" stroke="var(--line)" strokeWidth={13} strokeLinecap="round" />
+            <path
+              className="arc-draw"
+              d={track}
+              fill="none"
+              stroke={`url(#${gradId}-arc)`}
+              strokeWidth={13}
+              strokeLinecap="round"
+              strokeDasharray={`${lenOuter} ${lenOuter}`}
+              strokeDashoffset={lenOuter * (1 - frac)}
+              opacity={frac === 0 ? 0 : 1}
+              style={{ ['--len' as string]: lenOuter } as CSSProperties}
+            />
+            {frac > 0 ? (
+              <g className="arc-cap" style={{ transform: `rotate(${SWEEP * frac}deg)`, transformOrigin: `${c}px ${c}px` }}>
+                <circle cx={capAt.x} cy={capAt.y} r={12} fill="var(--accent)" opacity={0.2} />
+                <circle cx={capAt.x} cy={capAt.y} r={4} fill="var(--elevated)" />
+              </g>
+            ) : null}
+          </>
         )}
-        {lowerBound && frac > 0 ? (
-          // dotted cap: the true total is at least this
-          <path d={arcPath(c, c, rOuter, START + SWEEP * frac, Math.min(START + SWEEP, START + SWEEP * frac + 16))} fill="none" stroke="var(--accent)" strokeWidth={3} strokeDasharray="1.5 5" strokeLinecap="round" />
-        ) : null}
-        {/* protein-first inner ring */}
-        <path d={arcPath(c, c, rInner, START, START + SWEEP)} fill="none" stroke="var(--line)" strokeWidth={7} strokeLinecap="round" />
+
+        {/* protein */}
+        <path d={innerTrack} fill="none" stroke="var(--line)" strokeWidth={5} strokeLinecap="round" />
         <path
-          className="arc"
-          d={arcPath(c, c, rInner, START, START + SWEEP)}
+          className="arc-draw"
+          d={innerTrack}
           fill="none"
           stroke="var(--ink)"
-          strokeWidth={7}
+          strokeWidth={5}
           strokeLinecap="round"
           strokeDasharray={`${lenInner} ${lenInner}`}
           strokeDashoffset={lenInner * (1 - pFrac)}
           opacity={pFrac === 0 ? 0 : 1}
+          style={{ ['--len' as string]: lenInner, animationDelay: '160ms' } as CSSProperties}
         />
       </svg>
 
-      <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center pb-3 text-center">
-        <p className="eyebrow">{target === null ? 'kcal eaten' : over ? 'kcal past target' : 'kcal left'}</p>
-        <p className="pointer-events-auto mt-1 text-[54px] font-medium leading-none tracking-[-0.05em] text-ink">
+      <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center pb-2 text-center">
+        <p className="pointer-events-auto text-[44px] font-medium leading-none tracking-[-0.05em] text-ink sm:text-[48px]">
           {target === null ? (
             <TotalNum totals={nutrition.totals} code="energy_kcal" />
+          ) : remaining === null ? (
+            <Num value={null} unknownTip="Energy not reported for logged items" />
           ) : (
-            <Num value={remaining === null ? null : Math.abs(remaining)} unknownTip="Energy is unknown for what is logged so far" />
+            <AnimatedNumber value={Math.abs(remaining)} />
           )}
         </p>
-        <p className="pointer-events-auto mt-2 text-[12.5px] text-ink-3">
+        <p className="eyebrow mt-2">{target === null ? 'kcal eaten' : over ? 'kcal over' : 'kcal left'}</p>
+        <p className="pointer-events-auto mt-1.5 text-[12px] text-ink-3">
           {target === null ? (
-            'No energy target set'
+            'No target'
           ) : (
             <>
               <TotalNum totals={nutrition.totals} code="energy_kcal" /> of <span className="num">{fmt(target)}</span>
             </>
           )}
         </p>
-        <p className="pointer-events-auto mt-2.5 inline-flex items-center gap-1.5 rounded-full border border-line px-2.5 py-1 text-[11.5px] font-semibold text-ink-2">
-          <span className="h-1.5 w-3 rounded-full bg-ink" aria-hidden /> Protein <TotalNum totals={nutrition.totals} code="protein_g" decimals={0} />
-          <span className="text-ink-3">/</span>
-          <Num value={proteinTarget} unit="g" unknownTip="No protein target set" />
-        </p>
       </div>
     </div>
   );
 }
 
-/** Three macro columns with thin meters. Tap targets are the whole column on small screens. */
+/** Three macro columns with thin meters. Protein's ink meter matches the dial's inner ring. */
 export function MacroColumns({ nutrition }: { nutrition: Nutrition }) {
   const rows: { code: CoreCode; label: string; target: number | null }[] = [
     { code: 'protein_g', label: 'Protein', target: nutrition.targets?.protein_g ?? null },
@@ -130,17 +141,17 @@ export function MacroColumns({ nutrition }: { nutrition: Nutrition }) {
     { code: 'fat_g', label: 'Fat', target: nutrition.targets?.fat_g ?? null },
   ];
   return (
-    <div className="grid grid-cols-3 gap-4">
+    <div className="grid grid-cols-3 gap-3 sm:gap-4">
       {rows.map((row) => {
         const state = totalsState(nutrition.totals, row.code);
         return (
-          <div key={row.code}>
+          <div key={row.code} className="min-w-0">
             <p className="eyebrow">{row.label}</p>
-            <p className="mt-1 text-[21px] font-medium leading-none tracking-[-0.03em] text-ink">
+            <p className="mt-1 text-[20px] font-medium leading-none tracking-[-0.03em] text-ink">
               <TotalNum totals={nutrition.totals} code={row.code} decimals={0} />
             </p>
             <p className="mb-1.5 mt-1 text-[11.5px] text-ink-3">
-              of <Num value={row.target} unit="g" unknownTip="No target set" />
+              of <Num value={row.target} unit="g" unknownTip="No target" />
             </p>
             <Meter value={state.value} max={row.target} tone={row.code === 'protein_g' ? 'ink' : 'accent'} label={`${row.label} toward target`} />
           </div>
@@ -165,31 +176,36 @@ export function MealSlotBar({ meals, target }: { meals: readonly MealEntryDto[];
   const total = [...bySlot.values()].reduce((n, s) => n + s.kcal, 0);
   const denom = Math.max(target ?? 0, total, 1);
   return (
-    <div>
-      <div className="flex h-3 w-full overflow-hidden rounded-full bg-line" role="img" aria-label="Energy by meal slot">
+    <div className="@container">
+      <div className="flex h-2 w-full overflow-hidden rounded-full bg-line" role="img" aria-label="Energy by meal slot">
         {SLOT_ORDER.map((slot) => {
           const s = bySlot.get(slot);
           if (!s) return null;
           return (
             <span key={slot} className="flex h-full">
-              {s.kcal > 0 ? <span className="h-full border-r border-bg transition-[width] duration-700 ease-spring" style={{ width: `${(s.kcal / denom) * 100}%`, background: 'var(--ink)', opacity: SLOT_TINT[slot], minWidth: 3 }} /> : null}
-              {s.unknown > 0 ? <span className="hatch h-full w-4 border-r border-bg" title="Energy unknown for a meal in this slot" /> : null}
+              {s.kcal > 0 ? <span className="h-full border-r border-elevated" style={{ width: `${(s.kcal / denom) * 100}%`, background: 'var(--ink)', opacity: SLOT_TINT[slot], minWidth: 3 }} /> : null}
+              {s.unknown > 0 ? <span className="hatch h-full w-4 border-r border-elevated" title="Energy not reported" /> : null}
             </span>
           );
         })}
       </div>
-      <ul className="mt-2.5 grid grid-cols-4 gap-2">
+      <ul className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2.5 @sm:grid-cols-4">
         {SLOT_ORDER.map((slot) => {
           const s = bySlot.get(slot);
           return (
-            <li key={slot} className="min-w-0">
-              <p className="flex items-center gap-1.5 text-[11px] font-semibold text-ink-2">
-                <MealSlotIcon slot={slot} size={15} className="text-ink-2" />
+            <li key={slot} className="flex min-w-0 items-center justify-between gap-2 @sm:block">
+              <p className="flex min-w-0 items-center gap-1.5 text-[11.5px] font-medium text-ink-2">
+                <MealSlotIcon slot={slot} size={14} tone="ink" className="shrink-0 text-ink-3" />
                 <span className="truncate">{SLOT_LABEL[slot]}</span>
-                <span className="h-1.5 w-1.5 shrink-0 rounded-[2px]" style={{ background: 'var(--ink)', opacity: SLOT_TINT[slot] }} aria-hidden />
               </p>
-              <p className="mt-0.5 text-[13px] text-ink">
-                {s ? <Num value={s.kcal === 0 && s.unknown > 0 ? null : s.kcal} partial={s.unknown > 0 ? { known: s.count - s.unknown, total: s.count } : null} /> : <span className="text-[12px] text-ink-3">not logged</span>}
+              <p className="text-[13px] text-ink @sm:mt-0.5">
+                {s ? (
+                  <Num value={s.kcal === 0 && s.unknown > 0 ? null : s.kcal} partial={s.unknown > 0 ? { known: s.count - s.unknown, total: s.count } : null} />
+                ) : (
+                  <span className="num text-ink-3" aria-label="Nothing logged">
+                    —
+                  </span>
+                )}
               </p>
             </li>
           );
@@ -200,51 +216,37 @@ export function MealSlotBar({ meals, target }: { meals: readonly MealEntryDto[];
 }
 
 const REFERENCE_ML = 2500;
-const VESSEL = { top: 9, bottom: 98, path: 'M9 5H63L58 91.5Q57.4 99.5 49.5 99.5H22.5Q14.6 99.5 14 91.5Z' };
 
 /**
- * Liquid Hydration Vessel. The glass fills on a spring, a drop falls in and the surface sloshes on every pour.
- * Writes are optimistic and queue offline; a failed write drains back out and says so.
+ * Hydration gauge: a slim architectural column whose level moves by `transform` only, with one sheen pass per
+ * pour. Writes are optimistic and queue offline; a failed write drains back out and says so.
  */
 export function HydrationBar({ date, hydration, large = false }: { date: string; hydration: ApiState<HydrationDay>; large?: boolean }) {
   const toast = useToast();
-  const vesselRef = useRef<HTMLDivElement>(null);
-  const clipId = useId();
   const [electrolyte, setElectrolyte] = useState(false);
   const [pendingMl, setPendingMl] = useState(0);
   const [queuedMl, setQueuedMl] = useState(0);
   const [pour, setPour] = useState(0);
-  const [sloshing, setSloshing] = useState(false);
   const day = hydration.data;
   const total = day ? day.total_ml + pendingMl + queuedMl : null;
   const goal = day?.target_ml ?? null;
   const denom = goal ?? REFERENCE_ML;
   const level = total !== null ? Math.min(1, total / denom) : 0;
+  const reached = goal !== null && total !== null && total >= goal;
   const electrolyteCount = day?.entries.filter((e) => e.kind === 'electrolyte').length ?? 0;
-  const span = VESSEL.bottom - VESSEL.top;
-  const surfaceY = VESSEL.bottom - level * span;
-
-  useEffect(() => {
-    if (pour === 0) return;
-    setSloshing(true);
-    const t = window.setTimeout(() => setSloshing(false), 1150);
-    return () => window.clearTimeout(t);
-  }, [pour]);
 
   const add = async (ml: number) => {
-    const before = total ?? 0;
     setPendingMl((p) => p + ml);
     setPour((n) => n + 1);
     try {
       const res = await api.hydration.add(date, ml, electrolyte ? 'electrolyte' : 'water');
       if (isQueued(res)) {
         setQueuedMl((q) => q + ml);
-        toast.push({ title: `+${ml} ml saved on this device`, detail: 'Will sync when you reconnect', tone: 'attn' });
+        toast.push({ title: `+${ml} ml queued`, detail: 'Syncs when online', tone: 'attn' });
       } else {
         hydration.setData((prev) => (prev ? { ...prev, total_ml: prev.total_ml + ml } : prev));
         notifyDataChanged();
       }
-      if (goal !== null && before < goal && before + ml >= goal) celebrateFrom(vesselRef.current, { tone: 'cobalt', label: 'Hydration target reached' });
     } catch (error) {
       toast.fail("Water wasn't logged", error);
     } finally {
@@ -253,77 +255,59 @@ export function HydrationBar({ date, hydration, large = false }: { date: string;
   };
 
   return (
-    <div className="flex items-stretch gap-4">
-      <div ref={vesselRef} className={cx('relative shrink-0', large ? 'w-[92px]' : 'w-[72px]')} role="img" aria-label={total !== null ? `${fmt(total)} millilitres of water${goal !== null ? ` of ${fmt(goal)}` : ''}` : 'Hydration unknown'}>
-        <svg viewBox="0 0 72 104" className="block w-full overflow-visible">
-          <defs>
-            <clipPath id={clipId}>
-              <path d={VESSEL.path} />
-            </clipPath>
-          </defs>
-          <path d={VESSEL.path} fill="var(--surface)" />
-          <g clipPath={`url(#${clipId})`}>
-            <g className="vessel-slosh" data-slosh={sloshing}>
-              <g className="vessel-liquid" style={{ transform: `translateY(${surfaceY}px)` }}>
-                <g className="wave-slow" style={{ transformBox: 'view-box' }}>
-                  <path d="M-72 0q9-4.4 18 0t18 0 18 0 18 0 18 0 18 0 18 0 18 0 18 0 18 0V130H-72Z" fill="var(--cobalt)" opacity={0.42} transform="translate(9 -1.5)" />
-                </g>
-                <g className="wave" style={{ transformBox: 'view-box' }}>
-                  <path d="M-72 0q9 3.6 18 0t18 0 18 0 18 0 18 0 18 0 18 0 18 0 18 0 18 0V130H-72Z" fill="var(--cobalt)" opacity={0.88} />
-                </g>
-              </g>
-              {level > 0.08
-                ? [20, 36, 50].map((x, i) => <circle key={x} className="vessel-bubble" cx={x} cy={VESSEL.bottom - 5} r={1.3 + (i % 2) * 0.5} fill="var(--bg)" opacity={0} style={{ animationDelay: `${i * 0.9}s` }} />)
-                : null}
-            </g>
-            {pour > 0 ? <ellipse key={pour} className="vessel-drop" cx={36} cy={0} rx={2.6} ry={3.8} fill="var(--cobalt)" style={{ ['--fall' as string]: `${Math.max(12, surfaceY)}px` }} /> : null}
-          </g>
-          {/* glass */}
-          <path d={VESSEL.path} fill="none" stroke="var(--line-strong)" strokeWidth={1.6} strokeLinejoin="round" />
-          <path d="M17 12 20.4 84" stroke="var(--bg)" strokeWidth={2.4} strokeLinecap="round" opacity={0.5} />
-          {[0.25, 0.5, 0.75].map((f) => {
-            const y = VESSEL.bottom - f * span;
-            const edge = 63 - (5 * (y - 5)) / 86.5;
-            return <path key={f} d={`M${(edge - 6.5).toFixed(1)} ${y.toFixed(1)}h4.5`} stroke="var(--ink-3)" strokeWidth={1} strokeLinecap="round" opacity={0.7} />;
-          })}
-          {goal !== null ? <path d={`M7 ${VESSEL.top}h58`} stroke="var(--cobalt)" strokeWidth={1.2} strokeDasharray="2 3" /> : null}
-        </svg>
+    <div className="flex items-center gap-4">
+      <div
+        className={cx('relative shrink-0 overflow-hidden rounded-[14px] border border-line bg-surface', large ? 'h-[104px] w-[52px]' : 'h-[88px] w-[44px]')}
+        role="img"
+        aria-label={total !== null ? `${fmt(total)} millilitres of water${goal !== null ? ` of ${fmt(goal)}` : ''}` : 'Hydration unknown'}
+      >
+        <div
+          className="gauge-fill absolute inset-0"
+          style={{ transform: `translateY(${((1 - level) * 100).toFixed(2)}%)`, background: 'linear-gradient(180deg, color-mix(in oklab, var(--cobalt) 76%, white) 0%, var(--cobalt) 100%)' }}
+        >
+          <span className="absolute inset-x-0 top-0 h-px bg-white/60" aria-hidden />
+        </div>
+        {pour > 0 ? <span key={pour} className="sheen-once absolute inset-0 bg-gradient-to-t from-transparent via-white/40 to-transparent" aria-hidden /> : null}
+        {[0.25, 0.5, 0.75].map((f) => (
+          <span key={f} className="absolute right-1 h-px w-2 bg-ink/25" style={{ bottom: `${f * 100}%` }} aria-hidden />
+        ))}
       </div>
-      <div className="min-w-0 flex-1 self-center">
-        <div className="flex items-baseline justify-between gap-2">
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center justify-between gap-2">
           <p className="eyebrow flex items-center gap-1.5">
-            <IconDrop size={14} /> Hydration
+            <IconDrop size={14} tone="cobalt" /> Water
           </p>
           {queuedMl > 0 ? <QueuedChip /> : null}
         </div>
-        <p className="mt-1 text-[22px] font-medium leading-none tracking-[-0.03em] text-ink">
-          {hydration.error && !day ? <Num value={null} unknownTip="Hydration could not be loaded" /> : <Num value={total} unit="ml" unknownTip="Loading" />}
-          <span className="ml-2 text-[12px] font-normal tracking-normal text-ink-3">
+        <p className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-[20px] font-medium leading-none tracking-[-0.03em] text-ink">
+          {hydration.error && !day ? <Num value={null} unknownTip="Couldn't load hydration" /> : <Num value={total} unit="ml" unknownTip="Loading" />}
+          <span className="inline-flex items-center gap-1 text-[12px] font-normal tracking-normal text-ink-3">
             {goal !== null ? (
               <>
                 of <span className="num">{fmt(goal)}</span> ml
+                {reached ? <Check size={13} strokeWidth={2.6} className="text-ok" aria-label="Target reached" /> : null}
               </>
             ) : (
-              <span data-tip="No hydration target is set. The glass is drawn against a 2,500 ml reference, not a goal." tabIndex={0} className="border-b border-dotted border-ink-3">
-                glass = 2.5 L reference
-              </span>
+              'of 2.5 L ref'
             )}
           </span>
         </p>
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
           {[250, 500, 750].map((ml) => (
-            <button key={ml} type="button" className="pill num !border-line-strong" disabled={!day && !hydration.error ? hydration.initial : false} onClick={() => void add(ml)}>
-              +{ml}ml
+            <button key={ml} type="button" className="pill num !min-h-9" disabled={!day && !hydration.error ? hydration.initial : false} onClick={() => void add(ml)}>
+              +{ml}
             </button>
           ))}
           <button
             type="button"
-            className={cx('pill', electrolyte && '!border-cobalt !text-cobalt')}
+            className={cx('pill !min-h-9', electrolyte && '!border-cobalt !text-cobalt')}
             aria-pressed={electrolyte}
+            aria-label="Mark the next drink as an electrolyte drink"
+            title="Next drink: electrolyte"
             onClick={() => setElectrolyte((v) => !v)}
-            title="Mark the next drink as an electrolyte drink"
           >
-            <IconElectrolyte size={14} /> Electrolytes{electrolyteCount > 0 ? <span className="num">· {electrolyteCount}</span> : null}
+            <IconElectrolyte size={14} tone="cobalt" />
+            {electrolyteCount > 0 ? <span className="num">{electrolyteCount}</span> : <span className="hidden sm:inline">Electrolyte</span>}
           </button>
         </div>
       </div>
@@ -334,11 +318,11 @@ export function HydrationBar({ date, hydration, large = false }: { date: string;
 export function FuelActions({ onBulkAdd, onRepeat, repeating }: { onBulkAdd: () => void; onRepeat: () => void; repeating: boolean }) {
   return (
     <div className="flex flex-wrap gap-2">
-      <button type="button" className="btn btn-primary" onClick={onBulkAdd}>
-        <Layers size={15} /> Bulk Add
+      <button type="button" className="btn btn-ink" onClick={onBulkAdd}>
+        <Layers size={15} aria-hidden /> Bulk add
       </button>
       <button type="button" className="btn" onClick={onRepeat} disabled={repeating}>
-        {repeating ? <Loader2 size={15} className="animate-spin" /> : <Copy size={15} />} Repeat Yesterday
+        {repeating ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <Copy size={15} aria-hidden />} Repeat yesterday
       </button>
     </div>
   );

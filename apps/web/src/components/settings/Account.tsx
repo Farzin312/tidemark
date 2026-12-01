@@ -10,7 +10,7 @@ import { useApi } from '../../lib/client/hooks';
 import { useToast } from '../ui/Toast';
 import { cx, Field, InlineError, LoadError, Segmented, SkeletonRows } from '../ui/kit';
 
-/** Copies text and confirms in place. Falls back to selecting the text when the clipboard is blocked. */
+/** Copies text and confirms in place. */
 export function CopyButton({ text, label = 'Copy', className }: { text: string; label?: string; className?: string }) {
   const [done, setDone] = useState(false);
   const toast = useToast();
@@ -20,7 +20,7 @@ export function CopyButton({ text, label = 'Copy', className }: { text: string; 
       setDone(true);
       window.setTimeout(() => setDone(false), 1800);
     } catch {
-      toast.push({ title: "Couldn't reach the clipboard", detail: 'Select the text and copy it manually.', tone: 'attn' });
+      toast.push({ title: "Couldn't reach the clipboard", detail: 'Select and copy manually.', tone: 'attn' });
     }
   };
   return (
@@ -41,7 +41,7 @@ export function Row({ label, children }: { label: string; children: ReactNode })
 
 // ─────────────────────────────────────────────────────────────── account & security
 
-export function AccountSecurity({ account, isDemo }: { account: SettingsDto['account']; isDemo: boolean }) {
+export function AccountSecurity({ account, username, isDemo }: { account: SettingsDto['account']; username?: string | null; isDemo: boolean }) {
   const router = useRouter();
   const toast = useToast();
   const [busy, setBusy] = useState<'here' | 'everywhere' | null>(null);
@@ -52,19 +52,21 @@ export function AccountSecurity({ account, isDemo }: { account: SettingsDto['acc
     try {
       await api.auth.logout({ everywhere });
     } catch (error) {
-      // The cookie may already be gone; either way the next page is the sign-in screen.
-      if (!(error instanceof ApiError && error.unauthenticated)) toast.fail(everywhere ? "Couldn't confirm every device was signed out" : "Couldn't sign out cleanly", error);
+      if (!(error instanceof ApiError && error.unauthenticated)) toast.fail(everywhere ? "Couldn't sign out all devices" : "Couldn't sign out cleanly", error);
     } finally {
       router.replace('/login');
     }
   };
 
   return (
-    <div className="panel px-5 py-5">
+    <div className="panel px-4 py-5 sm:px-5">
       <dl className="divide-y divide-line">
         <Row label="Signed in as">
-          <span className="num break-all">{account.email ?? '—'}</span>
-          {isDemo ? <span className="chip ml-2">demo</span> : null}
+          <span className="inline-flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
+            {username ? <span className="num font-semibold text-ink">@{username}</span> : null}
+            <span className={cx('num break-all', username ? 'text-[12.5px] text-ink-3' : 'text-ink')}>{account.email ?? '—'}</span>
+            {isDemo ? <span className="chip">demo</span> : null}
+          </span>
         </Row>
         <Row label="Role">
           <span className="chip chip-accent">{account.role}</span>
@@ -78,7 +80,7 @@ export function AccountSecurity({ account, isDemo }: { account: SettingsDto['acc
           <p className="flex items-center gap-2 text-[14px] font-semibold text-ink">
             <LogOut size={15} aria-hidden /> Sign out
           </p>
-          <p className="mt-1 text-[12.5px] leading-snug text-ink-3">Ends the session in this browser only. Other devices stay signed in.</p>
+          <p className="mt-1 text-[12.5px] text-ink-3">This browser only.</p>
           <button type="button" className="btn tactile mt-3" disabled={busy !== null} onClick={() => void signOut(false)}>
             {busy === 'here' ? <Loader2 size={14} className="animate-spin" /> : null} Sign out
           </button>
@@ -88,11 +90,11 @@ export function AccountSecurity({ account, isDemo }: { account: SettingsDto['acc
           <p className="flex items-center gap-2 text-[14px] font-semibold text-ink">
             <MonitorSmartphone size={15} aria-hidden /> Sign out all devices
           </p>
-          <p className="mt-1 text-[12.5px] leading-snug text-ink-3">Ends every session for this account — every browser and every installed app, including this one. Use it if a device is lost or shared.</p>
+          <p className="mt-1 text-[12.5px] text-ink-3">Signs out all browsers and devices.</p>
           {confirming ? (
-            <div className="rise mt-3 flex flex-wrap items-center gap-2">
+            <div className="animate-enter mt-3 flex flex-wrap items-center gap-2">
               <button type="button" className="btn btn-ink tactile" disabled={busy !== null} onClick={() => void signOut(true)}>
-                {busy === 'everywhere' ? <Loader2 size={14} className="animate-spin" /> : null} Yes, sign out everywhere
+                {busy === 'everywhere' ? <Loader2 size={14} className="animate-spin" /> : null} Confirm
               </button>
               <button type="button" className="btn btn-quiet" disabled={busy !== null} onClick={() => setConfirming(false)}>
                 Cancel
@@ -105,7 +107,7 @@ export function AccountSecurity({ account, isDemo }: { account: SettingsDto['acc
           )}
         </div>
       </div>
-      <p className="mt-3 text-[11.5px] leading-snug text-ink-3">Connected apps keep their own access. Revoke those under Connected apps.</p>
+      <p className="mt-3 text-[11.5px] text-ink-3">Revoke MCP clients separately under Connected apps.</p>
     </div>
   );
 }
@@ -123,7 +125,6 @@ function inviteState(i: InviteDto, now: number): InviteState {
 
 const STATE_CHIP: Record<InviteState, string> = { pending: 'chip-accent', accepted: 'chip-ok', revoked: 'chip-dashed', expired: 'chip-dashed' };
 
-/** The shareable sign-up link. The server's invite URL carries the token; the sign-up screen here lives at /setup. */
 function setupLink(created: InviteCreatedDto): string {
   try {
     const url = new URL(created.invite_url);
@@ -135,7 +136,6 @@ function setupLink(created: InviteCreatedDto): string {
   }
 }
 
-/** Owner / admin only: invite people to this instance, copy the one-time link, revoke unused invites. */
 export function InvitesPanel({ instance }: { instance: SettingsDto['instance'] }) {
   const toast = useToast();
   const invites = useApi('invites', (signal) => api.auth.invites.list(signal));
@@ -144,14 +144,12 @@ export function InvitesPanel({ instance }: { instance: SettingsDto['instance'] }
   const [busy, setBusy] = useState(false);
   const [revoking, setRevoking] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
-  // Links are shown once by the server; they live only in this tab until it closes.
   const [links, setLinks] = useState<Record<string, string>>({});
   const [blocked, setBlocked] = useState(false);
 
   const singleUser = instance.mode === 'single_user' || blocked;
   const forbiddenList = invites.error instanceof ApiError && (invites.error.status === 403 || invites.error.code === 'POLICY_DENIED' || invites.error.code === 'FORBIDDEN');
   const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
-  // Read once per render; invite expiry is day-scale, so second-level drift is irrelevant.
   const [now] = useState(() => Date.now());
 
   const create = async () => {
@@ -162,7 +160,7 @@ export function InvitesPanel({ instance }: { instance: SettingsDto['instance'] }
       setLinks((m) => ({ ...m, [created.id]: setupLink(created) }));
       setEmail('');
       invites.reload();
-      toast.push({ title: `Invite ready for ${created.email}`, detail: 'Copy the link below — it is shown once', tone: 'ok' });
+      toast.push({ title: `Invite ready for ${created.email}`, detail: 'Shown once — copy the link below.', tone: 'ok' });
     } catch (cause) {
       if (cause instanceof ApiError && (cause.status === 403 || cause.code === 'POLICY_DENIED' || cause.code === 'FORBIDDEN')) setBlocked(true);
       else setError(cause);
@@ -181,7 +179,7 @@ export function InvitesPanel({ instance }: { instance: SettingsDto['instance'] }
         return next;
       });
       invites.reload();
-      toast.push({ title: 'Invite revoked', detail: `${invite.email} can no longer use that link`, tone: 'ok' });
+      toast.push({ title: 'Invite revoked', detail: invite.email, tone: 'ok' });
     } catch (cause) {
       toast.fail('The invite was not revoked', cause);
     } finally {
@@ -190,13 +188,11 @@ export function InvitesPanel({ instance }: { instance: SettingsDto['instance'] }
   };
 
   return (
-    <div className="panel px-5 py-5">
+    <div className="panel px-4 py-5 sm:px-5">
       {singleUser ? (
-        <div className="rounded-xl border border-dashed border-line-strong px-4 py-3.5">
-          <p className="text-[14px] font-semibold text-ink">This instance is set up for one person.</p>
-          <p className="mt-1 max-w-[66ch] text-[12.5px] leading-snug text-ink-2">
-            Invitations are switched off in single-user mode, so nobody else can create an account here. To share it with family or friends, whoever runs the server can set <code className="num rounded bg-surface px-1 py-0.5 text-[12px]">CADENCE_MODE=multi_user</code> and
-            restart — then invites appear here. Your data stays separate from theirs either way.
+        <div className="rounded-xl border border-dashed border-line-strong px-4 py-3">
+          <p className="text-[13px] leading-snug text-ink-2">
+            Single-user mode — set <code className="num rounded bg-surface px-1 py-0.5 text-[12px]">CADENCE_MODE=multi_user</code> to enable invites.
           </p>
         </div>
       ) : (
@@ -207,7 +203,7 @@ export function InvitesPanel({ instance }: { instance: SettingsDto['instance'] }
             if (validEmail && !busy) void create();
           }}
         >
-          <Field label="Their email">
+          <Field label="Email">
             <input className="input" type="email" autoComplete="off" spellCheck={false} placeholder="sam@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
           </Field>
           <div>
@@ -217,8 +213,8 @@ export function InvitesPanel({ instance }: { instance: SettingsDto['instance'] }
               value={role}
               onChange={setRole}
               options={[
-                { value: 'member', label: 'Member', tip: 'Their own private data; no instance controls' },
-                { value: 'admin', label: 'Admin', tip: 'Can also invite people and manage the instance' },
+                { value: 'member', label: 'Member' },
+                { value: 'admin', label: 'Admin' },
               ]}
             />
           </div>
@@ -234,11 +230,11 @@ export function InvitesPanel({ instance }: { instance: SettingsDto['instance'] }
         {invites.initial ? (
           <SkeletonRows rows={2} />
         ) : forbiddenList ? (
-          <p className="text-[12.5px] text-ink-3">Only an owner or admin can see this instance&apos;s invites.</p>
+          <p className="text-[12.5px] text-ink-3">Owner or admin access required.</p>
         ) : invites.data === null ? (
           <LoadError error={invites.error} what="the invites" onRetry={invites.reload} compact />
         ) : invites.data.length === 0 ? (
-          <p className="text-[12.5px] leading-snug text-ink-3">{singleUser ? 'No invites exist.' : 'No invites yet. Each one is tied to an email address and works once.'}</p>
+          <p className="text-[12.5px] text-ink-3">No invites.</p>
         ) : (
           <ul className="divide-y divide-line">
             {invites.data.map((invite) => {
@@ -263,13 +259,13 @@ export function InvitesPanel({ instance }: { instance: SettingsDto['instance'] }
                     {invite.revoked_at ? ` · revoked ${fmtRelative(invite.revoked_at)}` : ''}
                   </p>
                   {link && state === 'pending' ? (
-                    <div className="rise mt-2.5 flex flex-wrap items-center gap-2 rounded-xl border border-accent/50 bg-accent-soft/40 px-3 py-2.5">
+                    <div className="animate-enter mt-2.5 flex flex-wrap items-center gap-2 rounded-xl border border-accent/50 bg-accent-soft/40 px-3 py-2.5">
                       <input className="input input-sm num min-w-0 flex-1 !bg-transparent" readOnly aria-label={`Invite link for ${invite.email}`} value={link} onFocus={(e) => e.currentTarget.select()} />
                       <CopyButton text={link} label="Copy link" />
-                      <p className="w-full text-[11.5px] leading-snug text-ink-2">Shown once. Send it to {invite.email} yourself — this instance does not email it. Anyone holding the link can sign up as them until it is used, revoked or expires.</p>
+                      <p className="w-full text-[11.5px] text-ink-2">Shown once — copy and send manually.</p>
                     </div>
                   ) : state === 'pending' ? (
-                    <p className="mt-1 text-[11.5px] leading-snug text-ink-3">The link was shown when this invite was created and can&apos;t be displayed again. Lost it? Revoke this one and create another.</p>
+                    <p className="mt-1 text-[11.5px] text-ink-3">Shown once on creation. Revoke and recreate if lost.</p>
                   ) : null}
                 </li>
               );

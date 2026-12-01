@@ -50,7 +50,7 @@ export function ModelsPanel() {
       models.reload();
       notifyDataChanged();
     } catch (error) {
-      setProbes((p) => ({ ...p, [m.id]: { failed: error instanceof Error ? error.message : 'The probe did not complete' } }));
+      setProbes((p) => ({ ...p, [m.id]: { failed: error instanceof Error ? error.message : 'Probe failed' } }));
     } finally {
       setProbing(null);
     }
@@ -62,7 +62,7 @@ export function ModelsPanel() {
       await api.models.remove(m.id);
       models.reload();
       notifyDataChanged();
-      toast.push({ title: `${m.display_name} removed`, detail: 'Its stored key was deleted with it', tone: 'ok' });
+      toast.push({ title: `${m.display_name} removed`, detail: 'Stored key deleted', tone: 'ok' });
     } catch (error) {
       toast.fail('The connection was not removed', error);
     } finally {
@@ -71,17 +71,14 @@ export function ModelsPanel() {
   };
 
   return (
-    <div className="panel px-5 py-5">
+    <div className="panel px-4 py-5 sm:px-5">
       {models.initial ? (
         <SkeletonRows rows={2} />
       ) : models.data === null ? (
         <LoadError error={models.error} what="your model connections" onRetry={models.reload} compact />
       ) : models.data.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-line-strong px-4 py-3.5">
-          <p className="text-[14px] font-semibold text-ink">No model connected — and that&apos;s fine.</p>
-          <p className="mt-1 max-w-[66ch] text-[12.5px] leading-snug text-ink-2">
-            Logging by sentence still works through the built-in grammar: meals, sets, cardio, weigh-ins, water and goals. Connect a model to add free-form conversation, multi-step planning and analysis in the Coach.
-          </p>
+        <div className="rounded-xl border border-dashed border-line-strong px-4 py-3">
+          <p className="text-[13px] leading-snug text-ink-2">No AI model connected. Local grammar still works; connect a model for chat and planning.</p>
         </div>
       ) : (
         <ul className="divide-y divide-line">
@@ -111,28 +108,28 @@ export function ModelsPanel() {
                   {m.model_id} <span className="text-ink-3">· {m.base_url}</span>
                 </p>
                 <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-ink-3">
-                  <span className="inline-flex items-center gap-1" title={m.data_egress === 'local_network' ? 'Requests stay on your network' : 'Your prompts and the data in them are sent to this provider'}>
+                  <span className="inline-flex items-center gap-1">
                     {m.data_egress === 'local_network' ? <HardDrive size={12} aria-hidden /> : <Globe size={12} aria-hidden />}
-                    {m.data_egress === 'local_network' ? 'Stays on your network' : 'Sent to a third party'}
+                    {m.data_egress === 'local_network' ? 'Local network' : 'Third-party API'}
                   </span>
                   <span className="inline-flex items-center gap-1">
                     <KeyRound size={12} aria-hidden />
-                    {m.has_secret ? <span className="num">key ••••{m.secret_last4 ?? ''}</span> : 'no key stored'}
+                    {m.has_secret ? <span className="num">••••{m.secret_last4 ?? ''}</span> : 'no key'}
                   </span>
-                  <span>{m.last_verified_at ? `verified ${fmtRelative(m.last_verified_at)}` : 'never verified'}</span>
-                  {m.last_error_code ? <span className="text-err">last error {m.last_error_code}</span> : null}
+                  <span>{m.last_verified_at ? `verified ${fmtRelative(m.last_verified_at)}` : 'unverified'}</span>
+                  {m.last_error_code ? <span className="text-err">error {m.last_error_code}</span> : null}
                 </p>
                 {result ? (
                   'failed' in result ? (
-                    <p className="rise mt-2 rounded-lg border border-err/50 px-3 py-2 text-[12.5px] text-err" role="status">
+                    <p className="animate-enter mt-2 rounded-lg border border-err/50 px-3 py-2 text-[12.5px] text-err" role="status">
                       Probe failed — {result.failed}
                     </p>
                   ) : (
-                    <p className="rise mt-2 rounded-lg border border-line px-3 py-2 text-[12.5px] leading-snug text-ink-2" role="status">
+                    <p className="animate-enter mt-2 rounded-lg border border-line px-3 py-2 text-[12.5px] leading-snug text-ink-2" role="status">
                       <span className={cx('chip mr-2', TIER[result.compatibility_tier ?? 'untested'].cls)}>{result.compatibility_tier ?? 'untested'}</span>
                       {result.message ?? TIER[result.compatibility_tier ?? 'untested'].note}
                       {result.latency_ms != null ? <span className="num text-ink-3"> · {fmt(result.latency_ms)} ms</span> : null}
-                      {result.cost_basis === 'local_zero' ? <span className="text-ink-3"> · no cost (local)</span> : result.usd_micros != null ? <span className="num text-ink-3"> · ${(result.usd_micros / 1_000_000).toFixed(4)}</span> : null}
+                      {result.cost_basis === 'local_zero' ? <span className="text-ink-3"> · local</span> : result.usd_micros != null ? <span className="num text-ink-3"> · ${(result.usd_micros / 1_000_000).toFixed(4)}</span> : null}
                     </p>
                   )
                 ) : null}
@@ -193,9 +190,8 @@ function AddModel({ onDone }: { onDone: (created: boolean) => void }) {
     };
     try {
       const created = await api.models.create(input);
-      // The key is write-only: drop it from memory as soon as the server has it.
       setKey('');
-      toast.push({ title: `${created.display_name} connected`, detail: 'Run Probe to check what it can do', tone: 'ok' });
+      toast.push({ title: `${created.display_name} connected`, detail: 'Run Probe to verify', tone: 'ok' });
       onDone(true);
     } catch (cause) {
       setError(cause);
@@ -206,7 +202,7 @@ function AddModel({ onDone }: { onDone: (created: boolean) => void }) {
 
   return (
     <form
-      className="rise mt-4 rounded-2xl border border-line-strong px-4 py-4"
+      className="animate-enter mt-4 rounded-2xl border border-line-strong px-4 py-4"
       onSubmit={(e) => {
         e.preventDefault();
         if (ready && !busy) void save();
@@ -233,23 +229,23 @@ function AddModel({ onDone }: { onDone: (created: boolean) => void }) {
       </div>
 
       <div className="mt-4 grid gap-3 sm:grid-cols-2">
-        <Field label="Base URL" hint={chosen?.local ? 'A local server — requests stay on your network.' : undefined}>
+        <Field label="Base URL" hint={chosen?.local ? 'Local network.' : undefined}>
           <input className="input num text-[13px]" spellCheck={false} autoComplete="off" placeholder="https://…" value={base} onChange={(e) => setBase(e.target.value)} aria-invalid={base !== '' && !baseOk} />
         </Field>
-        <Field label="Model ID" hint="Exactly as the provider names it.">
+        <Field label="Model ID">
           <input className="input num text-[13px]" spellCheck={false} autoComplete="off" placeholder={chosen?.label === 'ollama' ? 'llama3.1:8b' : 'model id'} value={model} onChange={(e) => setModel(e.target.value)} />
         </Field>
-        <Field label="API key" hint="Write-only. Stored encrypted on the server and never shown again — only its last four characters.">
-          <input className="input num text-[13px]" type="password" autoComplete="off" spellCheck={false} placeholder={chosen?.local ? 'usually not needed' : 'paste key'} value={key} onChange={(e) => setKey(e.target.value)} />
+        <Field label="API key" hint="Write-only, encrypted at rest.">
+          <input className="input num text-[13px]" type="password" autoComplete="off" spellCheck={false} placeholder={chosen?.local ? 'optional' : 'paste key'} value={key} onChange={(e) => setKey(e.target.value)} />
         </Field>
-        <Field label="Name · optional">
+        <Field label="Label · optional">
           <input className="input" maxLength={80} placeholder={chosen ? `${chosen.name} · ${model || 'model'}` : ''} value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
       </div>
 
       <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-3">
         <div>
-          <span className="label">Used for</span>
+          <span className="label">Purpose</span>
           <Segmented
             label="Purpose"
             size="sm"
@@ -257,18 +253,18 @@ function AddModel({ onDone }: { onDone: (created: boolean) => void }) {
             onChange={setPurpose}
             options={[
               { value: 'chat', label: 'Coach' },
-              { value: 'stt', label: 'Speech to text' },
-              { value: 'tts', label: 'Text to speech' },
+              { value: 'stt', label: 'STT' },
+              { value: 'tts', label: 'TTS' },
             ]}
           />
         </div>
         <label className="flex items-center gap-2 text-[13px] text-ink-2">
-          <input type="checkbox" className="h-4 w-4 accent-[var(--accent)]" checked={makeDefault} onChange={(e) => setMakeDefault(e.target.checked)} /> Make it the default for this purpose
+          <input type="checkbox" className="h-4 w-4 accent-[var(--accent)]" checked={makeDefault} onChange={(e) => setMakeDefault(e.target.checked)} /> Default for this purpose
         </label>
       </div>
 
       {!chosen?.local && purpose === 'chat' ? (
-        <p className="mt-3 text-[12px] leading-snug text-ink-3">With a hosted provider, what you type to the Coach — and the diary data it reads to answer — is sent to that provider under your own account and key.</p>
+        <p className="mt-3 text-[12px] text-ink-3">Prompts and diary context are sent to this provider.</p>
       ) : null}
       {error ? <InlineError error={error} /> : null}
       <div className="mt-4 flex justify-end gap-2 border-t border-line pt-3">
@@ -298,7 +294,7 @@ export function McpPanel({ publicUrl }: { publicUrl: string }) {
     try {
       await api.mcp.revoke(c.id);
       clients.reload();
-      toast.push({ title: `Access revoked for “${c.client_name}”`, detail: 'Its tokens stopped working immediately', tone: 'ok' });
+      toast.push({ title: `Revoked “${c.client_name}”`, detail: 'Tokens invalidated', tone: 'ok' });
     } catch (error) {
       toast.fail('Access was not revoked', error);
     } finally {
@@ -307,27 +303,22 @@ export function McpPanel({ publicUrl }: { publicUrl: string }) {
   };
 
   return (
-    <div className="panel px-5 py-5">
+    <div className="panel px-4 py-5 sm:px-5">
       <div className="grid gap-5 lg:grid-cols-2">
-        <div>
+        <div className="min-w-0">
           <p className="eyebrow">Server URL</p>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <code className="num min-w-0 flex-1 break-all rounded-lg bg-surface px-3 py-2 text-[12.5px] text-ink">{endpoint}</code>
             <CopyButton text={endpoint} />
           </div>
-          <p className="mt-3 text-[12.5px] leading-relaxed text-ink-2">
-            Add this URL to an MCP-capable app. It discovers the sign-in flow by itself, opens this instance in your browser, and you approve exactly which scopes it gets. There is no token to paste and nothing to store in a config
-            file.
-          </p>
-          <p className="mt-2 text-[11.5px] leading-snug text-ink-3">Everything a connected app writes shows up in Activity under MCP, with one-tap undo while the window is open.</p>
+          <p className="mt-2.5 text-[12.5px] leading-snug text-ink-3">Add this URL in any MCP client to sign in via OAuth and choose scopes.</p>
         </div>
-        <div>
+        <div className="min-w-0">
           <div className="flex items-center justify-between gap-2">
             <p className="eyebrow">Config snippet</p>
             <CopyButton text={snippet} />
           </div>
           <pre className="num scroll-quiet mt-2 overflow-x-auto rounded-xl bg-surface px-3.5 py-3 text-[12px] leading-relaxed text-ink">{snippet}</pre>
-          <p className="mt-2 text-[11.5px] leading-snug text-ink-3">The common shape for apps that read a JSON config. Some name the fields differently — the URL is the part that matters.</p>
         </div>
       </div>
 
@@ -338,14 +329,14 @@ export function McpPanel({ publicUrl }: { publicUrl: string }) {
         ) : clients.data === null ? (
           <LoadError error={clients.error} what="connected apps" onRetry={clients.reload} compact />
         ) : clients.data.length === 0 ? (
-          <p className="text-[12.5px] leading-snug text-ink-3">No app has been connected yet.</p>
+          <p className="text-[12.5px] text-ink-3">No apps connected.</p>
         ) : (
           <ul className="divide-y divide-line">
             {clients.data.map((c) => (
               <li key={c.id} className="py-3">
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
                   <p className="text-[14px] font-semibold text-ink">“{c.client_name}”</p>
-                  <span className="chip chip-dashed" data-tip="The name is whatever the app calls itself — it is not verified">
+                  <span className="chip chip-dashed" data-tip="Self-reported by the client">
                     self-reported
                   </span>
                   {c.status !== 'active' ? <span className="chip">{c.status.replace(/_/g, ' ')}</span> : null}
@@ -355,7 +346,7 @@ export function McpPanel({ publicUrl }: { publicUrl: string }) {
                 </div>
                 <p className="mt-1 text-[11.5px] text-ink-3">
                   {c.redirect_hosts.length > 0 ? <span className="num">{c.redirect_hosts.join(', ')} · </span> : null}
-                  <span className="num">{c.active_token_count}</span> active token{c.active_token_count === 1 ? '' : 's'} · {c.last_used_at ? `last used ${fmtRelative(c.last_used_at)}` : 'never used'}
+                  <span className="num">{c.active_token_count}</span> token{c.active_token_count === 1 ? '' : 's'} · {c.last_used_at ? `used ${fmtRelative(c.last_used_at)}` : 'never used'}
                 </p>
                 {c.granted_scopes.length > 0 ? (
                   <p className="mt-1.5 flex flex-wrap gap-1">

@@ -11,7 +11,6 @@ import { LoadError, PageHeader, SectionHead, Skeleton, SkeletonRows } from '../.
 
 export default function GoalsPage() {
   const goals = useApi('goals', (signal) => api.goals.overview(signal));
-  // The projection starts from the current trend weight and expenditure estimate; goals still load without it.
   const progress = useApi('progress:30', (signal) => api.progress.overview(30, signal));
   const [highlight, setHighlight] = useState<string | null>(null);
   const [edited, setEdited] = useState<MacroDraft | null>(null);
@@ -37,7 +36,7 @@ export default function GoalsPage() {
             Where you&apos;re <span className="display-italic">headed</span>.
           </>
         }
-        lede="Pick a pace and see when you would arrive, shape daily targets with linked sliders, and review anything the Coach proposes before it takes effect."
+        lede="Weight pace, daily macros, and pending Coach proposals."
       />
 
       <QuickLogBar context="goals" className="-mt-1 mb-6" />
@@ -53,13 +52,13 @@ export default function GoalsPage() {
         <div className="space-y-12">
           {data.proposals.length > 0 ? (
             <section aria-label="Proposals awaiting your decision">
-              <SectionHead index="00" title="Waiting on you" sub="Proposed changes with their reasons. Nothing applies until you accept." aside={<span className="chip chip-attn num">{data.proposals.length}</span>} />
+              <SectionHead index="00" title="Waiting on you" aside={<span className="chip chip-attn num">{data.proposals.length}</span>} />
               <Proposals proposals={data.proposals} highlight={highlight} />
             </section>
           ) : null}
 
           <section aria-label="Rate of change and projected weight">
-            <SectionHead index="01" title="Pace & projected weight" sub="Slide the rate; the cone redraws. Drag across the chart to read any week." />
+            <SectionHead index="01" title="Pace & projected weight" />
             {progress.initial ? (
               <Skeleton className="h-[320px] w-full rounded-3xl" />
             ) : (
@@ -76,7 +75,7 @@ export default function GoalsPage() {
           </section>
 
           <section id="macro-builder" aria-label="Daily energy and macro targets" className="scroll-mt-24">
-            <SectionHead index="02" title="Daily targets" sub="Energy, protein and fat are yours to set; carbohydrate balances the rest." />
+            <SectionHead index="02" title="Daily targets" />
             <MacroBuilder draft={draft} onDraft={setEdited} weightKg={weightKg} current={nutrition} />
           </section>
 

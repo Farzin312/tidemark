@@ -1,6 +1,12 @@
 /** Pure formatting + small date/id helpers shared by every client surface. No I/O. */
 
-export const UNKNOWN_TIP = 'Unknown in database — excluded rather than faked as 0';
+export const UNKNOWN_TIP = 'Not reported (not zero)';
+export const ESTIMATE_TIP = 'Model estimate';
+
+/** Tooltip for a `≥` lower bound: how many contributing items actually report the value. */
+export function partialTip(known: number, total: number): string {
+  return total > 0 ? `${known}/${total} items reported (lower bound)` : 'Lower bound — some items unreported';
+}
 
 export function fmt(value: number, decimals = 0): string {
   return value.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });

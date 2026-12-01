@@ -15,7 +15,7 @@ type PrepFilter = 'any' | 'cooked' | 'raw';
 export function FoodSearch({
   onPick,
   actionLabel = 'Add',
-  placeholder = 'Search foods — chicken breast, oats, olive oil…',
+  placeholder = 'Search foods…',
   autoFocus = false,
   picked,
 }: {
@@ -57,7 +57,7 @@ export function FoodSearch({
           value={prep}
           onChange={setPrep}
           options={[
-            { value: 'any', label: 'Any basis' },
+            { value: 'any', label: 'Any' },
             { value: 'cooked', label: 'Cooked' },
             { value: 'raw', label: 'Raw' },
           ]}
@@ -72,7 +72,7 @@ export function FoodSearch({
       ) : null}
 
       {list.length > 0 ? (
-        <ul className="mt-3 divide-y divide-line rounded-2xl border border-line">
+        <ul className="mt-3 divide-y divide-line rounded-2xl border border-line bg-elevated">
           {list.map((food) => {
             const count = picked?.get(food.food_id) ?? 0;
             return (
@@ -83,8 +83,8 @@ export function FoodSearch({
                     {food.brand ? <span className="ml-1.5 font-normal text-ink-3">{food.brand}</span> : null}
                   </p>
                   <p className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] text-ink-3">
-                    <span className={cx('font-bold uppercase tracking-[0.08em]', food.preparation_state === 'unspecified' ? 'text-attn' : 'text-ink-2')}>
-                      {food.preparation_state === 'unspecified' ? 'basis unknown' : food.preparation_state.replace('_', ' ')}
+                    <span className={cx('font-semibold uppercase tracking-[0.06em]', food.preparation_state === 'unspecified' ? 'text-attn' : 'text-ink-2')}>
+                      {food.preparation_state === 'unspecified' ? 'unspecified' : food.preparation_state.replace('_', ' ')}
                     </span>
                     <span>
                       <Num value={food.per_100g.energy_kcal} /> kcal
@@ -103,7 +103,7 @@ export function FoodSearch({
                   </p>
                 </div>
                 <button type="button" className={cx('btn btn-sm shrink-0', count > 0 && 'btn-ink')} onClick={() => onPick(food)}>
-                  <Plus size={13} /> {actionLabel}
+                  <Plus size={13} aria-hidden /> {actionLabel}
                   {count > 0 ? <span className="num">· {count}</span> : null}
                 </button>
               </li>
@@ -111,9 +111,7 @@ export function FoodSearch({
           })}
         </ul>
       ) : q.length >= 2 && results.data && !results.loading ? (
-        <p className="mt-3 rounded-xl border border-dashed border-line-strong px-3 py-3 text-[12.5px] text-ink-3">
-          No match for “{q}”. Try fewer words, switch the basis filter, or create a custom label food from the barcode tool.
-        </p>
+        <p className="mt-3 text-[12.5px] text-ink-3">No match for “{q}”.</p>
       ) : null}
     </div>
   );

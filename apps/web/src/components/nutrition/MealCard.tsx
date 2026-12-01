@@ -20,7 +20,7 @@ function undoFrom(res: unknown): UndoRef | null {
   return null;
 }
 
-/** Logged meal with inline, reversible revisions. Every edit creates a new immutable revision server-side. */
+/** Logged meal with inline, reversible edits. Every edit creates a new immutable revision server-side. */
 export function MealCard({ entry }: { entry: MealEntryDto }) {
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
@@ -34,7 +34,7 @@ export function MealCard({ entry }: { entry: MealEntryDto }) {
       notifyDataChanged();
       toast.push({
         title,
-        detail: `Revision #${nextRev} · the previous version is kept`,
+        detail: `Rev #${nextRev}`,
         tone: 'ok',
         undo:
           ref ??
@@ -44,7 +44,7 @@ export function MealCard({ entry }: { entry: MealEntryDto }) {
       });
       return true;
     } catch (error) {
-      toast.fail('Nothing was changed', error);
+      toast.fail("Change wasn't saved", error);
       return false;
     } finally {
       setBusy(null);
@@ -58,7 +58,7 @@ export function MealCard({ entry }: { entry: MealEntryDto }) {
       notifyDataChanged();
       toast.push({
         title: `${SLOT_LABEL[entry.meal_slot] ?? 'Meal'} deleted`,
-        detail: 'Kept in history — restore any time',
+        detail: 'Kept in history',
         tone: 'ok',
         undo:
           undoFrom(res) ??
@@ -67,7 +67,7 @@ export function MealCard({ entry }: { entry: MealEntryDto }) {
           }),
       });
     } catch (error) {
-      toast.fail('Nothing was deleted', error);
+      toast.fail("Meal wasn't deleted", error);
     } finally {
       setBusy(null);
     }
@@ -75,21 +75,21 @@ export function MealCard({ entry }: { entry: MealEntryDto }) {
 
   return (
     <article className="panel overflow-hidden">
-      <header className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line px-4 py-3 sm:px-5">
+      <header className="flex items-center gap-3 border-b border-line py-2.5 pl-4 pr-2 sm:pl-5 sm:pr-3">
         <div className="min-w-0 flex-1">
-          <p className="flex flex-wrap items-center gap-2">
-            <span className="text-[15px] font-bold tracking-[-0.01em] text-ink">{entry.title ?? SLOT_LABEL[entry.meal_slot] ?? 'Meal'}</span>
+          <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="text-[15px] font-semibold tracking-[-0.01em] text-ink">{entry.title ?? SLOT_LABEL[entry.meal_slot] ?? 'Meal'}</span>
             <span className="num text-[11.5px] text-ink-3">{fmtTime(entry.logged_at)}</span>
             <ChannelBadge channel={entry.source_channel} />
-            {entry.revision_number > 1 ? (
-              <span className="chip chip-dashed" data-tip="This entry has been edited. Every earlier revision is preserved.">
-                <span className="num">Revision #{entry.revision_number}</span>
-              </span>
-            ) : null}
+            {entry.revision_number > 1 ? <span className="chip num" data-tip="Edited — earlier revisions are kept">Rev #{entry.revision_number}</span> : null}
+          </p>
+          <p className="mt-1 text-[12px] text-ink-3 sm:hidden">
+            P <TotalNum totals={entry.totals} code="protein_g" decimals={0} /> · C <TotalNum totals={entry.totals} code="carbohydrate_g" decimals={0} /> · F{' '}
+            <TotalNum totals={entry.totals} code="fat_g" decimals={0} />
           </p>
         </div>
-        <p className="flex items-baseline gap-3 text-[12.5px] text-ink-2">
-          <span className="text-[18px] font-medium tracking-[-0.02em] text-ink">
+        <p className="flex shrink-0 items-baseline gap-3 text-[12.5px] text-ink-2">
+          <span className="text-[17px] font-medium tracking-[-0.02em] text-ink">
             <TotalNum totals={entry.totals} code="energy_kcal" unit="kcal" />
           </span>
           <span className="hidden sm:inline">
@@ -102,8 +102,8 @@ export function MealCard({ entry }: { entry: MealEntryDto }) {
             F <TotalNum totals={entry.totals} code="fat_g" decimals={0} />
           </span>
         </p>
-        <button type="button" className="btn btn-quiet btn-icon btn-sm" aria-label="Delete this meal" disabled={busy !== null} onClick={() => void removeEntry()}>
-          {busy === 'entry' ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+        <button type="button" className="btn btn-quiet btn-icon !h-9 !min-h-9 !w-9 shrink-0 pointer-coarse:!h-10 pointer-coarse:!w-10" aria-label="Delete this meal" disabled={busy !== null} onClick={() => void removeEntry()}>
+          {busy === 'entry' ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Trash2 size={14} aria-hidden />}
         </button>
       </header>
       <ul className="divide-y divide-line">
@@ -159,9 +159,9 @@ function ItemRow({
   };
 
   return (
-    <li className="px-4 py-3 sm:px-5">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <div className="min-w-0 flex-1 basis-[180px]">
+    <li className="py-3 pl-4 pr-2 sm:pl-5 sm:pr-3">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
+        <div className="min-w-0 flex-1">
           <p className="truncate text-[14px] font-medium text-ink">
             {item.food_name}
             {item.brand ? <span className="ml-1.5 text-[12.5px] font-normal text-ink-3">{item.brand}</span> : null}
@@ -180,52 +180,54 @@ function ItemRow({
               F <Num value={item.nutrients.fat_g} decimals={1} />
             </span>
             {item.completeness_core_pct !== null && item.completeness_core_pct < 100 ? (
-              <span className="num-frac !ml-0" data-tip="Share of core nutrients this food's source reports. The rest are unknown, not zero." tabIndex={0}>
+              <span className="num-frac !ml-0" data-tip="Share of core nutrients reported" data-tip-align="left" tabIndex={0}>
                 {Math.round(item.completeness_core_pct)}% known
               </span>
             ) : null}
           </p>
         </div>
-        <PrepToggle value={prep} onChange={(p) => void startSwap(p as 'cooked' | 'raw')} disabled={rowBusy} />
-        <label className="flex items-center gap-1.5">
-          <span className="sr-only">Grams of {item.food_name}</span>
-          <input
-            className={cx('input input-sm input-num !w-[78px]', dirty && '!border-accent')}
-            inputMode="decimal"
-            value={draft ?? fmt(item.grams, Number.isInteger(item.grams) ? 0 : 1).replace(/,/g, '')}
-            onFocus={(e) => e.target.select()}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') void save();
-              if (e.key === 'Escape') setDraft(null);
-            }}
-            disabled={rowBusy}
-          />
-          <span className="text-[11.5px] text-ink-3">g</span>
-        </label>
-        <button
-          type="button"
-          className="btn btn-quiet btn-icon btn-sm"
-          aria-label={`Remove ${item.food_name}`}
-          disabled={busy !== null || single}
-          title={single ? 'Last item — delete the meal instead' : undefined}
-          onClick={() => void onRevise(item.id, [{ op: 'remove_item', item_id: item.id }], `Removed ${item.food_name}`)}
-        >
-          {rowBusy ? <Loader2 size={14} className="animate-spin" /> : <X size={14} />}
-        </button>
+        <div className="flex shrink-0 items-center justify-end gap-2">
+          <PrepToggle value={prep} onChange={(p) => void startSwap(p as 'cooked' | 'raw')} disabled={rowBusy} />
+          <label className="flex items-center gap-1.5">
+            <span className="sr-only">Grams of {item.food_name}</span>
+            <input
+              className={cx('input input-sm input-num !w-[78px]', dirty && '!border-accent')}
+              inputMode="decimal"
+              value={draft ?? fmt(item.grams, Number.isInteger(item.grams) ? 0 : 1).replace(/,/g, '')}
+              onFocus={(e) => e.target.select()}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void save();
+                if (e.key === 'Escape') setDraft(null);
+              }}
+              disabled={rowBusy}
+            />
+            <span className="text-[11.5px] text-ink-3">g</span>
+          </label>
+          <button
+            type="button"
+            className="btn btn-quiet btn-icon !h-9 !min-h-9 !w-9 shrink-0 pointer-coarse:!h-10 pointer-coarse:!w-10"
+            aria-label={`Remove ${item.food_name}`}
+            disabled={busy !== null || single}
+            title={single ? 'Last item — delete the meal instead' : undefined}
+            onClick={() => void onRevise(item.id, [{ op: 'remove_item', item_id: item.id }], `Removed ${item.food_name}`)}
+          >
+            {rowBusy ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <X size={14} aria-hidden />}
+          </button>
+        </div>
       </div>
 
       {/* Revision preview: before → after, nothing saved yet */}
       {dirty && grams !== null ? (
-        <div className="pop mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-dashed border-accent/60 bg-accent-soft px-3 py-2">
-          <span className="eyebrow !text-accent-ink">Revision #{nextRevision} preview</span>
+        <div className="animate-enter mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl bg-accent-soft px-3 py-2">
+          <span className="eyebrow !text-accent-ink">Preview · Rev #{nextRevision}</span>
           <span className="flex items-center gap-1.5 text-[12.5px] text-ink-2">
             <span className="num line-through decoration-ink-3">{fmt(item.grams)} g</span>
             <ArrowRight size={12} aria-hidden />
             <span className="num font-semibold text-ink">{fmt(grams)} g</span>
           </span>
           <span className="text-[12.5px] text-ink-2">
-            <Num value={scaled(item.nutrients.energy_kcal)} unit="kcal" estimated why="Linear preview from this item's snapshot; the server recomputes exactly on save" /> (
+            <Num value={scaled(item.nutrients.energy_kcal)} unit="kcal" estimated why="Preview — recomputed on save" /> (
             <Delta value={item.nutrients.energy_kcal === null ? null : (scaled(item.nutrients.energy_kcal) ?? 0) - item.nutrients.energy_kcal} />)
           </span>
           <span className="ml-auto flex gap-1.5">
@@ -233,7 +235,7 @@ function ItemRow({
               Cancel
             </button>
             <button type="button" className="btn btn-primary btn-sm" onClick={() => void save()} disabled={rowBusy}>
-              {rowBusy ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />} Save revision
+              {rowBusy ? <Loader2 size={13} className="animate-spin" aria-hidden /> : <Check size={13} aria-hidden />} Save
             </button>
           </span>
         </div>
@@ -241,21 +243,21 @@ function ItemRow({
 
       {/* Cooked ↔ Raw swap */}
       {swap ? (
-        <div className="pop mt-2.5 rounded-xl border border-dashed border-line-strong px-3 py-2.5">
+        <div className="animate-enter mt-2.5 rounded-xl border border-line bg-surface px-3 py-2.5">
           <div className="flex items-center justify-between gap-2">
             <p className="eyebrow">
-              Switch basis to {swap.target} · same <span className="num">{fmt(item.grams)} g</span>
+              Switch to {swap.target} · <span className="num">{fmt(item.grams)} g</span>
             </p>
             <button type="button" className="btn btn-quiet btn-icon btn-sm" aria-label="Close" onClick={() => setSwap(null)}>
               <X size={13} />
             </button>
           </div>
           {swap.loading ? (
-            <p className="mt-1.5 text-[12.5px] text-ink-3">Finding the {swap.target} equivalent…</p>
+            <p className="mt-1.5 text-[12.5px] text-ink-3">Searching…</p>
           ) : swap.error ? (
             <p className="mt-1.5 text-[12.5px] text-err">{swap.error}. Nothing was changed.</p>
           ) : swap.options.length === 0 ? (
-            <p className="mt-1.5 text-[12.5px] text-ink-3">No {swap.target} entry found for this food. The current basis stays.</p>
+            <p className="mt-1.5 text-[12.5px] text-ink-3">No {swap.target} entry found.</p>
           ) : (
             <ul className="mt-1.5 divide-y divide-line">
               {swap.options.map((opt) => {
@@ -278,7 +280,7 @@ function ItemRow({
                         })
                       }
                     >
-                      Use this
+                      Use
                     </button>
                   </li>
                 );

@@ -6,7 +6,6 @@ import type { ActivityItemDto, InboxItemDto } from '@cadence/contracts';
 import { api, notifyDataChanged } from '../../lib/client/api';
 import { fmtRelative, fmtTime, titleCase } from '../../lib/client/format';
 import { cx } from '../ui/kit';
-import { celebrate } from '../ui/Celebrate';
 import { useToast } from '../ui/Toast';
 
 type Channel = ActivityItemDto['source_channel'];
@@ -22,7 +21,7 @@ const CHANNEL: Record<Channel, { label: string; icon: typeof Hand; cls: string }
 export function ChannelBadge({ channel, client }: { channel: Channel; client?: string | null }) {
   const c = CHANNEL[channel];
   return (
-    <span className={cx('chip', c.cls)} data-tip={channel === 'mcp' && client ? `Connected app "${client}" — name is self-reported by the app` : `Written via ${c.label}`}>
+    <span className={cx('chip', c.cls)} data-tip={channel === 'mcp' && client ? `Connected app "${client}" (self-reported)` : `Written via ${c.label}`}>
       <c.icon size={11} aria-hidden />
       {c.label}
       {channel === 'mcp' && client ? <span className="max-w-[9ch] truncate font-medium opacity-80">· {client}</span> : null}
@@ -30,7 +29,7 @@ export function ChannelBadge({ channel, client }: { channel: Channel; client?: s
   );
 }
 
-/** One audit receipt: what changed, who did it, when — expandable metadata and one-tap Undo while it is available. */
+/** One audit receipt: expandable metadata and quick Undo while available. */
 export function ReceiptRow({ item, now, dense = false }: { item: ActivityItemDto; now: number; dense?: boolean }) {
   const toast = useToast();
   const [open, setOpen] = useState(false);
@@ -54,13 +53,13 @@ export function ReceiptRow({ item, now, dense = false }: { item: ActivityItemDto
 
   return (
     <li className={cx('hair', dense ? 'py-2.5' : 'py-3.5')}>
-      <div className="flex items-start gap-3">
-        <span className="num mt-0.5 w-[42px] shrink-0 text-[11.5px] text-ink-3" title={new Date(item.occurred_at).toLocaleString()}>
+      <div className="flex items-start gap-2.5 sm:gap-3">
+        <span className="num mt-0.5 w-[38px] shrink-0 text-[11.5px] text-ink-3 sm:w-[42px]" title={new Date(item.occurred_at).toLocaleString()}>
           {fmtTime(item.occurred_at)}
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <p className={cx('min-w-0 text-[14px] font-semibold text-ink', state === 'undone' && 'line-through decoration-ink-3')}>{item.title}</p>
+            <p className={cx('min-w-0 break-words text-[14px] font-semibold text-ink', state === 'undone' && 'line-through decoration-ink-3')}>{item.title}</p>
             <ChannelBadge channel={item.source_channel} client={item.mcp_client_name} />
             {item.outcome !== 'success' ? (
               <span className="chip chip-err">
@@ -69,27 +68,34 @@ export function ReceiptRow({ item, now, dense = false }: { item: ActivityItemDto
             ) : null}
             {state === 'undone' ? <span className="chip chip-dashed">undone</span> : null}
           </div>
-          {item.detail ? <p className="mt-0.5 text-[12.5px] leading-snug text-ink-2">{item.detail}</p> : null}
+          {item.detail ? <p className="mt-0.5 break-words text-[12.5px] leading-snug text-ink-2">{item.detail}</p> : null}
+          {canUndo ? (
+            <div className="mt-2 sm:hidden">
+              <button type="button" className="btn btn-sm !min-h-[36px]" onClick={() => void undo()} disabled={state === 'busy'}>
+                {state === 'busy' ? <Loader2 size={13} className="animate-spin" /> : <Undo2 size={13} />} Undo
+              </button>
+            </div>
+          ) : null}
           {open ? (
-            <dl className="pop mt-2.5 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 rounded-xl bg-surface px-3 py-2.5 text-[11.5px]">
+            <dl className="animate-enter mt-2.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 overflow-hidden rounded-xl bg-surface px-3 py-2.5 text-[11.5px] sm:gap-x-4">
               <Meta k="Action" v={item.action} />
               <Meta k="Actor" v={titleCase(item.actor_type)} />
               <Meta k="When" v={`${new Date(item.occurred_at).toLocaleString()} · ${fmtRelative(item.occurred_at, now)}`} />
               {item.entity_type ? <Meta k="Entity" v={`${item.entity_type}${item.entity_id ? ` · ${item.entity_id.slice(0, 8)}…` : ''}`} /> : null}
               <Meta k="Outcome" v={item.outcome} />
-              <Meta k="Undo" v={item.undo ? (expired ? 'window closed' : `via ${item.undo.tool}${item.undo.expires_at ? ` until ${fmtTime(item.undo.expires_at)}` : ''}`) : 'not reversible from here'} />
+              <Meta k="Undo" v={item.undo ? (expired ? 'window closed' : `via ${item.undo.tool}${item.undo.expires_at ? ` until ${fmtTime(item.undo.expires_at)}` : ''}`) : 'not reversible'} />
               <Meta k="Receipt" v={item.id} />
             </dl>
           ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {canUndo ? (
-            <button type="button" className="btn btn-sm" onClick={() => void undo()} disabled={state === 'busy'}>
+            <button type="button" className="btn btn-sm hidden !min-h-[36px] sm:inline-flex" onClick={() => void undo()} disabled={state === 'busy'}>
               {state === 'busy' ? <Loader2 size={13} className="animate-spin" /> : <Undo2 size={13} />} Undo
             </button>
           ) : null}
-          <button type="button" className="btn btn-quiet btn-icon btn-sm" aria-expanded={open} aria-label={open ? 'Hide receipt details' : 'Show receipt details'} onClick={() => setOpen((v) => !v)}>
-            <ChevronDown size={15} className={cx('transition-transform', open && 'rotate-180')} />
+          <button type="button" className="btn btn-quiet btn-icon btn-sm !min-h-[36px] !w-9" aria-expanded={open} aria-label={open ? 'Hide receipt details' : 'Show receipt details'} onClick={() => setOpen((v) => !v)}>
+            <ChevronDown size={15} className={cx('transition-transform duration-150', open && 'rotate-180')} />
           </button>
         </div>
       </div>
@@ -100,7 +106,7 @@ export function ReceiptRow({ item, now, dense = false }: { item: ActivityItemDto
 function Meta({ k, v }: { k: string; v: string }) {
   return (
     <>
-      <dt className="font-semibold uppercase tracking-[0.1em] text-ink-3">{k}</dt>
+      <dt className="shrink-0 font-semibold uppercase tracking-[0.1em] text-ink-3">{k}</dt>
       <dd className="num min-w-0 break-all text-ink-2">{v}</dd>
     </>
   );
@@ -119,7 +125,7 @@ const CATEGORY_LABEL: Record<InboxItemDto['category'], string> = {
   suggestion: 'Suggestion',
 };
 
-/** Inbox item with an always-visible "why am I seeing this" line and Accept / Snooze / Dismiss. */
+/** Inbox item with quiet rationale metadata and Accept / Snooze / Dismiss actions. */
 export function InboxRow({ item, onActed, compact = false }: { item: InboxItemDto; onActed?: (id: string, action: 'accept' | 'snooze' | 'dismiss') => void; compact?: boolean }) {
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
@@ -133,7 +139,6 @@ export function InboxRow({ item, onActed, compact = false }: { item: InboxItemDt
       setGone(action);
       onActed?.(item.id, action);
       notifyDataChanged();
-      if (action === 'accept' && (item.category === 'proposal_pending' || item.category === 'goal_progress')) celebrate({ tone: 'ok', label: 'Accepted' });
       toast.push({ title: action === 'accept' ? 'Accepted' : action === 'snooze' ? 'Snoozed' : 'Dismissed', detail: item.title, tone: 'ok' });
     } catch (error) {
       toast.fail('Nothing was changed', error);
@@ -145,7 +150,7 @@ export function InboxRow({ item, onActed, compact = false }: { item: InboxItemDt
   if (gone) {
     return (
       <li className="hair flex items-center gap-2 py-3 text-[12.5px] text-ink-3">
-        <Check size={14} className="text-ok" aria-hidden /> {item.title} — {gone === 'accept' ? 'accepted' : gone === 'snooze' ? 'snoozed' : 'dismissed'}
+        <Check size={14} className="shrink-0 text-ok" aria-hidden /> <span className="truncate">{item.title}</span> — {gone === 'accept' ? 'accepted' : gone === 'snooze' ? 'snoozed' : 'dismissed'}
       </li>
     );
   }
@@ -154,22 +159,22 @@ export function InboxRow({ item, onActed, compact = false }: { item: InboxItemDt
     <li className={cx('hair', compact ? 'py-3' : 'py-4')}>
       <div className="flex flex-wrap items-center gap-2">
         <span className={cx('chip', item.category === 'proposal_pending' ? 'chip-accent' : item.category === 'sync_conflict' ? 'chip-attn' : '')}>{CATEGORY_LABEL[item.category]}</span>
-        <p className="min-w-0 flex-1 text-[14px] font-semibold text-ink">{item.title}</p>
+        <p className="min-w-0 flex-1 break-words text-[14px] font-semibold text-ink">{item.title}</p>
         <span className="num text-[11px] text-ink-3">{fmtRelative(item.created_at)}</span>
       </div>
-      {item.body ? <p className="mt-1 text-[13px] leading-snug text-ink-2">{item.body}</p> : null}
-      <p className="mt-1.5 inline-flex items-start gap-1.5 rounded-lg border border-dashed border-line-strong px-2 py-1 text-[11.5px] leading-snug text-ink-2">
-        <span className="font-bold uppercase tracking-[0.1em] text-ink-3">Why</span> {item.explain_why}
-      </p>
+      {item.body ? <p className="mt-1 break-words text-[13px] leading-snug text-ink-2">{item.body}</p> : null}
+      {item.explain_why ? (
+        <p className="mt-1.5 break-words border-l-2 border-line pl-2.5 text-[12px] leading-snug text-ink-3">{item.explain_why}</p>
+      ) : null}
       {actionable ? (
         <div className="mt-2.5 flex flex-wrap gap-1.5">
-          <button type="button" className="btn btn-primary btn-sm" disabled={busy !== null} onClick={() => void act('accept')}>
+          <button type="button" className="btn btn-primary btn-sm !min-h-[36px]" disabled={busy !== null} onClick={() => void act('accept')}>
             {busy === 'accept' ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />} Accept
           </button>
-          <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => void act('snooze')}>
+          <button type="button" className="btn btn-sm !min-h-[36px]" disabled={busy !== null} onClick={() => void act('snooze')}>
             {busy === 'snooze' ? <Loader2 size={13} className="animate-spin" /> : <Clock size={13} />} Snooze
           </button>
-          <button type="button" className="btn btn-quiet btn-sm" disabled={busy !== null} onClick={() => void act('dismiss')}>
+          <button type="button" className="btn btn-quiet btn-sm !min-h-[36px]" disabled={busy !== null} onClick={() => void act('dismiss')}>
             {busy === 'dismiss' ? <Loader2 size={13} className="animate-spin" /> : <X size={13} />} Dismiss
           </button>
         </div>

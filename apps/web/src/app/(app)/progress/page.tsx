@@ -42,7 +42,7 @@ export default function ProgressPage() {
             The trend, <span className="display-italic">not the noise</span>.
           </>
         }
-        lede="A filtered weight trend with its uncertainty showing, and an expenditure estimate that explains itself step by step."
+        lede="Weight trend, expenditure, and body measurements."
         actions={
           <Segmented
             label="Zoom"
@@ -61,7 +61,7 @@ export default function ProgressPage() {
 
       {overview.initial ? (
         <div className="space-y-6">
-          <Skeleton className="h-[420px] w-full rounded-3xl" />
+          <Skeleton className="h-[360px] w-full rounded-3xl" />
           <SkeletonRows rows={4} />
         </div>
       ) : !data ? (
@@ -72,7 +72,6 @@ export default function ProgressPage() {
             <SectionHead
               index="01"
               title="Weight trend"
-              sub="Drag across the chart to read any day: raw reading, trend, and whether a spike was set aside."
               aside={<span className="num text-[11.5px] text-ink-3">{`${fmtDate(data.range.from, { weekday: false })} – ${fmtDate(data.range.to, { weekday: false })}`}</span>}
             />
             <div className={overview.loading ? 'opacity-60 transition-opacity' : 'transition-opacity'}>
@@ -81,17 +80,17 @@ export default function ProgressPage() {
           </section>
 
           <section aria-label="Energy expenditure, show your math">
-            <SectionHead index="02" title="Expenditure · show your math" sub="From what you ate and how your weight moved to one number — every step visible." />
+            <SectionHead index="02" title="Expenditure" />
             <TdeeMath tdee={data.tdee} weight={data.weight} warnings={data.warnings} />
           </section>
 
           <section aria-label="Log and backfill measurements">
-            <SectionHead index="03" title="Log & backfill" sub="Today's reading or a missed fortnight — same grid, one tap to save, one tap to undo." />
+            <SectionHead index="03" title="Log & backfill" />
             <Backfill defaultUnits={data.weight.unit === 'lb' ? 'imperial' : 'metric'} />
           </section>
 
           <section aria-label="Measurements and consistency">
-            <SectionHead index="04" title="Measurements & consistency" sub={`Across the ${zoom} days shown.`} />
+            <SectionHead index="04" title="Measurements & consistency" aside={<span className="num text-[11.5px] text-ink-3">{zoom}d</span>} />
             <Glance data={data} />
           </section>
         </div>
@@ -104,25 +103,25 @@ function Glance({ data }: { data: ProgressOverviewDto }) {
   const n = data.nutrition;
   const t = data.training;
   return (
-    <div className="grid gap-5 lg:grid-cols-3">
+    <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
       <div className="panel px-5 py-5">
         <p className="eyebrow">Body measurements</p>
         {data.measurements.length === 0 ? (
-          <p className="mt-3 text-[13px] leading-snug text-ink-3">Nothing besides weight yet. Add a waist or resting heart rate in the grid above.</p>
+          <p className="mt-3 text-[13px] leading-snug text-ink-3">Add waist, body fat, or resting HR above.</p>
         ) : (
           <ul className="mt-3 divide-y divide-line">
             {data.measurements.map((m) => (
               <li key={m.metric} className="flex items-baseline justify-between gap-3 py-2.5">
                 <span className="min-w-0">
-                  <span className="block text-[13.5px] font-semibold text-ink">{METRIC_LABEL[m.metric] ?? titleCase(m.metric.replace(/_/g, ' '))}</span>
+                  <span className="block truncate text-[13.5px] font-semibold text-ink">{METRIC_LABEL[m.metric] ?? titleCase(m.metric.replace(/_/g, ' '))}</span>
                   <span className="block text-[11px] text-ink-3">{fmtDate(m.local_date)}</span>
                 </span>
-                <span className="text-right">
+                <span className="shrink-0 text-right">
                   <span className="block text-[18px] font-semibold text-ink">
                     <Num value={m.latest_value} decimals={m.unit === 'bpm' ? 0 : 1} unit={m.unit === 'pct' ? '%' : m.unit} />
                   </span>
                   <span className="block text-[11px] text-ink-3">
-                    30 d <Delta value={m.change_30d} decimals={1} />
+                    30d <Delta value={m.change_30d} decimals={1} />
                   </span>
                 </span>
               </li>
@@ -133,9 +132,9 @@ function Glance({ data }: { data: ProgressOverviewDto }) {
 
       <div className="panel px-5 py-5">
         <p className="eyebrow">Diary coverage</p>
-        <p className="mt-3 text-[30px] font-semibold leading-none text-ink">
+        <p className="mt-3 text-[28px] font-semibold leading-none text-ink sm:text-[30px]">
           <span className="num">{n.days_complete}</span>
-          <span className="num text-[16px] font-medium text-ink-3"> / {n.days_in_range} days reviewed</span>
+          <span className="num text-[15px] font-medium text-ink-3"> / {n.days_in_range} reviewed</span>
         </p>
         <div className="mt-3">
           <Meter value={n.days_complete} max={n.days_in_range} tone="ink" height={5} label="Reviewed diary days" />
@@ -148,18 +147,17 @@ function Glance({ data }: { data: ProgressOverviewDto }) {
           <div>
             <dt className="text-[10.5px] font-bold uppercase tracking-[0.1em] text-ink-3">On target</dt>
             <dd className="mt-0.5 text-[17px] font-semibold text-ink">
-              <Num value={n.target_adherence_pct} decimals={0} unit="%" unknownTip="Needs an active nutrition goal and at least one reviewed day" />
+              <Num value={n.target_adherence_pct} decimals={0} unit="%" unknownTip="Needs an active nutrition goal and a reviewed day" />
             </dd>
           </div>
         </dl>
-        <p className="mt-3 text-[11.5px] leading-snug text-ink-3">Only reviewed days feed the expenditure estimate; the rest are treated as unknown.</p>
       </div>
 
-      <div className="panel px-5 py-5">
+      <div className="panel px-5 py-5 md:col-span-2 lg:col-span-1">
         <p className="eyebrow">Training</p>
-        <p className="mt-3 text-[30px] font-semibold leading-none text-ink">
+        <p className="mt-3 text-[28px] font-semibold leading-none text-ink sm:text-[30px]">
           <span className="num">{t.sessions_completed}</span>
-          <span className="num text-[16px] font-medium text-ink-3"> sessions{t.sessions_planned !== null ? ` of ${t.sessions_planned} planned` : ''}</span>
+          <span className="num text-[15px] font-medium text-ink-3"> sessions{t.sessions_planned !== null ? ` / ${t.sessions_planned}` : ''}</span>
         </p>
         <div className="mt-3">
           <Meter value={t.sessions_planned !== null ? t.sessions_completed : null} max={t.sessions_planned} tone="accent" height={5} label="Sessions completed against plan" />

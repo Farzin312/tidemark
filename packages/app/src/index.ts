@@ -4,10 +4,35 @@
  */
 export const PACKAGE_NAME = '@cadence/app';
 
-export { APP_VERSION, loadConfig, type AppConfig } from './config';
+export { APP_VERSION, loadConfig, resolveAppEnv, type AppConfig, type AppEnv } from './config';
 export { AppError, Errors, toAppError, type AppErrorOptions } from './errors';
 export { userCtx, uuidv7, type ActorContext, type AppDeps } from './core';
-export { AuthService, InviteInput, LoginInput, RegisterInput, type CurrentUser, type InviteSummary, type ResolvedSession, type SessionIssue } from './auth';
+export {
+  AuthService,
+  BOOTSTRAP_LOCK_KEY,
+  InviteInput,
+  LoginInput,
+  NEW_USERNAME_PATTERN,
+  RegisterInput,
+  USERNAME_PATTERN,
+  type AuthStatusDto,
+  type CurrentUser,
+  type InviteSummary,
+  type ResolvedSession,
+  type SessionIssue,
+} from './auth';
+export {
+  GOOGLE_CALLBACK_PATH,
+  GoogleAuthError,
+  GoogleAuthService,
+  safeRelativePath,
+  toGoogleAuthErrorCode,
+  type GoogleAuthComplete,
+  type GoogleAuthErrorCode,
+  type GoogleAuthStart,
+  type GoogleCookieOptions,
+  type GoogleIdTokenVerifier,
+} from './google-auth';
 export { createAppContainer, defaultPoolMax, type AppContainer, type AppContainerOptions } from './container';
 export { allowedRequestOrigins, assertSameOrigin, clientIpOf, errorResponse, isStateChangingMethod, requestSourceOrigin } from './http-guards';
 export { type MaintenanceSweepResult } from './maintenance';

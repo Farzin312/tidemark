@@ -17,7 +17,6 @@ interface Col {
   metric: string;
   label: string;
   unit: (u: Units) => string;
-  /** Plausible range in the unit shown — outside it the cell is flagged and nothing is sent. */
   range: (u: Units) => [number, number];
 }
 
@@ -45,8 +44,8 @@ function cellState(col: Col, text: string, units: Units): { value: number | null
 }
 
 /**
- * One grid for a single reading or a whole backfill: a row per day, a column per metric. Empty cells are skipped —
- * a blank is "not measured", never a zero. Each filled cell becomes one measurement stamped with its row's date.
+ * Single reading or multi-day backfill: stacked 2×2 cards on <sm (zero horizontal scroll),
+ * compact spreadsheet table on sm+.
  */
 export function Backfill({ defaultUnits }: { defaultUnits: Units }) {
   const toast = useToast();
@@ -108,7 +107,7 @@ export function Backfill({ defaultUnits }: { defaultUnits: Units }) {
       const days = new Set(entries.map((e) => e.row.date)).size;
       toast.push({
         title: `${ok + queued} measurement${ok + queued === 1 ? '' : 's'} ${queued > 0 && ok === 0 ? 'queued' : 'logged'}`,
-        detail: [`${days} day${days === 1 ? '' : 's'}`, queued > 0 ? `${queued} waiting to sync` : null, jumps > 0 ? `${jumps} flagged as an unusual jump` : null].filter(Boolean).join(' · '),
+        detail: [`${days} day${days === 1 ? '' : 's'}`, queued > 0 ? `${queued} queued` : null, jumps > 0 ? `${jumps} unusual jump` : null].filter(Boolean).join(' · '),
         tone: jumps > 0 ? 'attn' : 'ok',
         undo: undos.some(Boolean)
           ? async () => {
@@ -182,10 +181,10 @@ export function Backfill({ defaultUnits }: { defaultUnits: Units }) {
           <Plus size={13} /> Earlier day
         </button>
         <button type="button" className="btn btn-sm tactile" onClick={() => addEarlier(7)}>
-          <Plus size={13} /> 7 earlier days
+          <Plus size={13} /> +7 days
         </button>
         <button type="button" className="btn btn-sm tactile" aria-expanded={pasteOpen} onClick={() => setPasteOpen((v) => !v)}>
-          <ClipboardPaste size={13} /> Paste rows
+          <ClipboardPaste size={13} /> Paste
         </button>
         <Segmented
           className="ml-auto"
@@ -201,9 +200,9 @@ export function Backfill({ defaultUnits }: { defaultUnits: Units }) {
       </div>
 
       {pasteOpen ? (
-        <div className="rise mt-3 rounded-xl border border-dashed border-line-strong p-3">
+        <div className="animate-enter mt-3 rounded-xl border border-dashed border-line-strong p-3">
           <label className="block">
-            <span className="label">One day per line: date, weight, waist, body fat, resting HR — use “-” to skip</span>
+            <span className="label">Date, weight, waist, body fat, resting HR (use “-” to skip)</span>
             <textarea className="input num min-h-[96px] py-2 text-[13px]" placeholder={`${addDays(today, -2)} 78.4 82.0 - 57\n${addDays(today, -1)} 78.1 - - 58`} value={pasteText} onChange={(e) => setPasteText(e.target.value)} />
           </label>
           <div className="mt-2 flex justify-end gap-2">
@@ -211,14 +210,54 @@ export function Backfill({ defaultUnits }: { defaultUnits: Units }) {
               Cancel
             </button>
             <button type="button" className="btn btn-ink btn-sm" disabled={pasteText.trim() === ''} onClick={applyPaste}>
-              Fill the grid
+              Fill grid
             </button>
           </div>
         </div>
       ) : null}
 
-      <div className="scroll-quiet -mx-1 mt-4 overflow-x-auto px-1">
-        <table className="w-full min-w-[560px] border-separate border-spacing-y-1.5">
+      {/* Mobile stacked 2×2 cards (zero horizontal scroll at 360px) */}
+      <div className="mt-4 space-y-3 sm:hidden">
+        {rows.map((row, i) => (
+          <div key={i} className="rounded-xl border border-line bg-surface/40 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <input className="input input-sm num flex-1" type="date" max={today} aria-label={`Row ${i + 1} date`} value={row.date} onChange={(e) => setDate(i, e.target.value)} />
+                {row.date === today ? <span className="shrink-0 text-[11px] font-semibold text-accent-ink">today</span> : null}
+              </div>
+              <button type="button" className="btn btn-quiet btn-icon btn-sm shrink-0" aria-label={`Remove row ${i + 1}`} disabled={rows.length <= 1} onClick={() => setRows((list) => list.filter((_, j) => j !== i))}>
+                <Trash2 size={13} />
+              </button>
+            </div>
+            <div className="mt-2.5 grid grid-cols-2 gap-2">
+              {COLS.map((col) => {
+                const s = cellState(col, row.cells[col.key], units);
+                const unitLabel = UNIT_LABEL[col.unit(units)] ?? col.unit(units);
+                return (
+                  <label key={col.key} className="block">
+                    <span className="mb-0.5 block text-[10.5px] font-semibold text-ink-3">
+                      {col.label} <span className="font-normal">({unitLabel})</span>
+                    </span>
+                    <input
+                      className={cx('input input-sm input-num', s.bad && '!border-err')}
+                      inputMode="decimal"
+                      placeholder="—"
+                      aria-invalid={s.bad}
+                      title={s.bad ? `Expected ${col.range(units)[0]}–${col.range(units)[1]} ${unitLabel}` : undefined}
+                      value={row.cells[col.key]}
+                      onChange={(e) => setCell(i, col.key, e.target.value)}
+                    />
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Desktop spreadsheet table */}
+      <div className="mt-4 hidden sm:block">
+        <table className="w-full border-separate border-spacing-y-1.5">
           <thead>
             <tr className="text-left text-[10.5px] font-bold uppercase tracking-[0.1em] text-ink-3">
               <th scope="col" className="pb-1 pl-1 font-bold">
@@ -236,8 +275,10 @@ export function Backfill({ defaultUnits }: { defaultUnits: Units }) {
             {rows.map((row, i) => (
               <tr key={i}>
                 <td className="pr-2">
-                  <input className="input input-sm num !w-[150px]" type="date" max={today} aria-label={`Row ${i + 1} date`} value={row.date} onChange={(e) => setDate(i, e.target.value)} />
-                  {row.date === today ? <span className="ml-2 text-[11px] font-semibold text-accent-ink">today</span> : null}
+                  <div className="flex items-center gap-2">
+                    <input className="input input-sm num !w-[144px]" type="date" max={today} aria-label={`Row ${i + 1} date`} value={row.date} onChange={(e) => setDate(i, e.target.value)} />
+                    {row.date === today ? <span className="text-[11px] font-semibold text-accent-ink">today</span> : null}
+                  </div>
                 </td>
                 {COLS.map((col) => {
                   const s = cellState(col, row.cells[col.key], units);
@@ -269,19 +310,19 @@ export function Backfill({ defaultUnits }: { defaultUnits: Units }) {
 
       {error ? <InlineError error={error} /> : null}
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
-        <p className="max-w-[58ch] text-[12px] leading-snug text-ink-3">
+        <p className="text-[12px] leading-snug text-ink-3">
           {badCount > 0 ? (
             <span className="text-err">
-              {badCount} cell{badCount === 1 ? ' is' : 's are'} outside a plausible range — fix or clear {badCount === 1 ? 'it' : 'them'} first.{' '}
+              {badCount} cell{badCount === 1 ? '' : 's'} out of range.{' '}
             </span>
           ) : null}
-          {futureCount > 0 ? <span className="text-err">A row is dated in the future. </span> : null}
-          {dupDates ? <span className="text-attn">Two rows share a date — both will be logged. </span> : null}
-          Blank cells are skipped, not saved as zero. Sleep and steps aren&apos;t stored by this instance yet, so there is no column for them rather than one that silently drops your numbers.
+          {futureCount > 0 ? <span className="text-err">Future date detected. </span> : null}
+          {dupDates ? <span className="text-attn">Duplicate date — both will be logged. </span> : null}
+          Blank cells are skipped.
         </p>
         <button type="button" className="btn btn-primary tactile" disabled={busy || entries.length === 0 || badCount > 0 || futureCount > 0} onClick={() => void save()}>
           {busy ? <Loader2 size={15} className="animate-spin" /> : null}
-          {entries.length === 0 ? 'Nothing to log yet' : `Log ${entries.length} measurement${entries.length === 1 ? '' : 's'}`}
+          {entries.length === 0 ? 'Nothing to log' : `Log ${entries.length} measurement${entries.length === 1 ? '' : 's'}`}
         </button>
       </div>
     </div>

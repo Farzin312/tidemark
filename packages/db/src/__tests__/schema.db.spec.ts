@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPool, resolveDatabaseUrl, type Pool } from '../client';
 import { listMigrationFiles, runMigrations } from '../migrate';
 import { ScopedDb } from '../scoped-db';
-import { seedCounts, seedDatabase, seedUuid, type SeedResult } from '../seed';
+import { catalogCounts, seedCatalog, seedCounts, seedDatabase, seedUuid, type SeedResult } from '../seed';
 import * as rateLimitRepo from '../repos/rate-limit';
 
 const EXPECTED_TABLES = [
@@ -426,4 +426,182 @@ describe('seed', () => {
     expect(Object.values(again.inserted).reduce((a, b) => a + b, 0)).toBe(0);
     expect(await seedCounts(pool, userA)).toEqual(seed.counts);
   }, 60_000);
+});
+
+describe('catalog-only seed (production-safe)', () => {
+  const catalogDb = `cadence_catalog_test_${process.pid}`;
+  const catalogUrl = (() => {
+    const u = new URL(baseUrl);
+    u.pathname = `/${catalogDb}`;
+    return u.toString();
+  })();
+  let cPool: Pool;
+
+  beforeAll(async () => {
+    await admin.query(`DROP DATABASE IF EXISTS ${catalogDb} WITH (FORCE)`);
+    await admin.query(`CREATE DATABASE ${catalogDb}`);
+    // Pool size 1: the seed must count inside its own transaction (no re-entry into the pool).
+    cPool = createPool({ connectionString: catalogUrl, max: 1, applicationName: 'cadence-catalog-test' });
+    await runMigrations(cPool);
+  }, 120_000);
+
+  afterAll(async () => {
+    await cPool?.end();
+    await admin.query(`DROP DATABASE IF EXISTS ${catalogDb} WITH (FORCE)`);
+  }, 60_000);
+
+  it('seeds global foods and exercises with ZERO users, on a size-1 pool, and is idempotent', async () => {
+    const first = await seedCatalog(cPool, { fetchedAt: new Date('2026-11-30T00:00:00Z') });
+    expect(first.counts.users).toBe(0);
+    expect(first.counts.global_foods).toBeGreaterThanOrEqual(50);
+    expect(first.counts.global_food_sources).toBe(first.counts.global_foods);
+    expect(first.counts.global_food_nutrients).toBe(first.counts.global_foods);
+    expect(first.counts.global_food_portions).toBeGreaterThanOrEqual(first.counts.global_foods);
+    expect(first.counts.global_exercises + first.counts.global_exercise_variants).toBeGreaterThanOrEqual(45);
+    expect(first.inserted.foods).toBe(first.counts.global_foods);
+    expect(first.inserted.exercises).toBe(first.counts.global_exercises);
+
+    const again = await seedCatalog(cPool);
+    expect(Object.values(again.inserted).every((n) => n === 0)).toBe(true);
+    expect(again.counts).toEqual(first.counts);
+    expect((await cPool.query<{ n: number }>('SELECT count(*)::int AS n FROM users')).rows[0]!.n).toBe(0);
+    // Exactly one default portion per global food.
+    const dup = await cPool.query(`SELECT food_id FROM food_portions WHERE user_id IS NULL AND is_default GROUP BY food_id HAVING count(*) > 1`);
+    expect(dup.rows).toHaveLength(0);
+  }, 120_000);
+
+  it('converges under concurrent runs and reuses pre-existing rows imported under different ids', async () => {
+    // Re-point one food's current nutrient profile and first portion at foreign ids, as a different importer might have.
+    const food = await cPool.query<{ id: string }>(`SELECT f.id FROM foods f WHERE f.user_id IS NULL ORDER BY f.name LIMIT 1`);
+    const foodId = food.rows[0]!.id;
+    await cPool.query(`UPDATE food_nutrients SET id = $2 WHERE food_id = $1 AND is_current`, [foodId, seedUuid('foreign:nutrient')]);
+    await cPool.query(`UPDATE food_portions SET id = $2 WHERE food_id = $1 AND is_default`, [foodId, seedUuid('foreign:portion')]);
+    const before = await catalogCounts(cPool);
+    const p2 = createPool({ connectionString: catalogUrl, max: 1, applicationName: 'cadence-catalog-test-2' });
+    try {
+      const [a, b] = await Promise.all([seedCatalog(cPool), seedCatalog(p2)]);
+      expect(Object.values(a.inserted).every((n) => n === 0)).toBe(true);
+      expect(Object.values(b.inserted).every((n) => n === 0)).toBe(true);
+    } finally {
+      await p2.end();
+    }
+    expect(await catalogCounts(cPool)).toEqual(before);
+  }, 120_000);
+
+  it('adds nothing to an instance that already holds the demo seed (shared writers)', async () => {
+    const res = await seedCatalog(pool);
+    expect(Object.values(res.inserted).every((n) => n === 0)).toBe(true);
+    expect(res.counts.global_foods).toBe(seed.counts.global_foods);
+    expect(res.counts.global_exercises).toBe(seed.counts.exercises);
+  }, 60_000);
+});
+
+describe('usernames and Google subjects (0010)', () => {
+  const insertUser = (cols: Record<string, unknown>) => {
+    const keys = Object.keys(cols);
+    return pgError(`INSERT INTO users (${keys.join(', ')}) VALUES (${keys.map((_, i) => `$${i + 1}`).join(', ')})`, keys.map((k) => cols[k]));
+  };
+
+  it('validates the username shape (ASCII, 3–32 chars, alphanumeric first)', async () => {
+    expect(await insertUser({ username: 'coach.ana_01', role: 'member' })).toBeNull();
+    for (const bad of ['ab', '.dot', 'has space', 'jöhn', 'x'.repeat(33), '-dash']) {
+      expect((await insertUser({ username: bad, role: 'member' }))?.constraint, bad).toBe('users_username_chk');
+    }
+  });
+
+  it('keeps usernames unique case-insensitively and google_sub unique byte-exactly', async () => {
+    const err = await pgError(
+      `INSERT INTO users (username, role) VALUES ('Mixed.Case', 'member'); INSERT INTO users (username, role) VALUES ('mixed.case', 'member')`,
+    );
+    expect(err?.code).toBe('23505');
+    expect(err?.constraint).toBe('users_username_uq');
+    const sub = await pgError(
+      `INSERT INTO users (email, google_sub, role) VALUES ('g1@cadence.test', '10001', 'member'); INSERT INTO users (email, google_sub, role) VALUES ('g2@cadence.test', '10001', 'member')`,
+    );
+    expect(sub?.constraint).toBe('users_google_sub_uq');
+    expect(await pgError(`INSERT INTO users (email, google_sub, role) VALUES ('g1@cadence.test', 'abc', 'member'); INSERT INTO users (email, google_sub, role) VALUES ('g2@cadence.test', 'ABC', 'member')`)).toBeNull();
+  });
+
+  it('requires an email or a username', async () => {
+    expect((await insertUser({ google_sub: '20002', role: 'member' }))?.constraint).toBe('users_identifier_chk');
+  });
+});
+
+describe('RLS on shared catalogues (0010)', () => {
+  /** Run `fn` as cadence_app for `uid` inside a transaction that is always rolled back. */
+  async function asApp<T>(uid: string, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+    const c = await pool.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(`SELECT set_config('cadence.user_id', $1, true)`, [uid]);
+      await c.query('SET LOCAL ROLE cadence_app');
+      return await fn(c);
+    } finally {
+      await c.query('ROLLBACK').catch(() => {});
+      c.release();
+    }
+  }
+
+  it('lets a regular user READ global rows but never DELETE or UPDATE them', async () => {
+    const before = await one<{ foods: number; ex: number }>(
+      `SELECT (SELECT count(*)::int FROM foods WHERE user_id IS NULL) AS foods, (SELECT count(*)::int FROM exercises WHERE user_id IS NULL) AS ex`,
+    );
+    await asApp(userB, async (c) => {
+      const visible = await c.query<{ n: number }>(`SELECT count(*)::int AS n FROM foods WHERE user_id IS NULL`);
+      expect(visible.rows[0]!.n).toBe(before.foods);
+      const nutrients = await c.query<{ n: number }>(`SELECT count(*)::int AS n FROM food_nutrients n JOIN foods f ON f.id = n.food_id WHERE f.user_id IS NULL`);
+      expect(nutrients.rows[0]!.n).toBeGreaterThan(0);
+      for (const sql of [
+        `DELETE FROM food_nutrients WHERE food_id IN (SELECT id FROM foods WHERE user_id IS NULL)`,
+        `DELETE FROM food_portions WHERE user_id IS NULL`,
+        `DELETE FROM food_sources WHERE user_id IS NULL`,
+        `DELETE FROM exercise_variants WHERE user_id IS NULL`,
+        `DELETE FROM exercises WHERE user_id IS NULL`,
+        `DELETE FROM foods WHERE user_id IS NULL`,
+        `DELETE FROM model_connections WHERE user_id IS NULL`,
+        `UPDATE foods SET name = 'pwned' WHERE user_id IS NULL`,
+        `UPDATE exercises SET name = 'pwned' WHERE user_id IS NULL`,
+        `UPDATE food_nutrients SET energy_kcal = 1 WHERE food_id IN (SELECT id FROM foods WHERE user_id IS NULL)`,
+      ]) {
+        const r = await c.query(sql);
+        expect(r.rowCount, sql).toBe(0);
+      }
+    });
+    const after = await one<{ foods: number; ex: number; pwned: number }>(
+      `SELECT (SELECT count(*)::int FROM foods WHERE user_id IS NULL) AS foods, (SELECT count(*)::int FROM exercises WHERE user_id IS NULL) AS ex,
+              (SELECT count(*)::int FROM foods WHERE name = 'pwned') AS pwned`,
+    );
+    expect(after).toEqual({ ...before, pwned: 0 });
+  });
+
+  it('still lets a user insert, update and delete their OWN catalogue rows, but not plant global ones', async () => {
+    await asApp(userB, async (c) => {
+      const ins = await c.query<{ id: string }>(
+        `INSERT INTO foods (user_id, kind, name, search_text) VALUES ($1, 'user_custom', 'B snack', 'b snack') RETURNING id`,
+        [userB],
+      );
+      const id = ins.rows[0]!.id;
+      expect((await c.query(`UPDATE foods SET name = 'B snack 2' WHERE id = $1`, [id])).rowCount).toBe(1);
+      expect((await c.query(`DELETE FROM foods WHERE id = $1`, [id])).rowCount).toBe(1);
+      await c.query('SAVEPOINT plant');
+      const planted = await c.query(`INSERT INTO exercises (slug, name, search_text, tracking_type, source) VALUES ('planted', 'Planted', 'planted', 'reps_only', 'seed')`).catch((e: { code?: string }) => e);
+      expect((planted as { code?: string }).code).toBe('42501');
+      await c.query('ROLLBACK TO SAVEPOINT plant');
+    });
+  });
+
+  it('visibility triggers reject an RLS-hidden private parent instead of treating it as global', async () => {
+    const privateFood = await one<{ id: string }>(`SELECT id FROM foods WHERE user_id = $1 AND kind = 'user_custom' LIMIT 1`, [userA]);
+    const err = await asApp(userB, async (c) =>
+      c
+        .query(`INSERT INTO user_food_aliases (user_id, alias_text, alias_normalized, food_id, origin, confirmed_at) VALUES ($1, 'x', 'x', $2, 'manual', now())`, [
+          userB,
+          privateFood.id,
+        ])
+        .then(() => null)
+        .catch((e: { code?: string; message: string }) => e),
+    );
+    expect(err?.code).toBe('42501');
+    expect(err?.message).toMatch(/not visible/);
+  });
 });

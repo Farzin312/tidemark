@@ -65,73 +65,65 @@ function rowsFor(day: NutritionDayDto): Row[] {
 }
 
 /**
- * Micronutrient Coverage Panel. Two separate facts per nutrient: how much is known to have been eaten
- * (bar, vs an informational reference) and how much of the diary reports it at all (coverage ticks).
+ * Micronutrient coverage. Two facts per nutrient: how much is known to have been eaten (bar, against an
+ * informational reference) and how many logged items report it at all.
  */
 export function MicroPanel({ day }: { day: NutritionDayDto }) {
   const rows = rowsFor(day);
   return (
-    <div className="panel px-4 py-4 sm:px-6 sm:py-5">
-      <ul className="grid gap-x-10 md:grid-cols-2">
-        {rows.map((r) => {
+    <div className="panel @container px-4 py-3 sm:px-6">
+      <ul className="grid grid-cols-1 gap-x-8 @lg:grid-cols-2">
+        {rows.map((r, i) => {
           const partial = r.total > 0 && r.known < r.total;
           const pct = r.amount !== null && r.reference ? (r.amount / r.reference) * 100 : null;
           const decimals = r.unit === 'mg' && (r.amount ?? 0) >= 100 ? 0 : r.unit === 'g' ? 1 : (r.amount ?? 0) >= 100 ? 0 : 1;
           const over = r.spec.limit && pct !== null && pct > 100;
           return (
-            <li key={r.spec.label} className="border-b border-line py-3 last:border-b-0 md:[&:nth-last-child(2)]:border-b-0">
+            <li key={r.spec.label} className="border-b border-line py-3">
               <div className="flex items-baseline justify-between gap-3">
-                <p className="flex items-center gap-2 text-[13.5px] font-semibold text-ink">
-                  {r.spec.label}
+                <p className="flex min-w-0 items-center gap-2 text-[13.5px] font-semibold text-ink">
+                  <span className="truncate">{r.spec.label}</span>
                   {r.spec.limit ? <span className="chip !h-[18px] !px-1.5 !text-[9.5px]">limit</span> : null}
                 </p>
-                <p className="text-[14px] text-ink">
+                <p className="shrink-0 text-[13.5px] text-ink">
                   {r.tracked ? (
-                    <Num value={r.amount} decimals={decimals} unit={r.unit} partial={partial ? { known: r.known, total: r.total } : null} unknownTip={r.total === 0 ? 'Nothing logged reports this nutrient yet' : undefined} />
+                    <Num value={r.amount} decimals={decimals} unit={r.unit} partial={partial ? { known: r.known, total: r.total } : null} unknownTip={r.total === 0 ? 'No logged item reports this' : undefined} />
                   ) : (
-                    <Num value={null} unknownTip="Not in this instance's nutrient registry, so it is never estimated or shown as 0" />
+                    <Num value={null} unknownTip="Not tracked on this instance" />
                   )}
                 </p>
               </div>
               <div className="mt-2 flex items-center gap-3">
-                {/* amount vs reference */}
                 <div
-                  className={cx('relative h-[7px] flex-1 overflow-hidden rounded-full', pct === null ? 'hatch' : 'bg-line')}
+                  className={cx('relative h-[6px] flex-1 overflow-hidden rounded-full', pct === null ? 'hatch' : 'bg-line')}
                   role="img"
                   aria-label={pct === null ? `${r.spec.label}: unknown` : `${r.spec.label}: ${Math.round(pct)} percent of reference${partial ? ', lower bound' : ''}`}
                 >
                   {pct !== null ? (
                     <>
-                      <div className="h-full rounded-full transition-[width] duration-700 ease-spring" style={{ width: `${Math.min(100, pct)}%`, background: over ? 'var(--attn)' : 'var(--ink)' }} />
+                      <div
+                        className="h-full w-full origin-left transition-transform duration-700 ease-out"
+                        style={{ transform: `scaleX(${(Math.min(100, Math.max(0, pct)) / 100).toFixed(4)})`, background: over ? 'var(--attn)' : 'var(--ink)' }}
+                      />
                       {partial && pct < 100 ? (
                         <div className="absolute top-0 h-full w-5" style={{ left: `${Math.min(96, pct)}%`, backgroundImage: 'repeating-linear-gradient(90deg, var(--ink-3) 0 2px, transparent 2px 5px)' }} />
                       ) : null}
                     </>
                   ) : null}
                 </div>
-                <span className="num w-[52px] text-right text-[11.5px] text-ink-2">{pct === null ? '—' : `${partial ? '≥' : ''}${fmt(pct)}%`}</span>
+                <span className="num w-[48px] shrink-0 text-right text-[11.5px] text-ink-2">{pct === null ? '—' : `${partial ? '≥' : ''}${fmt(pct)}%`}</span>
               </div>
-              <div className="mt-1.5 flex items-center justify-between gap-3 text-[10.5px] text-ink-3">
-                <span className="flex items-center gap-1.5" data-tip={r.total > 0 ? `${r.known} of ${r.total} logged items report ${r.spec.label}. The others are unknown, not zero.` : 'No logged items to measure coverage against'} tabIndex={0}>
-                  <span className="flex gap-[2px]" aria-hidden>
-                    {Array.from({ length: Math.min(12, Math.max(r.total, 1)) }, (_, i) => {
-                      const filled = r.total > 0 && i < Math.round((r.known / r.total) * Math.min(12, r.total));
-                      return <span key={i} className={cx('h-[7px] w-[4px] rounded-[1px]', filled ? 'bg-ok' : 'border border-line-strong')} />;
-                    })}
-                  </span>
-                  <span className="num">
-                    {r.total > 0 ? `${r.known}/${r.total}` : '0/0'} report it
-                  </span>
+              <p className="mt-1.5 flex items-center justify-between gap-3 text-[10.5px] text-ink-3">
+                <span className="num" data-tip={r.total > 0 ? `${r.known} of ${r.total} items report this` : 'Nothing logged yet'} data-tip-align={i % 2 === 0 ? 'left' : undefined} tabIndex={0}>
+                  {r.total > 0 ? `${r.known}/${r.total} items` : '—'}
                 </span>
-                <span className="num">{r.reference ? `ref ${fmt(r.reference, r.reference < 10 ? 1 : 0)} ${r.unit}` : 'no reference value'}</span>
-              </div>
+                <span className="num">{r.reference ? `DV ${fmt(r.reference, r.reference < 10 ? 1 : 0)} ${r.unit}` : 'No DV'}</span>
+              </p>
             </li>
           );
         })}
       </ul>
-      <p className="mt-3 border-t border-line pt-3 text-[11.5px] leading-snug text-ink-3">
-        References are US FDA Daily Values (2,000 kcal) — informational, not personal targets. A bar is a <span className="num-gte">≥</span> lower bound whenever some logged items don&apos;t report that nutrient; missing values are excluded, never counted as 0.
-      </p>
+      <p className="pt-3 text-[11.5px] leading-snug text-ink-3">% of US FDA Daily Value (informational). Missing data excluded.</p>
     </div>
   );
 }

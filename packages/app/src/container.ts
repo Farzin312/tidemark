@@ -14,6 +14,7 @@ import { createPool, ScopedDb, type IsolationLevel, type Pool, type UserTx } fro
 import { OpenFoodFactsClient } from '@cadence/food-sources';
 import { createMcpHttpHandler, createOAuthRoutes, OAuthService, type McpHttpHandler, type OAuthRoutes } from '@cadence/mcp';
 import { AuthService } from './auth';
+import { GoogleAuthService, type GoogleIdTokenVerifier } from './google-auth';
 import { loadConfig, type AppConfig } from './config';
 import { uuidv7, type AppDeps } from './core';
 import { clientIpOf } from './http-guards';
@@ -35,6 +36,8 @@ export interface AppContainerOptions {
   enforceRls?: boolean | 'auto';
   /** Return plain JSON from `/api/mcp` POST instead of SSE (tests). */
   mcpJsonResponse?: boolean;
+  /** Google sign-in seams (tests): token-endpoint `fetch` and ID-token verifier. */
+  google?: { fetch?: typeof fetch; verifyIdToken?: GoogleIdTokenVerifier };
 }
 
 export interface AppContainer {
@@ -43,6 +46,8 @@ export interface AppContainer {
   readonly db: ScopedDb;
   readonly deps: CommandDeps;
   readonly auth: AuthService;
+  /** "Sign in with Google" (OAuth 2.0 + PKCE S256 + OIDC); `enabled` only when the client id + secret are configured. */
+  readonly googleAuth: GoogleAuthService;
   /** Distributed PostgreSQL rate limiter (also the `RateLimiterPort` for OAuth DCR and the MCP resource server). */
   readonly rateLimiter: PgRateLimiter;
   readonly breakers: CircuitBreakerRegistry;
@@ -176,12 +181,22 @@ export function createAppContainer(options: AppContainerOptions = {}): AppContai
     allowedOrigins: [new URL(config.publicUrl).origin],
     ...(options.mcpJsonResponse ? { enableJsonResponse: true } : {}),
   });
+  const auth = new AuthService(db, config, now);
+  const googleAuth = new GoogleAuthService({
+    db,
+    config,
+    auth,
+    now,
+    ...(options.google?.fetch ? { fetch: options.google.fetch } : {}),
+    ...(options.google?.verifyIdToken ? { verifyIdToken: options.google.verifyIdToken } : {}),
+  });
   return {
     config,
     pool,
     db,
     deps,
-    auth: new AuthService(db, config, now),
+    auth,
+    googleAuth,
     rateLimiter,
     breakers,
     oauth,

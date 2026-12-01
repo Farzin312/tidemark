@@ -1,14 +1,65 @@
 'use client';
 
-import { useCallback, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import { cx } from '../ui/kit';
+
+const useIsoLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
+
+/**
+ * Measures an element's CSS width via ResizeObserver so SVG charts can match their viewBox 1:1 to rendered
+ * CSS pixels (keeping 11px axis labels crisp and circles geometric across 360px–1440px).
+ */
+export function useContainerWidth<T extends HTMLElement = HTMLDivElement>(fallback = 640): [RefObject<T | null>, number] {
+  const ref = useRef<T | null>(null);
+  const [width, setWidth] = useState(fallback);
+
+  useIsoLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const update = () => {
+      const w = Math.round(el.getBoundingClientRect().width);
+      if (w > 0) setWidth(w);
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      const w = Math.round(entries[0]?.contentRect.width ?? el.getBoundingClientRect().width);
+      if (w > 0) setWidth(w);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  return [ref, width];
+}
+
+/** Exact Euclidean polyline length for `.arc-draw` stroke-dashoffset reveals. */
+export function pathLength(points: readonly { x: number; y: number }[]): number {
+  let total = 0;
+  for (let i = 1; i < points.length; i++) {
+    const dx = points[i]!.x - points[i - 1]!.x;
+    const dy = points[i]!.y - points[i - 1]!.y;
+    total += Math.hypot(dx, dy);
+  }
+  return Math.max(1, Math.ceil(total));
+}
 
 /**
  * Hover / drag / arrow-key scrubbing for an SVG chart.
  *
  * The chart is drawn in view-box units (`width` × `height`); `xs` holds the x position of every data point.
  * `children(active)` draws the marks (and its own crosshair, if it wants one); `tip(index)` fills the tooltip,
- * which follows the active point on a spring.
+ * which clamps inside the container edges and stays pinned above the plot on touch devices.
  */
 export function ScrubChart({
   width,
@@ -28,14 +79,61 @@ export function ScrubChart({
   tip: (index: number) => ReactNode;
   label: string;
   className?: string;
-  /** Tooltip offset from the top of the chart, in px. */
+  /** Tooltip offset from the top of the chart, in px (desktop pointer). */
   tipY?: number;
-  /** Stretch to the container instead of preserving the aspect ratio (sparklines). */
+  /** Stretch to the container instead of preserving the aspect ratio. */
   stretch?: boolean;
 }) {
   const [active, setActive] = useState<number | null>(null);
+  const [touchMode, setTouchMode] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
-  const [box, setBox] = useState(0);
+  const tipRef = useRef<HTMLDivElement>(null);
+  const [box, setBox] = useState(width);
+  const [tipW, setTipW] = useState(0);
+
+  useIsoLayoutEffect(() => {
+    const el = boxRef.current;
+    if (!el) return;
+    const sync = () => {
+      const w = el.getBoundingClientRect().width;
+      if (w > 0) setBox(w);
+    };
+    sync();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width ?? el.getBoundingClientRect().width;
+      if (w > 0) setBox(w);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  useIsoLayoutEffect(() => {
+    const el = tipRef.current;
+    if (!el || active === null) return;
+    const w = el.offsetWidth;
+    if (w > 0 && w !== tipW) setTipW(w);
+  }, [active, tipW]);
+
+  // On touch, keep the last tapped point readable after finger lift until tap-outside or Escape.
+  useEffect(() => {
+    if (active === null || !touchMode) return;
+    const onOutside = (event: Event) => {
+      const target = event.target as Node | null;
+      if (boxRef.current && target && !boxRef.current.contains(target)) {
+        setActive(null);
+      }
+    };
+    const onEsc = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') setActive(null);
+    };
+    document.addEventListener('pointerdown', onOutside, true);
+    document.addEventListener('keydown', onEsc);
+    return () => {
+      document.removeEventListener('pointerdown', onOutside, true);
+      document.removeEventListener('keydown', onEsc);
+    };
+  }, [active, touchMode]);
 
   const nearest = useCallback(
     (clientX: number) => {
@@ -59,20 +157,34 @@ export function ScrubChart({
     [xs, width],
   );
 
-  const onMove = (e: PointerEvent) => setActive(nearest(e.clientX));
+  const onMove = (e: PointerEvent) => {
+    setTouchMode(e.pointerType === 'touch');
+    setActive(nearest(e.clientX));
+  };
+  const onLeave = (e: PointerEvent) => {
+    if (e.pointerType === 'touch') return;
+    setActive(null);
+  };
   const onKey = (e: KeyboardEvent) => {
     if (xs.length === 0) return;
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault();
-      setBox(boxRef.current?.getBoundingClientRect().width ?? 0);
+      setTouchMode(false);
+      setBox(boxRef.current?.getBoundingClientRect().width ?? box);
       setActive((a) => Math.max(0, Math.min(xs.length - 1, (a ?? xs.length - 1) + (e.key === 'ArrowRight' ? 1 : -1))));
-    } else if (e.key === 'Escape') setActive(null);
+    } else if (e.key === 'Escape') {
+      setActive(null);
+    }
   };
 
-  const x = active !== null ? ((xs[active] ?? 0) / width) * box : 0;
-  // Keep the tooltip inside the chart: anchor left, centre or right depending on where the point sits.
-  const anchor = box > 0 && x > box * 0.72 ? '-100%' : box > 0 && x < box * 0.28 ? '0%' : '-50%';
-  const nudge = anchor === '-100%' ? -10 : anchor === '0%' ? 10 : 0;
+  const safeIndex = active !== null && active < xs.length ? active : null;
+  const rawX = safeIndex !== null && width > 0 ? ((xs[safeIndex] ?? 0) / width) * box : 0;
+  const edgePad = 6;
+  const effectiveTipW = tipW > 0 ? tipW : 136;
+  const clampedLeft =
+    box > 0
+      ? Math.max(edgePad, Math.min(Math.max(edgePad, box - effectiveTipW - edgePad), rawX - effectiveTipW / 2))
+      : edgePad;
 
   return (
     <div
@@ -83,16 +195,40 @@ export function ScrubChart({
       aria-label={`${label}. Hover, drag or use the arrow keys to read values.`}
       onPointerMove={onMove}
       onPointerDown={onMove}
-      onPointerLeave={() => setActive(null)}
-      onBlur={() => setActive(null)}
+      onPointerLeave={onLeave}
+      onBlur={() => {
+        if (!touchMode) setActive(null);
+      }}
       onKeyDown={onKey}
     >
-      <svg viewBox={`0 0 ${width} ${height}`} className="block h-auto w-full" style={stretch ? { height: '100%' } : undefined} preserveAspectRatio={stretch ? 'none' : 'xMidYMid meet'} role="img" aria-label={label}>
-        {children(active)}
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="block h-auto w-full"
+        style={stretch ? { height: '100%' } : undefined}
+        preserveAspectRatio={stretch ? 'none' : 'xMidYMid meet'}
+        role="img"
+        aria-label={label}
+      >
+        {children(safeIndex)}
       </svg>
-      {active !== null ? (
-        <div className="chart-tip" role="status" style={{ transform: `translate(calc(${x + nudge}px + ${anchor}), ${tipY}px)` }}>
-          {tip(active)}
+      {safeIndex !== null ? (
+        <div
+          ref={tipRef}
+          className="chart-tip max-w-[calc(100%-12px)]"
+          role="status"
+          style={
+            touchMode
+              ? {
+                  top: 'auto',
+                  bottom: 'calc(100% + 6px)',
+                  transform: `translate3d(${clampedLeft.toFixed(1)}px, 0px, 0)`,
+                }
+              : {
+                  transform: `translate3d(${clampedLeft.toFixed(1)}px, ${tipY}px, 0)`,
+                }
+          }
+        >
+          {tip(safeIndex)}
         </div>
       ) : null}
     </div>

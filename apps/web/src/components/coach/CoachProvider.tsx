@@ -12,11 +12,11 @@ import { parseRoutine, type RoutineLine } from '../../lib/client/training-math';
 export type CoachMode = 'quick' | 'nutritionist' | 'strength' | 'tdee' | 'prep';
 
 export const COACH_MODES: { id: CoachMode; label: string; blurb: string; placeholder: string }[] = [
-  { id: 'quick', label: 'Quick Log', blurb: 'Meals, sets, cardio, weight and water in plain language.', placeholder: 'Log, ask, or correct…  e.g. 180g cooked rice and 150g chicken' },
-  { id: 'nutritionist', label: 'Nutritionist', blurb: 'Macro gaps, cooked/raw yield and micronutrient audits.', placeholder: "What's 45g protein under 420 kcal for dinner?" },
-  { id: 'strength', label: 'Strength Coach', blurb: 'Overload suggestions, warm-up ramps and cycle insight.', placeholder: 'Warm-up ramp to 100 kg, or: what should I add on bench?' },
-  { id: 'tdee', label: 'TDEE Analyst', blurb: 'Show-your-math expenditure and scale-spike filtering.', placeholder: 'Why did my expenditure estimate move this week?' },
-  { id: 'prep', label: 'Meal Prep', blurb: 'Recipe yield math and multi-day batch splitting.', placeholder: 'Split my chili into Mon–Fri lunches' },
+  { id: 'quick', label: 'Quick Log', blurb: 'Meals, sets, cardio, weight, water.', placeholder: '180g rice and 150g chicken' },
+  { id: 'nutritionist', label: 'Nutritionist', blurb: 'Macro gaps, yield, micronutrients.', placeholder: '45g protein under 420 kcal?' },
+  { id: 'strength', label: 'Strength', blurb: 'Overload, warm-ups, cycle insight.', placeholder: 'Warm-up ramp to 100 kg' },
+  { id: 'tdee', label: 'TDEE', blurb: 'Expenditure math, spike filtering.', placeholder: 'Why did my TDEE move this week?' },
+  { id: 'prep', label: 'Meal Prep', blurb: 'Recipe yield, batch splitting.', placeholder: 'Split my chili into Mon–Fri lunches' },
 ];
 
 export type InstrumentKind =
@@ -166,7 +166,7 @@ export function CoachProvider({ children, enabled }: { children: ReactNode; enab
       }
 
       const pendingId = uuid();
-      append({ id: pendingId, kind: 'pending', label: engine.hasModel ? 'Working out what to do…' : 'Parsing with the deterministic grammar…' });
+      append({ id: pendingId, kind: 'pending', label: engine.hasModel ? 'Thinking…' : 'Parsing…' });
       setBusy(true);
       try {
         const result = await api.command.send({
@@ -189,10 +189,8 @@ export function CoachProvider({ children, enabled }: { children: ReactNode; enab
           id: pendingId,
           kind: 'note',
           tone: offline || api404 ? 'attn' : 'err',
-          title: offline ? "You're offline" : api404 ? 'The command endpoint is not answering' : "That didn't go through",
-          text: offline
-            ? 'Nothing was changed. Your text is kept — retry when you reconnect, or use the bulk tools and steppers, which queue offline.'
-            : `${errorMessage(error)} Nothing was changed.`,
+          title: offline ? "You're offline" : api404 ? 'Coach unreachable' : "Didn't go through",
+          text: offline ? 'Saved locally — retry when back online.' : errorMessage(error),
           retry: text,
         });
       } finally {

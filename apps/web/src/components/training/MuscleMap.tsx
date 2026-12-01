@@ -5,7 +5,7 @@ import { MUSCLE_LABEL, MUSCLES, type Muscle } from '../../lib/client/muscles';
 
 function heat(sets: number, max: number): string {
   if (sets <= 0 || max <= 0) return 'var(--surface)';
-  const pct = Math.round(22 + 70 * Math.min(1, sets / max));
+  const pct = Math.round(24 + 68 * Math.min(1, sets / max));
   return `color-mix(in oklab, var(--accent) ${pct}%, var(--surface))`;
 }
 
@@ -30,109 +30,113 @@ function Region({ muscle, sets, max, selected, onSelect, children }: RegionProps
   };
   return (
     <g
-      className="muscle"
+      className="muscle hover:!transform-none focus-visible:!transform-none hover:brightness-110"
       role="button"
       tabIndex={0}
       aria-pressed={on}
       aria-label={`${MUSCLE_LABEL[muscle]}: ${n} set${n === 1 ? '' : 's'} in the last 7 days`}
       data-on={on}
       fill={heat(n, max)}
-      stroke={n > 0 ? 'color-mix(in oklab, var(--accent) 70%, var(--ink))' : 'var(--line-strong)'}
-      strokeWidth={1}
-      strokeDasharray={n > 0 ? undefined : '2.5 2.5'}
+      stroke={on ? 'var(--ink)' : n > 0 ? 'color-mix(in oklab, var(--accent) 68%, var(--ink))' : 'var(--line-strong)'}
+      strokeWidth={on ? 1.8 : 1}
+      strokeDasharray={n > 0 || on ? undefined : '2.5 2.5'}
+      style={{
+        transition: 'fill 220ms var(--ease-out), stroke 160ms ease-out, filter 180ms ease-out',
+        filter: on ? 'drop-shadow(0 0 6px color-mix(in oklab, var(--accent) 45%, transparent))' : undefined,
+      }}
       onClick={toggle}
       onKeyDown={onKey}
     >
-      <title>{`${MUSCLE_LABEL[muscle]} · ${n} set${n === 1 ? '' : 's'} / 7 d`}</title>
+      <title>{`${MUSCLE_LABEL[muscle]} · ${n} set${n === 1 ? '' : 's'} / 7d`}</title>
       {children}
     </g>
   );
 }
 
-/** The un-clickable body outline both views share. */
-function Body() {
+/** Sleek architectural silhouette shared by front and rear anatomical diagrams. */
+function Silhouette() {
   return (
-    <g fill="var(--sunken)" stroke="var(--line-strong)" strokeWidth={1.2} strokeLinejoin="round">
-      <circle cx={60} cy={17} r={11} />
-      <path d="M54 27h12v8H54z" />
-      {/* torso */}
-      <path d="M38 38q22-7 44 0l3 10-4 46q-1 16-2 22H41q-1-6-2-22l-4-46z" />
-      {/* arms */}
-      <path d="M36 40q-10 3-12 16l-4 32q-3 14-3 30l-1 12q0 5 4 5t5-5l3-12q5-16 6-30l5-30z" />
-      <path d="M84 40q10 3 12 16l4 32q3 14 3 30l1 12q0 5-4 5t-5-5l-3-12q-5-16-6-30l-5-30z" />
-      {/* legs */}
-      <path d="M40 114h20l-1 44q-1 14-3 26l-2 40q0 8 2 14h-13q-3-22-4-40-3-20-2-40z" />
-      <path d="M80 114H60l1 44q1 14 3 26l2 40q0 8-2 14h13q3-22 4-40 3-20 2-40z" />
+    <g fill="var(--sunken)" stroke="var(--line-strong)" strokeWidth={1.15} strokeLinejoin="round" strokeLinecap="round">
+      {/* head & neck */}
+      <path d="M60 7c-5.5 0-9.5 4.2-9.5 10.2 0 4.6 2.6 8.3 5.2 9.4l-.6 6.2L40 37.5c-5.6 1.8-9.2 6.4-10.6 13.5l-5.6 31-4.8 27.5c-.8 4.2.4 7.5 3.4 7.8 2.6.2 4.3-2 5.2-6.2l5.8-24.6 4.4-21.5 2.4 26.5c.6 9.5-.5 17.5-1.2 24.5l-.8 38.5c-.4 14.5 1 28.5 3.2 44.5l1.6 16.5c.4 4.2 1.8 7 5.2 7 3.4 0 5.2-2.6 5.4-7l1.8-24.5 2.4-29.5 1.8-28h.8l1.8 28 2.4 29.5 1.8 24.5c.2 4.4 2 7 5.4 7 3.4 0 4.8-2.8 5.2-7l1.6-16.5c2.2-16 3.6-30 3.2-44.5l-.8-38.5c-.7-7-1.8-15-1.2-24.5l2.4-26.5 4.4 21.5 5.8 24.6c.9 4.2 2.6 6.4 5.2 6.2 3-.3 4.2-3.6 3.4-7.8L96.2 82l-5.6-31c-1.4-7.1-5-11.7-10.6-13.5l-15.1-4.7-.6-6.2c2.6-1.1 5.2-4.8 5.2-9.4C69.5 11.2 65.5 7 60 7Z" />
     </g>
   );
 }
 
 /**
- * Clickable front / rear muscle heatmap. Fill strength = working sets in the last 7 days (server-counted).
- * A dashed outline means no sets were recorded — it is not a judgement.
+ * Clickable front / rear muscle heatmap. Fill strength = 7-day working sets.
  */
-export function MuscleMap({ sets, selected, onSelect }: { sets: Record<Muscle, number>; selected: Muscle | null; onSelect: (muscle: Muscle | null) => void }) {
+export function MuscleMap({
+  sets,
+  selected,
+  onSelect,
+}: {
+  sets: Record<Muscle, number>;
+  selected: Muscle | null;
+  onSelect: (muscle: Muscle | null) => void;
+}) {
   const max = Math.max(1, ...MUSCLES.map((m) => sets[m]));
   const shared = { sets, max, selected, onSelect };
   return (
-    <div className="grid grid-cols-2 gap-2">
+    <div className="grid grid-cols-2 gap-3">
       <figure className="m-0">
-        <svg viewBox="0 0 120 244" className="mx-auto block h-auto w-full max-w-[190px]" role="group" aria-label="Front of body">
-          <Body />
+        <svg viewBox="0 0 120 232" className="mx-auto block h-auto w-full max-w-[186px]" role="group" aria-label="Front of body">
+          <Silhouette />
           <Region muscle="shoulders" {...shared}>
-            <ellipse cx={33.5} cy={49} rx={8.5} ry={8} />
-            <ellipse cx={86.5} cy={49} rx={8.5} ry={8} />
+            <path d="M40.5 39.5c-5.2 1.2-9 5.5-9.8 11.2-.5 3.6.5 6.8 3.2 8.2 3.2 1.5 6.5-.5 8.2-4.5 1.4-3.4 1.8-9.2-1.6-14.9Z" />
+            <path d="M79.5 39.5c5.2 1.2 9 5.5 9.8 11.2.5 3.6-.5 6.8-3.2 8.2-3.2 1.5-6.5-.5-8.2-4.5-1.4-3.4-1.8-9.2 1.6-14.9Z" />
           </Region>
           <Region muscle="chest" {...shared}>
-            <path d="M43 44q9-3 16 0v16q-9 6-17 0z" />
-            <path d="M77 44q-9-3-16 0v16q9 6 17 0z" />
+            <path d="M43 43c5.5-2.6 11.5-2.4 15.8.2v15.4c-5.4 3.4-12.2 2.8-16.4-1.2-.8-4.8-.6-9.8.6-14.4Z" />
+            <path d="M77 43c-5.5-2.6-11.5-2.4-15.8.2v15.4c5.4 3.4 12.2 2.8 16.4-1.2.8-4.8.6-9.8-.6-14.4Z" />
           </Region>
           <Region muscle="biceps" {...shared}>
-            <ellipse cx={27.5} cy={74} rx={6} ry={13} />
-            <ellipse cx={92.5} cy={74} rx={6} ry={13} />
+            <path d="M31.2 61c-3.2 1.5-5.6 6.2-6.2 12.8-.6 5.8.4 11 3.4 12.2 3 1.1 6-2.8 6.8-9.4.8-6.4-.4-13.2-4-15.6Z" />
+            <path d="M88.8 61c3.2 1.5 5.6 6.2 6.2 12.8.6 5.8-.4 11-3.4 12.2-3 1.1-6-2.8-6.8-9.4-.8-6.4.4-13.2 4-15.6Z" />
           </Region>
           <Region muscle="core" {...shared}>
-            <path d="M48 67q12 5 24 0l-1 40q-11 5-22 0z" />
+            <path d="M47.5 64c4.5 2.4 20.5 2.4 25 0l-1.5 39.5c-5.8 3.2-16.2 3.2-22 0L47.5 64Z" />
           </Region>
           <Region muscle="quads" {...shared}>
-            <path d="M42 120q8-4 16 0l-1 40q-6 7-12 0-4-20-3-40z" />
-            <path d="M78 120q-8-4-16 0l1 40q6 7 12 0 4-20 3-40z" />
+            <path d="M41.5 114c5.5-2.8 11.8-2.4 16.3.8l-1.6 41c-3.8 5.2-10.2 5.2-13.8-.4-2-13.5-2.4-27.5-.9-41.4Z" />
+            <path d="M78.5 114c-5.5-2.8-11.8-2.4-16.3.8l1.6 41c3.8 5.2 10.2 5.2 13.8-.4 2-13.5 2.4-27.5.9-41.4Z" />
           </Region>
           <Region muscle="calves" {...shared}>
-            <ellipse cx={48} cy={200} rx={6} ry={18} />
-            <ellipse cx={72} cy={200} rx={6} ry={18} />
+            <path d="M44.5 170c3.6-2.2 8.2-1.8 10.2 2.4 1.6 7.5 1 18-1.4 27.6-1.8 3.5-5.8 3.5-7.6-.2-2.2-9.2-2.6-20.4-1.2-29.8Z" />
+            <path d="M75.5 170c-3.6-2.2-8.2-1.8-10.2 2.4-1.6 7.5-1 18 1.4 27.6 1.8 3.5 5.8 3.5 7.6-.2 2.2-9.2 2.6-20.4 1.2-29.8Z" />
           </Region>
         </svg>
-        <figcaption className="mt-1 text-center text-[10px] font-bold uppercase tracking-[0.14em] text-ink-3">Front</figcaption>
+        <figcaption className="mt-1.5 text-center text-[10px] font-bold uppercase tracking-[0.14em] text-ink-3">Front</figcaption>
       </figure>
+
       <figure className="m-0">
-        <svg viewBox="0 0 120 244" className="mx-auto block h-auto w-full max-w-[190px]" role="group" aria-label="Back of body">
-          <Body />
+        <svg viewBox="0 0 120 232" className="mx-auto block h-auto w-full max-w-[186px]" role="group" aria-label="Back of body">
+          <Silhouette />
           <Region muscle="shoulders" {...shared}>
-            <ellipse cx={33.5} cy={49} rx={8.5} ry={8} />
-            <ellipse cx={86.5} cy={49} rx={8.5} ry={8} />
+            <path d="M40.5 39.5c-5.2 1.2-9 5.5-9.8 11.2-.5 3.6.5 6.8 3.2 8.2 3.2 1.5 6.5-.5 8.2-4.5 1.4-3.4 1.8-9.2-1.6-14.9Z" />
+            <path d="M79.5 39.5c5.2 1.2 9 5.5 9.8 11.2.5 3.6-.5 6.8-3.2 8.2-3.2 1.5-6.5-.5-8.2-4.5-1.4-3.4-1.8-9.2 1.6-14.9Z" />
           </Region>
           <Region muscle="back" {...shared}>
-            <path d="M44 41q16-5 32 0l4 22-6 36q-14 5-28 0l-6-36z" />
+            <path d="M44 39.5c5.2-3.2 26.8-3.2 32 0l4.2 21-6.8 37c-6.4 3.4-20.4 3.4-26.8 0l-6.8-37 4.2-21Z" />
           </Region>
           <Region muscle="triceps" {...shared}>
-            <ellipse cx={27.5} cy={74} rx={6} ry={13} />
-            <ellipse cx={92.5} cy={74} rx={6} ry={13} />
+            <path d="M31.2 61c-3.2 1.5-5.6 6.2-6.2 12.8-.6 5.8.4 11 3.4 12.2 3 1.1 6-2.8 6.8-9.4.8-6.4-.4-13.2-4-15.6Z" />
+            <path d="M88.8 61c3.2 1.5 5.6 6.2 6.2 12.8.6 5.8-.4 11-3.4 12.2-3 1.1-6-2.8-6.8-9.4-.8-6.4.4-13.2 4-15.6Z" />
           </Region>
           <Region muscle="glutes" {...shared}>
-            <ellipse cx={50.5} cy={117} rx={9.5} ry={10} />
-            <ellipse cx={69.5} cy={117} rx={9.5} ry={10} />
+            <path d="M42.5 104c5-2.2 11.8-1.8 16.5 1.6v14.8c-4.5 3.8-12 3.8-16.8-.4-1.6-5.2-1.4-11 .3-16Z" />
+            <path d="M77.5 104c-5-2.2-11.8-1.8-16.5 1.6v14.8c4.5 3.8 12 3.8 16.8-.4 1.6-5.2 1.4-11-.3-16Z" />
           </Region>
           <Region muscle="hamstrings" {...shared}>
-            <path d="M42 131q8-3 16 0l-1 34q-6 6-12 0-3-16-3-34z" />
-            <path d="M78 131q-8-3-16 0l1 34q6 6 12 0 3-16 3-34z" />
+            <path d="M42 126c5-2.2 11.2-2 15.6.5l-1.2 32.5c-3.6 4.4-9.6 4.4-13-.5-1.6-10.5-2-21.5-1.4-32.5Z" />
+            <path d="M78 126c-5-2.2-11.2-2-15.6.5l1.2 32.5c3.6 4.4 9.6 4.4 13-.5 1.6-10.5 2-21.5 1.4-32.5Z" />
           </Region>
           <Region muscle="calves" {...shared}>
-            <ellipse cx={48} cy={200} rx={6.5} ry={18} />
-            <ellipse cx={72} cy={200} rx={6.5} ry={18} />
+            <path d="M44 168c4-2.4 8.8-1.8 10.8 2.8 1.6 8 1 19-1.4 29-2 3.6-6.2 3.6-8-.4-2.4-9.6-2.8-21.4-1.4-31.4Z" />
+            <path d="M76 168c-4-2.4-8.8-1.8-10.8 2.8-1.6 8-1 19 1.4 29 2 3.6 6.2 3.6 8-.4 2.4-9.6 2.8-21.4 1.4-31.4Z" />
           </Region>
         </svg>
-        <figcaption className="mt-1 text-center text-[10px] font-bold uppercase tracking-[0.14em] text-ink-3">Back</figcaption>
+        <figcaption className="mt-1.5 text-center text-[10px] font-bold uppercase tracking-[0.14em] text-ink-3">Back</figcaption>
       </figure>
     </div>
   );

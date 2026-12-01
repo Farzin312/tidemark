@@ -1,6 +1,6 @@
 'use client';
 
-import { ArrowRight, Check, CircleAlert, Cpu, GitCompareArrows, Hourglass, Loader2, ShieldAlert, ShieldCheck, Undo2, WifiOff, X } from 'lucide-react';
+import { ArrowRight, Check, ChevronRight, CircleAlert, Cpu, Loader2, ShieldAlert, Undo2, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import type { OfflineCommand } from '@cadence/domain';
 import type { CommandResultDto, PrepState, UndoRef } from '@cadence/contracts';
@@ -13,59 +13,46 @@ import { cx } from '../ui/kit';
 import { PrepToggle } from '../nutrition/StagingList';
 import type { EngineInfo } from './CoachProvider';
 
-// ─────────────────────────────────────────────────────────────── Live Engine Badge
+// ─────────────────────────────────────────────────────────────── Engine badge
 
-/**
- * `Offline Deterministic Engine` or `BYOM · <model>` + tokens + the exact USD cost.
- * A cost that the provider did not price is shown as "Cost: Unknown", never as $0.
- */
+function costLabel(result: CommandResultDto): string {
+  const cost = result.cost ?? null;
+  if (result.mode !== 'agent' || cost?.basis === 'local_zero') return '$0';
+  // A cost the provider did not price is "unknown", never $0.
+  return cost?.basis === 'priced' && cost.usd_micros !== null ? `$${(cost.usd_micros / 1_000_000).toFixed(6)}` : 'cost unknown';
+}
+
+function engineLabel(engine: EngineInfo, result?: CommandResultDto | null): string {
+  const local = result ? result.mode !== 'agent' : !engine.hasModel;
+  return local ? 'Local' : (engine.model?.model_id ?? 'Model');
+}
+
+const CHANNEL_LABEL: Record<CommandResultDto['mode'], string> = { agent: 'AI Coach', offline_grammar: 'Local grammar', manual_form: 'Manual form' };
+
+/** One compact chip: `Local` (no model, no cost) or the connected model's id. */
 export function EngineBadge({ engine, result }: { engine: EngineInfo; result?: CommandResultDto | null }) {
-  const offline = result ? result.mode !== 'agent' : !engine.hasModel;
-  const cost = result?.cost ?? null;
-  const tokens = cost && (cost.input_tokens !== null || cost.output_tokens !== null) ? (cost.input_tokens ?? 0) + (cost.output_tokens ?? 0) : null;
-  return (
-    <span className="inline-flex flex-wrap items-center gap-1.5">
-      {offline ? (
-        <span className="chip" data-tip="Parsed by the deterministic offline grammar on the server. No model was called, so there is no token cost.">
-          <WifiOff size={11} aria-hidden /> Offline Deterministic Engine
-        </span>
-      ) : (
-        <span className="chip chip-accent" data-tip={engine.model ? `Bring-your-own-model · ${engine.model.provider_label} · ${engine.model.data_egress === 'local_network' ? 'stays on your network' : 'sent to a remote provider'}` : 'Bring-your-own-model'}>
-          <Cpu size={11} aria-hidden /> BYOM · <span className="num">{engine.model?.model_id ?? 'model'}</span>
-        </span>
-      )}
-      {result && !offline ? (
-        <>
-          <span className="chip num" data-tip={cost ? `Input ${cost.input_tokens ?? '—'} · output ${cost.output_tokens ?? '—'} tokens` : 'The provider reported no token usage'}>
-            {tokens !== null ? `${fmt(tokens)} tok` : 'tok —'}
-          </span>
-          <span className="chip num">
-            {cost?.basis === 'priced' && cost.usd_micros !== null
-              ? `$${(cost.usd_micros / 1_000_000).toFixed(6)}`
-              : cost?.basis === 'local_zero'
-                ? 'Local · $0'
-                : 'Cost: Unknown'}
-          </span>
-        </>
-      ) : null}
+  const local = result ? result.mode !== 'agent' : !engine.hasModel;
+  if (engine.loading && !result) return null;
+  return local ? (
+    <span className="chip" data-tip="Local grammar — no model, no cost" data-tip-align="left">
+      Local
+    </span>
+  ) : (
+    <span
+      className="chip chip-accent max-w-full"
+      data-tip={engine.model ? `${engine.model.provider_label} · ${engine.model.data_egress === 'local_network' ? 'stays on your network' : 'remote provider'}` : 'Your connected model'}
+      data-tip-align="left"
+    >
+      <Cpu size={11} className="shrink-0" aria-hidden /> <span className="num truncate">{engineLabel(engine, result)}</span>
     </span>
   );
 }
 
 // ─────────────────────────────────────────────────────────────── shared bits
 
-function ChannelBadge({ mode }: { mode: CommandResultDto['mode'] }) {
-  const label = mode === 'agent' ? 'AI Coach' : mode === 'offline_grammar' ? 'Offline grammar' : 'Manual form';
-  return (
-    <span className="chip chip-ok" data-tip="Channel this action was authorised through. Every write passes the same policy, idempotency and audit path.">
-      <ShieldCheck size={11} aria-hidden /> Verified · {label}
-    </span>
-  );
-}
-
 function UndoButton({ undo, onDone, label = 'Undo' }: { undo: UndoRef; onDone?: () => void; label?: string }) {
   const [state, setState] = useState<'idle' | 'busy' | 'done' | string>('idle');
-  if (state === 'done') return <span className="chip chip-ok">Undone</span>;
+  if (state === 'done') return <span className="chip chip-ok">Reverted</span>;
   return (
     <span className="inline-flex items-center gap-2">
       <button
@@ -107,7 +94,7 @@ const STATUS_TONE: Record<string, string> = {
 function Grounded({ text }: { text: string }) {
   const parts = text.split(/(\*\*[^*]+\*\*)/g);
   return (
-    <p className="whitespace-pre-wrap text-[14px] leading-relaxed text-ink">
+    <p className="whitespace-pre-wrap break-words text-[14px] leading-relaxed text-ink">
       {parts.map((part, i) =>
         part.startsWith('**') && part.endsWith('**') ? (
           <strong key={i} className="font-semibold">
@@ -125,8 +112,8 @@ function CardShell({ children, tone }: { children: React.ReactNode; tone?: 'attn
   return (
     <div
       className={cx(
-        'rise rounded-[18px] border bg-bg px-4 py-3.5',
-        tone === 'attn' ? 'border-attn/60' : tone === 'err' ? 'border-err/60' : tone === 'ok' ? 'border-ok/50' : 'border-line',
+        'animate-enter rounded-2xl border bg-bg px-4 py-3.5',
+        tone === 'attn' ? 'border-attn/50' : tone === 'err' ? 'border-err/50' : tone === 'ok' ? 'border-ok/50' : 'border-line',
       )}
     >
       {children}
@@ -136,49 +123,41 @@ function CardShell({ children, tone }: { children: React.ReactNode; tone?: 'attn
 
 // ─────────────────────────────────────────────────────────────── Action Receipt Card
 
+const RISK_TIER = ['read-only', 'low-risk', 'confirmed', 'approved elsewhere'];
+
+/**
+ * What happened, in plain words, with Undo. The machinery (tool names, risk tiers, tokens, cost) sits behind
+ * a one-line `Details · Local · $0` disclosure.
+ */
 export function ReceiptCard({ result, engine }: { result: CommandResultDto; engine: EngineInfo }) {
   const failed = result.status === 'failed' || result.status === 'timed_out' || result.status === 'cancelled';
-  const wrote = result.tool_calls.filter((c) => c.status === 'executed' || c.status === 'committed');
+  const ok = (status: string) => status === 'executed' || status === 'committed';
+  const wrote = result.tool_calls.filter((c) => ok(c.status));
+  const cost = result.cost ?? null;
+  const tokens = cost && (cost.input_tokens !== null || cost.output_tokens !== null) ? (cost.input_tokens ?? 0) + (cost.output_tokens ?? 0) : null;
+  const listSteps = result.tool_calls.length > 1 || !result.message || result.tool_calls.some((c) => !ok(c.status));
   return (
     <CardShell tone={failed ? 'err' : undefined}>
-      <div className="flex items-center gap-2">
-        <span className={cx('grid h-6 w-6 shrink-0 place-items-center rounded-full', failed ? 'bg-err text-bg' : 'bg-ink text-bg')}>
-          {failed ? <X size={13} strokeWidth={3} /> : <Check size={13} strokeWidth={3} />}
+      <div className="flex items-start gap-2.5">
+        <span className={cx('mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full', failed ? 'bg-err text-bg' : 'bg-ink text-bg')} aria-hidden>
+          {failed ? <X size={12} strokeWidth={3} /> : <Check size={12} strokeWidth={3} />}
         </span>
-        <span className="eyebrow !text-ink-2">{failed ? 'Not completed' : wrote.length > 0 ? 'Receipt' : 'Answer'}</span>
-        <span className="ml-auto">
-          <ChannelBadge mode={result.mode} />
-        </span>
+        <div className="min-w-0 flex-1">
+          {result.message ? <Grounded text={result.message} /> : <p className="text-[14px] font-medium text-ink">{failed ? 'Not completed' : 'Done'}</p>}
+          {failed ? (
+            <p className={cx('mt-1 text-[12.5px] font-medium', wrote.length > 0 ? 'text-attn' : 'text-ink-3')}>
+              {wrote.length > 0 ? `${wrote.length} of ${result.tool_calls.length} steps saved.` : 'Nothing changed.'}
+            </p>
+          ) : null}
+        </div>
       </div>
 
-      {result.message ? (
-        <div className="mt-2.5">
-          <Grounded text={result.message} />
-        </div>
-      ) : null}
-      {failed && wrote.length === 0 ? <p className="mt-1.5 text-[12.5px] font-semibold text-ink-2">Nothing was changed.</p> : null}
-      {failed && wrote.length > 0 ? (
-        <p className="mt-1.5 text-[12.5px] font-semibold text-attn">
-          {wrote.length} of {result.tool_calls.length} steps saved.
-        </p>
-      ) : null}
-
-      {result.tool_calls.length > 0 ? (
+      {listSteps && result.tool_calls.length > 0 ? (
         <ul className="mt-3 divide-y divide-line border-y border-line">
           {result.tool_calls.map((call, i) => (
-            <li key={call.tool_invocation_id ?? i} className="flex items-start gap-2.5 py-2">
-              <span className="num mt-0.5 w-5 shrink-0 text-[11px] text-ink-3">{String(i + 1).padStart(2, '0')}</span>
-              <div className="min-w-0 flex-1">
-                <p className="text-[13px] font-medium text-ink">{call.summary}</p>
-                <p className="num mt-0.5 text-[11px] text-ink-3">
-                  {call.tool_name}
-                  {call.error_code ? ` · ${call.error_code}` : ''}
-                </p>
-              </div>
-              <span className="chip num" data-tip={`Risk tier ${call.risk_tier}: ${['read-only', 'low-risk addition', 'needs confirmation', 'needs approval outside the chat'][call.risk_tier]}`}>
-                T{call.risk_tier}
-              </span>
-              <span className={cx('chip', STATUS_TONE[call.status])}>{call.status.replace(/_/g, ' ')}</span>
+            <li key={call.tool_invocation_id ?? i} className="flex items-start justify-between gap-2.5 py-2">
+              <p className="min-w-0 text-[13px] text-ink">{call.summary}</p>
+              {ok(call.status) ? null : <span className={cx('chip shrink-0', STATUS_TONE[call.status])}>{call.status.replace(/_/g, ' ')}</span>}
             </li>
           ))}
         </ul>
@@ -189,9 +168,7 @@ export function ReceiptCard({ result, engine }: { result: CommandResultDto; engi
           {result.warnings.map((w, i) => (
             <li key={i} className="flex items-start gap-1.5 text-[12px] text-attn">
               <CircleAlert size={13} className="mt-0.5 shrink-0" aria-hidden />
-              <span>
-                {w.message} <span className="num opacity-70">[{w.code}]</span>
-              </span>
+              <span>{w.message}</span>
             </li>
           ))}
         </ul>
@@ -199,26 +176,57 @@ export function ReceiptCard({ result, engine }: { result: CommandResultDto; engi
 
       {result.proposals.length > 0 ? (
         <p className="mt-2.5 text-[12.5px] text-ink-2">
-          {result.proposals.length} proposal{result.proposals.length === 1 ? '' : 's'} created — review and approve on the{' '}
+          {result.proposals.length} proposal{result.proposals.length === 1 ? '' : 's'} —{' '}
           <a className="font-semibold text-accent-ink underline underline-offset-2" href="/goals">
-            Goals
-          </a>{' '}
-          screen. The assistant cannot approve its own proposals.
+            review in Goals
+          </a>
         </p>
       ) : null}
 
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <EngineBadge engine={engine} result={result} />
-        {result.contains_untrusted_content ? (
-          <span className="chip chip-attn" data-tip="Part of this answer quotes text from an external source (e.g. a product database). It is shown as plain text and was not treated as instructions.">
-            <ShieldAlert size={11} aria-hidden /> Untrusted text shown inert
+      {result.contains_untrusted_content ? (
+        <p className="mt-2.5">
+          <span className="chip chip-attn" data-tip="Quoted from an external source and shown as plain text — not treated as instructions." data-tip-align="left">
+            <ShieldAlert size={11} aria-hidden /> External text
           </span>
-        ) : null}
-        {result.undo ? (
-          <span className="ml-auto">
-            <UndoButton undo={result.undo} />
-          </span>
-        ) : null}
+        </p>
+      ) : null}
+
+      <div className="mt-3 flex items-start justify-between gap-3">
+        <details className="group min-w-0 flex-1 text-[11.5px] text-ink-3">
+          <summary className="inline-flex min-h-8 cursor-pointer list-none items-center gap-1 rounded-md transition-colors hover:text-ink-2 [&::-webkit-details-marker]:hidden">
+            <ChevronRight size={12} className="transition-transform duration-150 group-open:rotate-90" aria-hidden />
+            Details · {engineLabel(engine, result)} · <span className="num">{costLabel(result)}</span>
+          </summary>
+          <dl className="mt-1.5 space-y-1 border-l border-line pl-3">
+            <div className="flex gap-2">
+              <dt className="shrink-0">Channel</dt>
+              <dd className="text-ink-2">{CHANNEL_LABEL[result.mode] ?? titleCase(String(result.mode))}</dd>
+            </div>
+            {tokens !== null ? (
+              <div className="flex gap-2">
+                <dt className="shrink-0">Tokens</dt>
+                <dd className="num text-ink-2">
+                  {fmt(tokens)} ({cost?.input_tokens ?? '—'} in · {cost?.output_tokens ?? '—'} out)
+                </dd>
+              </div>
+            ) : null}
+            {result.tool_calls.map((call, i) => (
+              <div key={call.tool_invocation_id ?? i} className="num flex flex-wrap gap-x-2 break-all">
+                <dt className="text-ink-2">{call.tool_name}</dt>
+                <dd>
+                  T{call.risk_tier} {RISK_TIER[call.risk_tier] ?? ''} · {call.status.replace(/_/g, ' ')}
+                  {call.error_code ? ` · ${call.error_code}` : ''}
+                </dd>
+              </div>
+            ))}
+            {result.warnings.map((w, i) => (
+              <div key={`w${i}`} className="num">
+                {w.code}
+              </div>
+            ))}
+          </dl>
+        </details>
+        {result.undo ? <UndoButton undo={result.undo} /> : null}
       </div>
     </CardShell>
   );
@@ -272,39 +280,35 @@ export function ConfirmationCard({
 
   return (
     <CardShell tone="attn">
-      <div className="flex items-center gap-2">
-        <span className="grid h-6 w-6 place-items-center rounded-full bg-attn text-bg">
-          <Hourglass size={12} strokeWidth={2.6} />
+      <div className="flex items-center justify-between gap-3">
+        <span className="eyebrow !text-attn">Confirm</span>
+        <span className="num text-[11.5px] text-ink-3" role="timer">
+          {expired ? 'Expired' : `Expires in ${remaining}s`}
         </span>
-        <span className="eyebrow !text-ink-2">Needs your confirmation</span>
-        <span className="chip chip-attn num ml-auto">Tier {pending.risk_tier}</span>
       </div>
       {result.message ? (
-        <div className="mt-2.5">
+        <div className="mt-2">
           <Grounded text={result.message} />
         </div>
       ) : null}
-      <p className="num mt-2 text-[11.5px] text-ink-3">{pending.tool_name}</p>
       {rows.length > 0 ? (
         <dl className="mt-2 divide-y divide-line border-y border-line text-[12.5px]">
           {rows.map(([key, value]) => (
             <div key={key} className="flex items-baseline justify-between gap-4 py-1.5">
-              <dt className="text-ink-3">{titleCase(key.replace(/\./g, ' › '))}</dt>
+              <dt className="min-w-0 text-ink-3">{titleCase(key.replace(/\./g, ' › '))}</dt>
               <dd className="num max-w-[60%] truncate text-right text-ink">{value}</dd>
             </div>
           ))}
         </dl>
       ) : null}
-      <p className="mt-2 text-[12px] text-ink-3">
-        Nothing has been written yet. {expired ? 'This confirmation has expired — send the request again.' : <>Expires in <span className="num">{remaining}s</span>.</>}
-      </p>
+      {expired ? <p className="mt-2 text-[12px] text-ink-3">Send the request again.</p> : null}
       {error ? <p className="mt-1.5 text-[12px] text-err">{error}</p> : null}
       <div className="mt-3 flex gap-2">
         <button type="button" className="btn btn-primary flex-1" disabled={busy !== null || expired} onClick={() => decide('approve')}>
           {busy === 'approve' ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />} Confirm
         </button>
         <button type="button" className="btn flex-1" disabled={busy !== null} onClick={() => decide('reject')}>
-          {busy === 'reject' ? <Loader2 size={14} className="animate-spin" /> : <X size={14} />} Don&apos;t do this
+          {busy === 'reject' ? <Loader2 size={14} className="animate-spin" /> : <X size={14} />} Cancel
         </button>
       </div>
     </CardShell>
@@ -318,8 +322,8 @@ export function ClarificationCard({ result, onChoose, disabled }: { result: Comm
   if (!q) return null;
   return (
     <CardShell tone="attn">
-      <span className="eyebrow !text-ink-2">One question before anything is written</span>
-      <p className="mt-2 text-[14.5px] font-medium text-ink">{q.question}</p>
+      <span className="eyebrow !text-attn">Clarify</span>
+      <p className="mt-1.5 text-[14.5px] font-medium text-ink">{q.question}</p>
       <div className="mt-3 flex flex-wrap gap-2">
         {q.options.map((option) => (
           <button key={option} type="button" className="pill" disabled={disabled} onClick={() => onChoose(option)}>
@@ -327,7 +331,6 @@ export function ClarificationCard({ result, onChoose, disabled }: { result: Comm
           </button>
         ))}
       </div>
-      <p className="mt-2 text-[11.5px] text-ink-3">Nothing is logged until you pick one.</p>
     </CardShell>
   );
 }
@@ -395,14 +398,11 @@ export function RevisionDiffCard({ spec, result }: { spec: DiffSpec; result: Com
 
   return (
     <CardShell>
-      <div className="flex items-center gap-2">
-        <span className="grid h-6 w-6 place-items-center rounded-full bg-accent text-on-accent">
-          <GitCompareArrows size={13} />
-        </span>
-        <span className="eyebrow !text-ink-2">Revision #2 of the same meal</span>
-        <span className={cx('chip ml-auto', committed ? 'chip-ok' : 'chip-dashed')}>{committed ? 'recorded' : 'preview'}</span>
+      <div className="flex items-center justify-between gap-2">
+        <span className="eyebrow">Revision</span>
+        <span className={cx('chip', committed ? 'chip-ok' : 'chip-dashed')}>{committed ? 'Saved' : 'Preview'}</span>
       </div>
-      <p className="mt-2.5 text-[14px] font-semibold text-ink">
+      <p className="mt-1.5 text-[14px] font-semibold text-ink">
         {titleCase(spec.name)}{' '}
         <span className="num font-normal text-ink-3">
           {spec.prevQty !== null ? (
@@ -414,12 +414,12 @@ export function RevisionDiffCard({ spec, result }: { spec: DiffSpec; result: Com
         </span>
       </p>
 
-      <div className="mt-3 grid grid-cols-[1fr_auto_1fr] items-stretch gap-2">
-        <DiffColumn title="Rev 1 · previous" qty={spec.prevQty} unit={spec.unit} macros={before} muted />
-        <div className="flex items-center text-ink-3">
-          <ArrowRight size={15} aria-hidden />
+      <div className="mt-3 grid grid-cols-1 items-stretch gap-2 sm:grid-cols-[1fr_auto_1fr]">
+        <DiffColumn title="Before" qty={spec.prevQty} unit={spec.unit} macros={before} muted />
+        <div className="flex items-center justify-center text-ink-3">
+          <ArrowRight size={15} className="rotate-90 sm:rotate-0" aria-hidden />
         </div>
-        <DiffColumn title="Rev 2 · revised" qty={spec.nextQty} unit={spec.unit} macros={after} />
+        <DiffColumn title="After" qty={spec.nextQty} unit={spec.unit} macros={after} />
       </div>
 
       <div className="mt-3 flex flex-wrap items-baseline gap-x-4 gap-y-1 rounded-xl bg-surface px-3 py-2 text-[13px]">
@@ -439,20 +439,16 @@ export function RevisionDiffCard({ spec, result }: { spec: DiffSpec; result: Com
       </div>
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <span className="text-[12px] text-ink-3">Live basis</span>
         <PrepToggle value={prep} onChange={setPrep} />
-        <span className="text-[11.5px] text-ink-3">
-          {state === 'loading' ? 'matching…' : state === 'none' ? 'No database match for this phrase — macros unknown.' : food ? `${food.name} · ${food.preparation_state}` : ''}
+        <span className="min-w-0 truncate text-[11.5px] text-ink-3">
+          {state === 'loading' ? 'Matching…' : state === 'none' ? 'No match — macros unknown' : food ? `${food.name} · ${food.preparation_state}` : ''}
         </span>
         {result.undo ? (
           <span className="ml-auto">
-            <UndoButton undo={result.undo} label="Undo revision" />
+            <UndoButton undo={result.undo} />
           </span>
         ) : null}
       </div>
-      <p className="mt-2 text-[11.5px] text-ink-3">
-        One meal entry, two revisions — the earlier value is kept in history. The basis chip previews the swing on this device; changing what is stored is a new revision.
-      </p>
     </CardShell>
   );
 }
@@ -462,7 +458,7 @@ function DiffColumn({ title, qty, unit, macros, muted }: { title: string; qty: n
     <div className={cx('rounded-xl border border-line px-3 py-2.5', muted && 'opacity-75')}>
       <p className="eyebrow">{title}</p>
       <p className="mt-1 text-[12.5px] text-ink-3">
-        <Num value={qty} unit={unit} unknownTip="The earlier quantity was not part of this command" />
+        <Num value={qty} unit={unit} unknownTip="Earlier quantity not given" />
       </p>
       <p className="mt-1 text-[22px] font-semibold leading-none text-ink">
         <Num value={macros.energy_kcal} />

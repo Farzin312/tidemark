@@ -22,6 +22,8 @@ export const RATE_LIMITS = {
   'auth:login': { limit: 15, windowS: 5 * 60 },
   'auth:register': { limit: 10, windowS: 15 * 60 },
   'auth:demo': { limit: 10, windowS: 15 * 60 },
+  /** Google OAuth start + callback, per client IP. */
+  'auth:google': { limit: 30, windowS: 5 * 60 },
   'ai:command': { limit: 30, windowS: 60 },
   'ai:probe': { limit: 10, windowS: 60 },
   'ai:voice': { limit: 10, windowS: 60 },

@@ -1,11 +1,11 @@
 import type { NutrientTotals } from '@cadence/contracts';
-import { fmt, UNKNOWN_TIP } from '../../lib/client/format';
+import { ESTIMATE_TIP, fmt, partialTip, UNKNOWN_TIP } from '../../lib/client/format';
 
 /**
  * The honest-number grammar (05 §5.4), used for every quantity in the product:
  *   null       → dim "—" with a dotted hairline + tooltip. Never 0.
  *   0          → an ordinary monospace 0.
- *   estimated  → "~" inside a dashed pill.
+ *   estimated  → terracotta "~" prefix + a dotted underline.
  *   partial    → "≥" prefix + a known/total micro-indicator (the value is a lower bound).
  * Three independent channels (glyph, line style, weight) — none relies on hue.
  */
@@ -36,7 +36,7 @@ export function Num({ value, decimals = 0, unit, estimated = false, partial = nu
   const isPartial = partial !== null && partial.total > 0 && partial.known < partial.total;
 
   if (estimated) {
-    const tip = why ?? 'Estimated — a model output, not a measurement';
+    const tip = why ?? ESTIMATE_TIP;
     return (
       <span className={`num num-est ${className}`} data-tip={tip} aria-label={`about ${body}${unit ? ` ${unit}` : ''}, estimated`} tabIndex={0}>
         <span className="tilde" aria-hidden>
@@ -60,7 +60,7 @@ export function Num({ value, decimals = 0, unit, estimated = false, partial = nu
       {isPartial && partial ? (
         <span
           className="num-frac"
-          data-tip={`Lower bound: ${partial.known} of ${partial.total} items report this value. The rest are unknown, not zero.`}
+          data-tip={partialTip(partial.known, partial.total)}
           tabIndex={0}
         >
           {partial.known}/{partial.total}
@@ -112,7 +112,7 @@ export function TotalNum({
   if (state.partial && state.partial.total === 0 && state.value !== null) {
     return (
       <span className={`num ${className ?? ''}`}>
-        <span className="num-gte" data-tip="Lower bound: at least one logged item has no value for this. Unknown is not zero." tabIndex={0}>
+        <span className="num-gte" data-tip={partialTip(0, 0)} tabIndex={0}>
           ≥
         </span>
         {fmt(state.value, d)}

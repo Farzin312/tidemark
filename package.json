@@ -36,9 +36,11 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "npm --workspace @cadence/web run lint",
     "test": "vitest run --exclude \"**/*.db.spec.ts\"",
-    "test:db": "vitest run .db.spec.ts",
+    "test:db": "vitest run .db.spec.ts --no-file-parallelism",
     "db:migrate": "tsx packages/db/src/migrate.ts",
     "db:seed": "tsx packages/db/src/seed.ts",
+    "db:seed:catalog": "tsx packages/db/src/seed.ts --catalog-only",
+    "auth:provision-owner": "tsx packages/app/src/cli/provision-owner.ts",
     "eval:ai": "tsx scripts/eval-ai.ts",
     "check:secrets": "node scripts/check-bundle-secrets.mjs"
   },

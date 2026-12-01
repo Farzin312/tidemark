@@ -4,7 +4,7 @@ import { CloudOff, LayoutGrid, LogOut, Menu, Moon, RefreshCw, Rows3, Sun } from 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { api, ApiError, installOutbox, UNAUTH_EVENT, type SessionUser } from '../../lib/client/api';
+import { api, ApiError, installOutbox, UNAUTH_EVENT, type AuthStatusDto, type SessionUser } from '../../lib/client/api';
 import { useApi, useMounted, useOnline, useOutbox } from '../../lib/client/hooks';
 import { outbox } from '../../lib/client/outbox';
 import { setPrefs, usePrefs } from '../../lib/client/prefs';
@@ -12,7 +12,7 @@ import { CoachDrawer, CoachOrb } from '../coach/CoachDrawer';
 import { CoachProvider, useCoach } from '../coach/CoachProvider';
 import { CadenceMark, IconCardio, IconFuel, IconGoals, IconProgress, IconReceipts, IconSettings, IconSpark, IconToday, IconTrain, type CadenceIcon } from '../ui/CadenceIcons';
 import { CelebrateLayer } from '../ui/Celebrate';
-import { cx, Kbd, Sheet } from '../ui/kit';
+import { cx, EnvPill, Kbd, Sheet } from '../ui/kit';
 import { ToastProvider, useToast } from '../ui/Toast';
 
 interface NavItem {
@@ -45,6 +45,33 @@ export interface SessionState {
   /** `unavailable` = the API did not answer; the interface still renders its instruments. */
   status: 'loading' | 'authed' | 'unavailable' | 'error';
   reload: () => void;
+  /** Deployment environment from `/auth/status`; `null` until known. Only non-production values are ever shown. */
+  env?: AuthStatusDto['env'] | null;
+}
+
+type AppEnv = AuthStatusDto['env'] | null;
+let envRequest: Promise<AppEnv> | null = null;
+
+/** Reads the deployment environment once per page load (shared across mounts). */
+function useAppEnv(): AppEnv {
+  const [env, setEnv] = useState<AppEnv>(null);
+  useEffect(() => {
+    let alive = true;
+    envRequest ??= api.auth
+      .status()
+      .then((s): AppEnv => (s.env === 'development' || s.env === 'staging' || s.env === 'production' ? s.env : null))
+      .catch((): AppEnv => {
+        envRequest = null;
+        return null;
+      });
+    void envRequest.then((value) => {
+      if (alive) setEnv(value);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return env;
 }
 
 const SessionContext = createContext<SessionState>({ user: null, status: 'loading', reload: () => undefined });
@@ -55,7 +82,7 @@ export function useSession(): SessionState {
 
 /**
  * Root frame. Auth and OAuth pages render bare; every app route gets the persistent chrome —
- * navigation, the command pill, the outbox badge and the always-available Coach.
+ * navigation, the command pill, the sync badge and the Coach.
  */
 export function ShellFrame({ children }: { children: ReactNode }) {
   const pathname = usePathname() ?? '/';
@@ -89,14 +116,24 @@ function AppChrome({ pathname, children }: { pathname: string; children: ReactNo
   // Offline outbox: replay on `online`, and on load if anything is waiting.
   useEffect(() => installOutbox(), []);
 
-  // Installed-PWA shell cache. Registered in production builds only so HMR is never intercepted.
+  // Installed-PWA shell cache: production builds only. Anywhere else a worker left behind by an earlier
+  // production build would keep serving stale chunks, so it is unregistered.
   useEffect(() => {
-    if (process.env.NODE_ENV !== 'production' || !('serviceWorker' in navigator)) return;
-    navigator.serviceWorker.register('/sw.js').catch(() => undefined);
+    if (!('serviceWorker' in navigator)) return;
+    if (process.env.NODE_ENV === 'production') {
+      navigator.serviceWorker.register('/sw.js').catch(() => undefined);
+      return;
+    }
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((registrations) => Promise.all(registrations.map((r) => r.unregister())))
+      .catch(() => undefined);
   }, []);
 
+  const env = useAppEnv();
+
   return (
-    <SessionContext.Provider value={{ user: me.data, status, reload: me.reload }}>
+    <SessionContext.Provider value={{ user: me.data, status, reload: me.reload, env }}>
       <CoachProvider enabled={status === 'authed'}>
         <Chrome pathname={pathname} status={status}>
           {children}
@@ -108,44 +145,52 @@ function AppChrome({ pathname, children }: { pathname: string; children: ReactNo
 
 function Chrome({ pathname, status, children }: { pathname: string; status: SessionState['status']; children: ReactNode }) {
   const coach = useCoach();
+  const { env } = useSession();
   const [moreOpen, setMoreOpen] = useState(false);
   const isActive = (href: string) => (href === '/' ? pathname === '/' : pathname.startsWith(href));
 
   return (
-    <div className={cx('min-h-dvh md:pl-[232px]', coach.open && coach.docked && 'xl:pr-[460px]')}>
+    <div className={cx('min-h-dvh md:pl-[208px] lg:pl-[228px]', coach.open && coach.docked && 'xl:pr-[392px] 2xl:pr-[430px]')}>
       {/* ── Desktop sidebar */}
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-[232px] flex-col border-r border-line bg-bg md:flex">
-        <Link href="/" className="flex items-baseline gap-2 px-6 pb-6 pt-7" aria-label="Tidemark — Today">
-          <Wordmark />
-        </Link>
-        <nav aria-label="Primary" className="flex-1 px-3">
+      <aside className="fixed inset-y-0 left-0 z-40 hidden w-[208px] flex-col border-r border-line bg-bg md:flex lg:w-[228px]">
+        <div className="flex items-center gap-2.5 px-5 pb-6 pt-6 lg:px-6">
+          <Link href="/" aria-label="Tidemark — Today">
+            <Wordmark />
+          </Link>
+          <EnvPill env={env} />
+        </div>
+        <nav aria-label="Primary" className="flex-1 overflow-y-auto px-2.5 lg:px-3">
           <ul className="space-y-0.5">
-            {NAV.map((item, i) => (
-              <li key={item.href}>
-                <Link
-                  href={item.href}
-                  aria-current={isActive(item.href) ? 'page' : undefined}
-                  className={cx(
-                    'group flex h-11 items-center gap-3 rounded-xl px-3 text-[14px] font-medium transition-colors',
-                    isActive(item.href) ? 'bg-surface text-ink' : 'text-ink-2 hover:bg-surface/60 hover:text-ink',
-                  )}
-                >
-                  <span className={cx('idx w-5', !isActive(item.href) && '!text-ink-3')}>{String(i + 1).padStart(2, '0')}</span>
-                  <item.icon size={19} live={isActive(item.href)} />
-                  {item.label}
-                  {isActive(item.href) ? <span className="ml-auto h-1.5 w-1.5 rounded-full bg-accent" aria-hidden /> : null}
-                </Link>
-              </li>
-            ))}
+            {NAV.map((item) => {
+              const on = isActive(item.href);
+              return (
+                <li key={item.href}>
+                  <Link
+                    href={item.href}
+                    aria-current={on ? 'page' : undefined}
+                    className={cx(
+                      'flex h-10 items-center gap-3 rounded-xl px-3 text-[14px] font-medium transition-colors duration-150',
+                      on ? 'bg-surface text-ink' : 'text-ink-2 hover:bg-surface/60 hover:text-ink',
+                    )}
+                  >
+                    <item.icon size={19} tone={on ? 'terracotta' : 'ink'} active={on} />
+                    {item.label}
+                  </Link>
+                </li>
+              );
+            })}
           </ul>
         </nav>
-        <div className="space-y-1 border-t border-line px-3 py-3">
+        <div className="space-y-0.5 border-t border-line px-2.5 py-3 lg:px-3">
           <Link
             href="/settings"
             aria-current={isActive('/settings') ? 'page' : undefined}
-            className={cx('flex h-10 items-center gap-3 rounded-xl px-3 text-[13.5px] font-medium', isActive('/settings') ? 'bg-surface text-ink' : 'text-ink-2 hover:text-ink')}
+            className={cx(
+              'flex h-10 items-center gap-3 rounded-xl px-3 text-[14px] font-medium transition-colors duration-150',
+              isActive('/settings') ? 'bg-surface text-ink' : 'text-ink-2 hover:bg-surface/60 hover:text-ink',
+            )}
           >
-            <IconSettings size={18} /> Settings
+            <IconSettings size={19} tone={isActive('/settings') ? 'terracotta' : 'ink'} active={isActive('/settings')} /> Settings
           </Link>
           <UserFoot />
         </div>
@@ -153,72 +198,85 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
 
       {/* ── Top bar */}
       <header className="safe-t sticky top-0 z-30 border-b border-line bg-bg/85 backdrop-blur-md">
-        <div className="mx-auto flex h-[60px] max-w-[1180px] items-center gap-2.5 px-4 md:px-10">
-          <Link href="/" className="mr-1 md:hidden" aria-label="Tidemark — Today">
-            <Wordmark compact />
-          </Link>
+        <div className="mx-auto flex h-14 max-w-[1180px] items-center gap-2.5 px-4 md:px-6 lg:px-10">
+          <div className="flex shrink-0 items-center gap-2 md:hidden">
+            <Link href="/" aria-label="Tidemark — Today">
+              <Wordmark compact />
+            </Link>
+            <EnvPill env={env} />
+          </div>
           <button
             type="button"
             onClick={() => coach.setOpen(true)}
-            className="group flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-full border border-line-strong bg-elevated px-3.5 text-left text-[13.5px] text-ink-3 transition-colors hover:border-ink-3 md:max-w-[440px]"
-            aria-label="Open the command bar"
+            className="flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-full border border-line bg-surface/70 px-3.5 text-left text-[13.5px] text-ink-3 transition-colors duration-150 hover:border-line-strong hover:text-ink-2 md:max-w-[400px]"
+            aria-label="Open Coach"
           >
-            <IconSpark size={17} className="shrink-0" />
-            <span className="truncate">Log, ask, or correct…</span>
-            <span className="ml-auto hidden shrink-0 items-center gap-1 sm:flex">
+            <IconSpark size={16} className="shrink-0" />
+            <span className="truncate">Ask or log…</span>
+            <span className="ml-auto hidden shrink-0 items-center gap-1 md:flex">
               <Kbd>⌘</Kbd>
               <Kbd>K</Kbd>
             </span>
           </button>
-          <div className="ml-auto flex items-center gap-1.5">
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
             <SyncBadge />
-            <ShellToggle />
             <ThemeToggle />
           </div>
         </div>
         {status === 'unavailable' ? (
-          <p className="border-t border-dashed border-line-strong bg-surface px-4 py-1.5 text-center text-[12px] text-ink-2 md:px-10">
-            This instance&apos;s API isn&apos;t answering, so saved data can&apos;t load. Calculators, plate math and planners still work on this device.
+          <p role="status" className="border-t border-line bg-surface px-4 py-1.5 text-center text-[12px] text-ink-2 md:px-6 lg:px-10">
+            Offline — API unreachable. Local calculators remain available.
           </p>
         ) : null}
       </header>
 
       {/* ── Page */}
-      <main id="main" className="mx-auto max-w-[1180px] px-4 pb-[calc(env(safe-area-inset-bottom)+110px)] pt-7 md:px-10 md:pb-24 md:pt-10">
+      <main id="main" className="mx-auto max-w-[1180px] px-4 pb-[calc(env(safe-area-inset-bottom)+132px)] pt-6 md:px-6 md:pb-24 md:pt-8 lg:px-10">
         {children}
       </main>
 
       {/* ── Mobile tab bar */}
       <nav aria-label="Primary" className="safe-b fixed inset-x-0 bottom-0 z-40 border-t border-line bg-bg/92 backdrop-blur-md md:hidden">
-        <ul className="mx-auto grid h-[62px] max-w-[520px] grid-cols-5">
-          {TABS.map((item) => (
-            <li key={item.href}>
-              <Link href={item.href} aria-current={isActive(item.href) ? 'page' : undefined} className={cx('flex h-full flex-col items-center justify-center gap-1', isActive(item.href) ? 'text-ink' : 'text-ink-3')}>
-                <item.icon size={23} tone={isActive(item.href) ? 'terracotta' : 'ink'} />
-                <span className="text-[10.5px] font-semibold">{item.short}</span>
-              </Link>
-            </li>
-          ))}
+        <ul className="mx-auto grid h-[58px] max-w-[520px] grid-cols-5">
+          {TABS.map((item) => {
+            const on = isActive(item.href);
+            return (
+              <li key={item.href}>
+                <Link href={item.href} aria-current={on ? 'page' : undefined} className={cx('flex h-full flex-col items-center justify-center gap-0.5 transition-colors duration-150', on ? 'text-ink' : 'text-ink-3')}>
+                  <item.icon size={22} tone={on ? 'terracotta' : 'ink'} active={on} />
+                  <span className="text-[10.5px] font-semibold">{item.short}</span>
+                </Link>
+              </li>
+            );
+          })}
           <li>
-            <button type="button" onClick={() => setMoreOpen(true)} className={cx('flex h-full w-full flex-col items-center justify-center gap-1', TABS.some((t) => isActive(t.href)) ? 'text-ink-3' : 'text-ink')}>
-              <Menu size={20} strokeWidth={1.6} aria-hidden />
+            <button
+              type="button"
+              onClick={() => setMoreOpen(true)}
+              aria-haspopup="dialog"
+              className={cx('flex h-full w-full flex-col items-center justify-center gap-0.5 transition-colors duration-150', TABS.some((t) => isActive(t.href)) ? 'text-ink-3' : 'text-ink')}
+            >
+              <Menu size={21} strokeWidth={1.6} aria-hidden />
               <span className="text-[10.5px] font-semibold">More</span>
             </button>
           </li>
         </ul>
       </nav>
 
-      <Sheet open={moreOpen} onClose={() => setMoreOpen(false)} title="Everything else" eyebrow="Tidemark" side="center" width={460}>
-        <ul className="divide-y divide-line">
+      <Sheet open={moreOpen} onClose={() => setMoreOpen(false)} title="More" side="center" width={460}>
+        <ul className="-my-2 divide-y divide-line">
           {[...NAV.filter((n) => !TABS.includes(n)), { href: '/settings', label: 'Settings', short: 'Settings', icon: IconSettings }].map((item) => (
             <li key={item.href}>
-              <Link href={item.href} onClick={() => setMoreOpen(false)} className="flex h-14 items-center gap-3 text-[16px] font-medium text-ink">
-                <item.icon size={22} />
+              <Link href={item.href} onClick={() => setMoreOpen(false)} aria-current={isActive(item.href) ? 'page' : undefined} className="flex h-14 items-center gap-3.5 text-[15.5px] font-medium text-ink">
+                <item.icon size={21} tone={isActive(item.href) ? 'terracotta' : 'ink'} active={isActive(item.href)} />
                 {item.label}
               </Link>
             </li>
           ))}
         </ul>
+        <div className="mt-4 border-t border-line pt-2">
+          <UserFoot />
+        </div>
       </Sheet>
 
       <CoachOrb />
@@ -230,8 +288,8 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
 export function Wordmark({ compact = false }: { compact?: boolean }) {
   return (
     <span className="inline-flex items-baseline gap-1.5">
-      <CadenceMark size={compact ? 20 : 23} className="translate-y-[4px] text-ink" />
-      <span className={cx('display text-ink', compact ? 'text-[20px]' : 'text-[23px]')} style={{ letterSpacing: '-0.045em', fontWeight: 700 }}>
+      <CadenceMark size={compact ? 19 : 22} className="translate-y-[4px] text-ink" />
+      <span className={cx('display text-ink', compact ? 'text-[19px]' : 'text-[22px]')} style={{ letterSpacing: '-0.045em', fontWeight: 700 }}>
         Tidemark
       </span>
     </span>
@@ -239,23 +297,28 @@ export function Wordmark({ compact = false }: { compact?: boolean }) {
 }
 
 function UserFoot() {
-  const { user, status } = useSession();
+  const { user, status, env } = useSession();
   const router = useRouter();
   const toast = useToast();
   const signOut = () => {
     api.auth
       .logout()
-      .catch((error: unknown) => toast.fail("Couldn't sign out cleanly", error))
+      .catch((error: unknown) => toast.fail("Couldn't sign out", error))
       .finally(() => router.replace('/login'));
   };
+  const handle = user?.username ? `@${user.username}` : null;
+  const primary = user?.display_name ?? handle ?? user?.email ?? (status === 'loading' ? 'Loading…' : 'Not signed in');
+  // Second line: the sign-in handle, falling back to the email. Never a tagline.
+  const candidates = [status === 'unavailable' ? 'API unreachable' : null, user?.is_demo && env && env !== 'production' ? 'Sample data' : null, handle, user?.email ?? null];
+  const secondary = candidates.find((line) => line && line !== primary) ?? null;
   return (
     <div className="flex items-center gap-2.5 rounded-xl px-3 py-2">
-      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-ink text-[12px] font-bold uppercase text-bg">
-        {(user?.display_name ?? user?.email ?? '·').slice(0, 1)}
+      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-ink text-[12px] font-bold uppercase text-bg" aria-hidden>
+        {(user?.display_name ?? user?.username ?? user?.email ?? '·').slice(0, 1)}
       </span>
       <div className="min-w-0 flex-1">
-        <p className="truncate text-[12.5px] font-semibold text-ink">{user?.display_name ?? user?.email ?? (status === 'loading' ? 'Loading…' : 'Not signed in')}</p>
-        <p className="truncate text-[11px] text-ink-3">{user?.is_demo ? 'Demo athlete' : status === 'unavailable' ? 'API not reachable' : 'Self-hosted instance'}</p>
+        <p className="truncate text-[12.5px] font-semibold text-ink">{primary}</p>
+        {secondary ? <p className="truncate text-[11px] text-ink-3">{secondary}</p> : null}
       </div>
       {user ? (
         <button type="button" onClick={signOut} className="btn btn-quiet btn-icon btn-sm" aria-label="Sign out" title="Sign out">
@@ -279,8 +342,8 @@ function SyncBadge() {
   return (
     <button
       type="button"
-      className="chip chip-dashed !h-8 !rounded-full !px-2.5"
-      title={online ? 'Sync now' : 'Will sync when you reconnect'}
+      className="chip chip-dashed !h-9 !rounded-full !px-3"
+      title={online ? 'Sync now' : 'Syncs when you reconnect'}
       disabled={box.syncing || !online}
       onClick={() => {
         void outbox.replay().then((r) => {
@@ -294,11 +357,12 @@ function SyncBadge() {
   );
 }
 
+/** Atelier ↔ Chronicle. Lives in the Today header (the only page with two layouts). */
 export function ShellToggle() {
   const prefs = usePrefs();
   const chronicle = prefs.shell === 'chronicle';
   return (
-    <div role="radiogroup" aria-label="Layout shell" className="hidden h-9 items-center rounded-full border border-line p-0.5 sm:inline-flex">
+    <div role="radiogroup" aria-label="Today layout" className="seg" data-size="sm">
       {(
         [
           ['atelier', 'Atelier', LayoutGrid],
@@ -312,11 +376,13 @@ export function ShellToggle() {
             type="button"
             role="radio"
             aria-checked={on}
+            aria-label={label}
+            data-on={on}
             onClick={() => setPrefs({ shell: value })}
-            title={value === 'atelier' ? 'Atelier — editorial dashboard' : 'Chronicle — one chronological day stream'}
-            className={cx('inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-semibold transition-colors', on ? (value === 'chronicle' ? 'bg-cobalt text-white' : 'bg-ink text-bg') : 'text-ink-3 hover:text-ink')}
+            title={value === 'atelier' ? 'Atelier — dashboard' : 'Chronicle — timeline'}
+            className="seg-opt"
           >
-            <Icon size={13} aria-hidden />
+            <Icon size={14} aria-hidden />
             <span className="hidden lg:inline">{label}</span>
           </button>
         );

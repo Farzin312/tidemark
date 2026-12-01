@@ -24,6 +24,8 @@ policy:
     - "vercel.json"
     - "apps/web/vercel.json"
     - ".env.example"
+    - ".env.staging.example"
+    - ".env.production.example"
     - "packages/crypto/**"
     - "packages/db/migrations/**"
     - "packages/mcp/**"
@@ -222,6 +224,8 @@ components:
       - .dockerignore
       - vercel.json
       - .env.example
+      - .env.staging.example
+      - .env.production.example
       - .gitignore
       - AGENTS.md
       - CLAUDE.md

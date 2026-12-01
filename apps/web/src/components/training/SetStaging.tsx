@@ -251,9 +251,9 @@ export function SetStaging({
       ) : overview.loading && sessionId === undefined ? (
         <p className="mt-3 text-[12.5px] text-ink-3">Looking for an active session…</p>
       ) : (
-        <div className="mt-3 rounded-2xl border border-dashed border-line-strong px-4 py-3">
+        <div className="mt-3 rounded-xl border border-dashed border-line-strong px-4 py-3">
           <p className="text-[13px] text-ink-2">
-            {overview.error ? `Couldn't check for an active session (${errorMessage(overview.error)}).` : 'Sets are logged into a workout session, and none is active.'}
+            {overview.error ? `Couldn't check for an active session (${errorMessage(overview.error)}).` : 'No active workout session.'}
           </p>
           <button type="button" className="btn btn-sm mt-2" disabled={busy} onClick={() => void startSession()}>
             <Play size={13} /> Start a session for these sets
@@ -261,7 +261,7 @@ export function SetStaging({
         </div>
       )}
       <p className="mt-2 text-[11.5px] text-ink-3">
-        {fmtTrim(rows.length)} line{rows.length === 1 ? '' : 's'} parsed on this device. Load type is never guessed from a number — set it where flagged.
+        {fmtTrim(rows.length)} line{rows.length === 1 ? '' : 's'} staged. Review load types before committing.
       </p>
     </div>
   );

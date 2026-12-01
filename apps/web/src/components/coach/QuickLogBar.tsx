@@ -1,6 +1,6 @@
 'use client';
 
-import { ArrowUp, Check, ClipboardList, CloudOff, Loader2, MessageCircle, Undo2, X } from 'lucide-react';
+import { ArrowUp, Check, CloudOff, Loader2, MessageCircle, Undo2, X } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { notifyDataChanged, runUndo, type ServerCoachMode } from '../../lib/client/api';
 import { localDate, slotForHour } from '../../lib/client/format';
@@ -21,7 +21,6 @@ import { stageFromText } from '../../lib/client/staging';
 import { StagingList } from '../nutrition/StagingList';
 import { SetStaging } from '../training/SetStaging';
 import { CardioIcon, IconCoach, IconDrop, IconFuel, IconGoals, IconScale, IconSpark, IconTrain, type CadenceIcon } from '../ui/CadenceIcons';
-import { celebrateFrom } from '../ui/Celebrate';
 import { useToast } from '../ui/Toast';
 import { cx } from '../ui/kit';
 import { ClarificationCard, ConfirmationCard } from './Cards';
@@ -32,55 +31,19 @@ export type QuickLogContext = 'today' | 'nutrition' | 'training' | 'cardio' | 'p
 
 interface Preset {
   placeholder: string;
-  chips: string[];
+  /** Three ultra-short examples; tapping one fills the bar and opens its preview. */
+  chips: [string, string, string];
   coachMode: ServerCoachMode;
   drawerMode: CoachMode;
-  hint: string;
 }
 
 const PRESETS: Record<QuickLogContext, Preset> = {
-  today: {
-    placeholder: 'Log anything — "77.8kg, 500ml water" or "eggs and oats for breakfast"',
-    chips: ['77.8kg, 500ml water', 'Log eggs & oats', 'Ran 5km in 24:30'],
-    coachMode: 'quick_log',
-    drawerMode: 'quick',
-    hint: 'Meals, water, weigh-ins, sets and cardio in one sentence.',
-  },
-  nutrition: {
-    placeholder: 'What did you eat? — "200g cooked chicken, 150g rice, 1 tbsp oil"',
-    chips: ['200g cooked chicken, 150g rice, 1 tbsp oil', "Copy yesterday's lunch", '500ml water'],
-    coachMode: 'nutritionist',
-    drawerMode: 'nutritionist',
-    hint: 'Say cooked or raw — the basis is never guessed silently.',
-  },
-  training: {
-    placeholder: 'Log sets — "Bench 4x8 @ 85kg, Pull-ups 3x8 BW"',
-    chips: ['Bench 4x8 @ 85kg, Pull-ups 3x8 BW', 'Squat 5x5 @ 100kg', 'What should I train next?'],
-    coachMode: 'strength',
-    drawerMode: 'strength',
-    hint: 'SETSxREPS @ load. BW, BW+10kg and BW-20kg are understood.',
-  },
-  cardio: {
-    placeholder: 'Log cardio — "Ran 5km in 24:30 avg hr 156"',
-    chips: ['Ran 5km in 24:30 avg hr 156', 'Rowed 2000m in 8:10', 'Walked 40 min'],
-    coachMode: 'quick_log',
-    drawerMode: 'quick',
-    hint: 'Distance, time and heart rate — pace is computed, not typed.',
-  },
-  progress: {
-    placeholder: 'Log a check-in — "Weight 77.8kg, waist 81.5cm"',
-    chips: ['Weight 77.8kg, waist 81.5cm, sleep 7.5h', 'Resting HR 52', 'Why did my TDEE move?'],
-    coachMode: 'analyst',
-    drawerMode: 'tdee',
-    hint: 'Weigh-ins and measurements feed the trend immediately.',
-  },
-  goals: {
-    placeholder: 'Set a target — "Target 2350 kcal & 180g protein"',
-    chips: ['Target 2350 kcal & 180g protein', 'Goal weight 75kg at -0.4 kg/week', 'Train 4 sessions per week'],
-    coachMode: 'nutritionist',
-    drawerMode: 'nutritionist',
-    hint: 'Targets take effect today; the old ones stay in history.',
-  },
+  today: { placeholder: 'Log anything…', chips: ['500ml water', 'Log eggs & oats', 'Ran 5km in 24:30'], coachMode: 'quick_log', drawerMode: 'quick' },
+  nutrition: { placeholder: 'What did you eat?', chips: ['200g cooked chicken, 150g rice', '500ml water', "Copy yesterday's lunch"], coachMode: 'nutritionist', drawerMode: 'nutritionist' },
+  training: { placeholder: 'Log sets…', chips: ['Bench 4x8 @ 85kg', 'Squat 5x5 @ 100kg', 'Pull-ups 3x8 BW'], coachMode: 'strength', drawerMode: 'strength' },
+  cardio: { placeholder: 'Log cardio…', chips: ['Ran 5km in 24:30', 'Rowed 2000m in 8:10', 'Walked 40 min'], coachMode: 'quick_log', drawerMode: 'quick' },
+  progress: { placeholder: 'Log a check-in…', chips: ['Weight 77.8kg', 'Waist 81.5cm', 'Resting HR 52'], coachMode: 'analyst', drawerMode: 'tdee' },
+  goals: { placeholder: 'Set a target…', chips: ['Target 2350 kcal & 180g protein', 'Goal weight 75kg at -0.4 kg/week', 'Train 4 sessions per week'], coachMode: 'nutritionist', drawerMode: 'nutritionist' },
 };
 
 function iconFor(action: QuickAction): ReactNode {
@@ -123,8 +86,8 @@ const KIND_ICON: Record<QuickKind, CadenceIcon | null> = {
 type View = { kind: 'idle' } | { kind: 'review'; actions: QuickAction[]; source: string } | { kind: 'receipts'; outcomes: QuickOutcome[] };
 
 /**
- * Inline AI Quick-Log Bar. One sentence, a mic, and two verbs:
- * "Stage / Review" builds an editable plan and writes nothing; "Log Now" writes immediately and leaves a receipt with Undo.
+ * Inline quick-log capsule: one sentence and a mic. Enter logs it and leaves a receipt with Undo;
+ * `Review` (Shift+Enter) opens an editable preview first. Idle, it is one row of input and one row of examples.
  */
 export function QuickLogBar({ context, date, className }: { context: QuickLogContext; date?: string; className?: string }) {
   const preset = PRESETS[context];
@@ -132,7 +95,6 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
   const toast = useToast();
   const inputId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
-  const barRef = useRef<HTMLDivElement>(null);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [view, setView] = useState<View>({ kind: 'idle' });
@@ -163,9 +125,8 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
         tone: failed.length > 0 ? 'attn' : 'ok',
         undo: combineOutcomeUndo(logged),
       });
-      if (logged.some((o) => o.kind === 'goal')) celebrateFrom(barRef.current, { tone: 'ok', label: 'Goal set' });
     } else if (failed.length > 0) {
-      toast.push({ title: 'Nothing was logged', detail: failed[0]?.detail ?? undefined, tone: 'err' });
+      toast.push({ title: 'Nothing logged', detail: failed[0]?.detail ?? undefined, tone: 'err' });
     }
   };
 
@@ -182,7 +143,7 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
           const result = await sendCommand(source, ctx, voiceMeta ? { voice: true, ...(voiceMeta.confidence !== undefined ? { confidence: voiceMeta.confidence } : {}) } : {});
           outcomes = [outcomeFromCommand('cmd', actions[0]?.kind ?? 'ask', source, result)];
         } catch (error) {
-          outcomes = [{ id: 'cmd', kind: 'ask', state: 'failed', title: "That didn't go through", detail: `${error instanceof Error ? error.message : 'Request failed.'} Nothing was changed.`, undo: null }];
+          outcomes = [{ id: 'cmd', kind: 'ask', state: 'failed', title: "Didn't go through", detail: error instanceof Error ? error.message : 'Request failed.', undo: null }];
         }
       } else {
         outcomes = [];
@@ -218,99 +179,89 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
   const replaceOutcome = (id: string, next: QuickOutcome) =>
     setView((v) => (v.kind === 'receipts' ? { kind: 'receipts', outcomes: v.outcomes.map((o) => (o.id === id ? next : o)) } : v));
 
-  return (
-    <section ref={barRef} aria-label="AI Quick-Log" className={cx('panel relative overflow-hidden px-3.5 py-3 sm:px-4', className)}>
-      <div className="mb-2 flex flex-wrap items-center gap-x-2.5 gap-y-1">
-        <label htmlFor={inputId} className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.13em] text-accent-ink">
-          <IconSpark size={15} live /> AI Quick-Log
-        </label>
-        <span className="hidden text-[12px] text-ink-3 sm:inline">{preset.hint}</span>
-        <span className="chip ml-auto" data-tip={ctx.hasModel ? 'Your connected model reads the sentence and calls typed tools.' : 'No model connected: the deterministic grammar reads the sentence. No tokens, no cost.'}>
-          {ctx.hasModel ? (
-            <>
-              <IconCoach size={11} /> <span className="num">{coach.engine.model?.model_id ?? 'model'}</span>
-            </>
-          ) : (
-            <>
-              <CloudOff size={11} aria-hidden /> Offline grammar
-            </>
-          )}
-        </span>
-      </div>
+  const typing = text.trim() !== '';
 
+  return (
+    <section aria-label="Quick log" className={cx('relative', className)}>
       <VoicePanel voice={voice} />
 
       <form
-        className="flex flex-wrap items-stretch gap-2"
+        className="aurora-focus flex h-12 items-center gap-1 rounded-2xl pl-3.5 pr-1.5"
         onSubmit={(e) => {
           e.preventDefault();
           void logNow();
         }}
       >
-        <div className="relative min-w-[220px] flex-1">
-          <input
-            ref={inputRef}
-            id={inputId}
-            className="input !h-12 !pr-11 text-[15px]"
-            value={text}
-            placeholder={preset.placeholder}
-            autoComplete="off"
-            enterKeyHint="send"
-            onChange={(e) => {
-              setText(e.target.value);
-              setVoiceMeta(null);
-              if (view.kind === 'review') setView({ kind: 'idle' });
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && e.shiftKey) {
-                e.preventDefault();
-                stage();
-              }
-            }}
-          />
-          <MicButton voice={voice} className="absolute right-1.5 top-1.5 !h-9 !w-9" />
-        </div>
-        <button type="button" className="btn tactile h-12 flex-1 sm:flex-none" onClick={() => stage()} disabled={busy || !text.trim()} title="Build an editable plan — nothing is written (Shift+Enter)">
-          <ClipboardList size={16} /> Stage / Review
-        </button>
-        <button type="submit" className="btn btn-primary tactile h-12 flex-1 sm:flex-none" disabled={busy || !text.trim()} title="Write it now — you get a receipt with Undo (Enter)">
-          {busy ? <Loader2 size={16} className="animate-spin" /> : <ArrowUp size={16} strokeWidth={2.6} />} Log Now
+        <label htmlFor={inputId} className="shrink-0">
+          <IconSpark size={17} />
+          <span className="sr-only">Quick log</span>
+        </label>
+        <input
+          ref={inputRef}
+          id={inputId}
+          className="h-full min-w-0 flex-1 bg-transparent px-2 text-[15px] text-ink outline-none placeholder:text-ink-3"
+          value={text}
+          placeholder={preset.placeholder}
+          autoComplete="off"
+          enterKeyHint="send"
+          onChange={(e) => {
+            setText(e.target.value);
+            setVoiceMeta(null);
+            if (view.kind === 'review') setView({ kind: 'idle' });
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && e.shiftKey) {
+              e.preventDefault();
+              stage();
+            }
+          }}
+        />
+        <MicButton voice={voice} className="!h-9 !w-9 !min-h-0 shrink-0 !border-transparent" />
+        <button
+          type="submit"
+          disabled={busy || !typing}
+          aria-label="Log now"
+          title="Log now (Enter)"
+          className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-accent text-on-accent transition-[background-color,color,transform] duration-150 active:scale-95 disabled:bg-surface disabled:text-ink-3"
+        >
+          {busy ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <ArrowUp size={16} strokeWidth={2.6} aria-hidden />}
         </button>
       </form>
 
-      {/* live read-back: what the sentence will become */}
-      {view.kind === 'idle' && text.trim() && livePlan.length > 0 ? (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5" aria-live="polite">
-          <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-ink-3">Reads as</span>
-          {livePlan.map((a) => {
-            const label = describeAction(a);
-            const Icon = KIND_ICON[a.kind];
-            return (
-              <span key={a.id} className={cx('chip', a.kind === 'unsupported' || a.problem ? 'chip-dashed' : 'chip-accent')} data-tip={a.problem ?? (a.kind === 'unsupported' ? a.reason : `From “${a.source}”`)}>
-                {Icon ? <Icon size={11} /> : null}
-                {label.title}
-                {a.kind !== 'unsupported' && a.kind !== 'ask' ? <span className="num max-w-[190px] truncate font-normal opacity-80">{label.detail}</span> : null}
-              </span>
-            );
-          })}
-        </div>
-      ) : null}
-
-      {view.kind === 'idle' && !text.trim() ? (
-        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-ink-3">Try</span>
-          {preset.chips.map((chip) => (
-            <button key={chip} type="button" className="pill tactile !h-auto min-h-[30px] !py-1 text-left" onClick={() => pickChip(chip)} title="Fills the bar and stages a preview — nothing is written until you log it">
-              {chip}
-            </button>
-          ))}
+      {/* one quiet row: examples while empty; the read-back + Review once there is text */}
+      {view.kind === 'idle' ? (
+        <div className="no-scrollbar -mx-1 mt-2 flex min-h-8 items-center gap-1.5 overflow-x-auto px-1" aria-live={typing ? 'polite' : undefined}>
+          {typing ? (
+            <>
+              <button type="button" className="pill shrink-0 !min-h-8" onClick={() => stage()} disabled={busy} title="Preview before logging (Shift+Enter)">
+                Review
+              </button>
+              {livePlan.map((a) => {
+                const label = describeAction(a);
+                const Icon = KIND_ICON[a.kind];
+                const blocked = a.kind === 'unsupported' || Boolean(a.problem);
+                return (
+                  <span key={a.id} className={cx('chip !h-7 shrink-0', blocked ? 'chip-dashed' : 'chip-accent')} title={a.problem ?? (a.kind === 'unsupported' ? a.reason : undefined)}>
+                    {Icon ? <Icon size={12} /> : null}
+                    {label.title}
+                    {!blocked && a.kind !== 'ask' ? <span className="num max-w-[160px] truncate font-normal opacity-80">{label.detail}</span> : null}
+                  </span>
+                );
+              })}
+            </>
+          ) : (
+            preset.chips.map((chip) => (
+              <button key={chip} type="button" className="pill shrink-0 !min-h-8 !font-medium" onClick={() => pickChip(chip)}>
+                {chip}
+              </button>
+            ))
+          )}
         </div>
       ) : null}
 
       {view.kind === 'review' ? (
         <Review
           actions={view.actions}
-          source={view.source}
           date={ctx.date}
           busy={busy}
           onDiscard={() => setView({ kind: 'idle' })}
@@ -323,7 +274,7 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
       ) : null}
 
       {view.kind === 'receipts' ? (
-        <div className="rise mt-3 space-y-2 border-t border-line pt-3" role="status" aria-live="polite">
+        <div className="animate-enter mt-2.5 space-y-2 rounded-2xl border border-line bg-elevated p-3" role="status" aria-live="polite">
           {view.outcomes.map((o) => (
             <Receipt
               key={o.id}
@@ -342,14 +293,14 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
                     toast.push({ title: next.title, detail: next.detail ?? undefined, tone: 'ok', undo: next.undo });
                   }
                 } catch (error) {
-                  toast.fail('Nothing was logged', error);
+                  toast.fail('Nothing logged', error);
                 } finally {
                   setBusy(false);
                 }
               }}
             />
           ))}
-          <div className="flex items-center justify-between gap-2 pt-0.5">
+          <div className="flex items-center justify-between gap-2">
             <button type="button" className="btn btn-quiet btn-sm" onClick={() => coach.compose('', preset.drawerMode)}>
               <MessageCircle size={13} /> Continue in Coach
             </button>
@@ -367,7 +318,6 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
 
 function Review({
   actions,
-  source,
   date,
   busy,
   onDiscard,
@@ -375,7 +325,6 @@ function Review({
   onDone,
 }: {
   actions: QuickAction[];
-  source: string;
   date: string;
   busy: boolean;
   onDiscard: () => void;
@@ -394,11 +343,9 @@ function Review({
   }, [kept.length, onDiscard]);
 
   return (
-    <div className="rise mt-3 border-t border-line pt-3">
+    <div className="animate-enter mt-2.5 rounded-2xl border border-line bg-elevated p-3">
       <div className="mb-2 flex items-center justify-between gap-2">
-        <p className="eyebrow">
-          Staged from “<span className="normal-case tracking-normal text-ink-2">{source}</span>” · nothing written yet
-        </p>
+        <p className="eyebrow">Preview</p>
         <button type="button" className="btn btn-quiet btn-sm" onClick={onDiscard}>
           <X size={13} /> Discard
         </button>
@@ -411,9 +358,9 @@ function Review({
             const blocked = a.kind === 'unsupported' || Boolean(a.problem);
             return (
               <li key={a.id} className={cx('flex items-center gap-3 rounded-xl border px-3 py-2', blocked ? 'border-dashed border-line-strong' : 'border-line bg-surface')}>
-                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-sunk">{iconFor(a)}</span>
+                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-sunken">{iconFor(a)}</span>
                 <div className="min-w-0 flex-1">
-                  <p className="text-[13.5px] font-semibold text-ink">{label.title}</p>
+                  <p className="truncate text-[13.5px] font-semibold text-ink">{label.title}</p>
                   <p className={cx('truncate text-[12.5px]', blocked ? 'text-attn' : 'num text-ink-2')}>{a.problem ?? label.detail}</p>
                 </div>
                 <button type="button" className="btn btn-quiet btn-icon btn-sm" aria-label={`Remove ${label.title}`} onClick={() => setRemoved((s) => new Set(s).add(a.id))}>
@@ -428,19 +375,19 @@ function Review({
       {loggable.length > 0 ? (
         <button type="button" className="btn btn-primary tactile mt-2.5 w-full" disabled={busy} onClick={() => onLog(loggable)}>
           {busy ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} strokeWidth={2.6} />}
-          Log {loggable.length === 1 ? 'this' : `these ${loggable.length}`} now
+          Log {loggable.length === 1 ? 'now' : `${loggable.length} now`}
         </button>
       ) : null}
 
       {staged.map((a) =>
         a.kind === 'meal' ? (
           <div key={a.id} className="mt-3">
-            <p className="label">Meal — check the match, grams and cooked / raw basis</p>
+            <p className="label">Meal items</p>
             <StagingList initialRows={stageFromText(a.text, slot)} date={date} compact onUndo={(ref) => runUndo(ref).then(() => notifyDataChanged())} onCommitted={() => (direct.length === 0 && staged.length === 1 ? window.setTimeout(onDone, 2600) : undefined)} />
           </div>
         ) : a.kind === 'sets' ? (
           <div key={a.id} className="mt-3">
-            <p className="label">Sets — each line expands to N sets in one write</p>
+            <p className="label">Sets</p>
             <SetStaging initialLines={a.lines} />
           </div>
         ) : null,
@@ -478,16 +425,16 @@ function Receipt({ outcome, busy, onReplace, onChoose }: { outcome: QuickOutcome
 
   const tone = outcome.state === 'ok' ? 'ok' : outcome.state === 'failed' ? 'err' : 'attn';
   return (
-    <div className={cx('flex items-start gap-3 rounded-xl border px-3 py-2.5', tone === 'ok' ? 'border-ok/45 bg-surface' : tone === 'err' ? 'border-err/55 bg-surface' : 'border-dashed border-line-strong')}>
-      <span className={cx('mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full', tone === 'ok' ? 'bg-ok text-bg' : tone === 'err' ? 'bg-err text-bg' : 'bg-sunk text-ink-2')}>
-        {outcome.state === 'ok' ? <Check size={13} strokeWidth={3} /> : outcome.state === 'queued' ? <CloudOff size={12} /> : <X size={13} strokeWidth={3} />}
+    <div className={cx('flex items-start gap-3 rounded-xl border px-3 py-2.5', tone === 'ok' ? 'border-line bg-surface' : tone === 'err' ? 'border-err/40 bg-err/5' : 'border-line bg-surface/60')}>
+      <span className={cx('mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full', tone === 'ok' ? 'bg-ink text-bg' : tone === 'err' ? 'bg-err text-bg' : 'bg-sunken text-ink-2')}>
+        {outcome.state === 'ok' ? <Check size={12} strokeWidth={3} /> : outcome.state === 'queued' ? <CloudOff size={11} /> : <X size={12} strokeWidth={3} />}
       </span>
       <div className="min-w-0 flex-1">
         <p className={cx('text-[13.5px] font-semibold', undone ? 'text-ink-3 line-through' : 'text-ink')}>{outcome.title}</p>
         {outcome.detail ? <p className="mt-0.5 whitespace-pre-line text-[12.5px] leading-snug text-ink-2">{outcome.detail}</p> : null}
         {r?.warnings.length ? <p className="mt-1 text-[11.5px] text-attn">{r.warnings.map((w) => w.message).join(' ')}</p> : null}
         {r?.coach_cards?.map((card, i) => (
-          <div key={i} className="mt-2 rounded-lg border border-line bg-sunk px-2.5 py-2">
+          <div key={i} className="mt-2 rounded-lg border border-line bg-sunken px-2.5 py-2">
             <p className="text-[12px] font-semibold text-ink">{card.title}</p>
             {card.lines.map((line, j) => (
               <p key={j} className="num text-[12px] leading-snug text-ink-2">
@@ -509,14 +456,14 @@ function Receipt({ outcome, busy, onReplace, onChoose }: { outcome: QuickOutcome
                 setUndone(true);
                 notifyDataChanged();
               })
-              .catch((error: unknown) => toast.fail("Couldn't undo that", error))
+              .catch((error: unknown) => toast.fail("Couldn't undo", error))
               .finally(() => setUndoing(false));
           }}
         >
           {undoing ? <Loader2 size={13} className="animate-spin" /> : <Undo2 size={13} />} Undo
         </button>
       ) : undone ? (
-        <span className="chip shrink-0">Undone</span>
+        <span className="chip shrink-0">Reverted</span>
       ) : null}
     </div>
   );
@@ -526,12 +473,12 @@ function Receipt({ outcome, busy, onReplace, onChoose }: { outcome: QuickOutcome
 
 /**
  * A small companion for manual and bulk forms: describe the entry in words and the form fills itself.
- * Nothing is written — the caller maps the planned actions onto its own fields and the user still presses Save.
+ * It only fills fields — the caller maps the planned actions onto its form and the user still presses Save.
  */
 export function AiPrefill({
   example,
   onPlan,
-  label = 'Let AI pre-fill',
+  label = 'AI pre-fill',
   className,
 }: {
   example: string;
@@ -565,12 +512,12 @@ export function AiPrefill({
   if (!open) {
     return (
       <button type="button" className={cx('btn btn-sm tactile border-accent/50 text-accent-ink', className)} onClick={() => setOpen(true)}>
-        <IconSpark size={14} live /> {label}
+        <IconSpark size={14} /> {label}
       </button>
     );
   }
   return (
-    <div className={cx('rise w-full rounded-xl border border-accent/45 bg-accent-soft p-2', className)}>
+    <div className={cx('animate-enter w-full rounded-xl border border-accent/40 bg-accent-soft p-2', className)}>
       <VoicePanel voice={voice} />
       <form
         className="flex items-center gap-1.5"
@@ -601,11 +548,19 @@ export function AiPrefill({
       </form>
       {miss ? (
         <p className="mt-1.5 px-1 text-[12px] text-attn">
-          Couldn&apos;t place that in this form. Try: <button type="button" className="underline" onClick={() => { setText(example); apply(example); }}>{example}</button>
+          Couldn&apos;t place that. Try:{' '}
+          <button
+            type="button"
+            className="underline underline-offset-2"
+            onClick={() => {
+              setText(example);
+              apply(example);
+            }}
+          >
+            {example}
+          </button>
         </p>
-      ) : (
-        <p className="mt-1.5 px-1 text-[11.5px] text-ink-3">Fills the fields below. Nothing is saved until you press the form&apos;s own button.</p>
-      )}
+      ) : null}
     </div>
   );
 }

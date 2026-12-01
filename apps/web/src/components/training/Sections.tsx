@@ -1,13 +1,13 @@
 'use client';
 
 import { ArrowLeft, ArrowRight, Copy, Loader2, Pencil, Play, Plus, Trash2, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState, type CSSProperties } from 'react';
 import { api, notifyDataChanged, type TrainingOverviewDto } from '../../lib/client/api';
 import { daysBetween, fmt, fmtDate, fmtDuration, fmtTrim, localDate, titleCase } from '../../lib/client/format';
-import { linear, linePath, extent } from '../../lib/client/geometry';
+import { extent, linear, linePath } from '../../lib/client/geometry';
 import { useApi } from '../../lib/client/hooks';
 import { groupsForExercise, MUSCLE_LABEL, MUSCLES, muscleLoad, type Muscle } from '../../lib/client/muscles';
-import { ScrubChart } from '../charts/Scrub';
+import { pathLength, ScrubChart, useContainerWidth } from '../charts/Scrub';
 import { useCoach } from '../coach/CoachProvider';
 import { IconCoach, PR_LABEL, PrMedal, type PrFlagKind } from '../ui/CadenceIcons';
 import { Num } from '../ui/Num';
@@ -60,9 +60,9 @@ export function StartCard({ overview, onStarted }: { overview: TrainingOverviewD
   };
 
   return (
-    <div className="kinetic overflow-hidden rounded-[28px] border border-line bg-bg text-ink">
+    <div className="kinetic overflow-hidden rounded-lg border border-line bg-bg text-ink">
       <div className="grid gap-px bg-line md:grid-cols-12">
-        <div className="bg-bg px-5 py-6 sm:px-7 md:col-span-7">
+        <div className="min-w-0 bg-bg px-5 py-6 sm:px-7 md:col-span-7">
           <p className="eyebrow !text-accent">
             Next up
             {next ? (
@@ -71,25 +71,25 @@ export function StartCard({ overview, onStarted }: { overview: TrainingOverviewD
               </span>
             ) : null}
           </p>
-          <h2 className="kin mt-1 text-[64px] leading-[0.88] sm:text-[84px]">{next?.day_name ?? 'Open session'}</h2>
+          <h2 className="kin mt-1 break-words text-[42px] leading-[0.9] sm:text-[64px] md:text-[74px]">{next?.day_name ?? 'Open session'}</h2>
           <p className="mt-2 max-w-[46ch] text-[14px] leading-snug text-ink-2">
             {next
-              ? `${next.focus ?? 'No focus set'} · ${next.planned_exercise_count} exercise${next.planned_exercise_count === 1 ? '' : 's'}${next.estimated_duration_min ? ` · about ${next.estimated_duration_min} min` : ''}. The rotation moves by sequence — a rest day never skips a session.`
-              : 'No rotation is set up yet. Start an open session, or build a rotation below.'}
+              ? `${next.focus ?? 'No focus set'} · ${next.planned_exercise_count} exercise${next.planned_exercise_count === 1 ? '' : 's'}${next.estimated_duration_min ? ` · ~${next.estimated_duration_min} min` : ''}`
+              : 'Start an open session, or build a rotation below.'}
           </p>
           <div className="mt-5 flex flex-wrap gap-2">
             {next ? (
-              <button type="button" className="btn btn-primary tactile h-14 px-6 !text-[16px]" disabled={busy !== null} onClick={() => void start('next', { next_planned: true }, `${next.day_name} started`)}>
+              <button type="button" className="btn btn-primary tactile h-13 px-6 !text-[16px]" disabled={busy !== null} onClick={() => void start('next', { next_planned: true }, `${next.day_name} started`)}>
                 {busy === 'next' ? <Loader2 size={18} className="animate-spin" /> : <Play size={18} fill="currentColor" />} Start {next.day_name}
               </button>
             ) : null}
-            <button type="button" className={cx('btn tactile h-14 px-5', !next && 'btn-primary')} disabled={busy !== null} onClick={() => void start('open', { ad_hoc_title: 'Open session' }, 'Open session started')}>
+            <button type="button" className={cx('btn tactile h-13 px-5', !next && 'btn-primary')} disabled={busy !== null} onClick={() => void start('open', { ad_hoc_title: 'Open session' }, 'Open session started')}>
               {busy === 'open' ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />} Open session
             </button>
           </div>
         </div>
 
-        <div className="bg-bg px-5 py-6 sm:px-7 md:col-span-5">
+        <div className="min-w-0 bg-bg px-5 py-6 sm:px-7 md:col-span-5">
           {planned.length > 0 ? (
             <>
               <p className="eyebrow">On the plan</p>
@@ -105,18 +105,18 @@ export function StartCard({ overview, onStarted }: { overview: TrainingOverviewD
               </ol>
             </>
           ) : (
-            <p className="text-[13px] text-ink-3">No planned exercises for this day — log freely.</p>
+            <p className="text-[13px] text-ink-3">No planned exercises — log freely.</p>
           )}
           {lastDone ? (
-            <div className="mt-4 rounded-2xl border border-dashed border-line p-3">
-              <p className="eyebrow !text-[10px]">Clone previous session</p>
-              <p className="mt-1 text-[13px] text-ink-2">
+            <div className="mt-4 rounded-[4px] border border-dashed border-line p-3">
+              <p className="eyebrow !text-[10px]">Clone previous</p>
+              <p className="mt-1 truncate text-[13px] text-ink-2">
                 {lastDone.title ?? 'Session'} · {fmtDate(lastDone.local_date)} · <span className="num">{lastDone.set_count}</span> sets
               </p>
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 {[0, 2.5, 5].map((kg) => (
                   <button key={kg} type="button" data-on={overload === kg} className="pill num" onClick={() => setOverload(kg)}>
-                    {kg === 0 ? 'same load' : `+${kg} kg`}
+                    {kg === 0 ? 'same' : `+${kg} kg`}
                   </button>
                 ))}
                 <button
@@ -125,7 +125,7 @@ export function StartCard({ overview, onStarted }: { overview: TrainingOverviewD
                   disabled={busy !== null}
                   onClick={() => void start('clone', { clone_session_id: lastDone.id, overload_kg: overload }, `Cloned ${lastDone.title ?? 'session'}${overload ? ` at +${overload} kg` : ''}`)}
                 >
-                  {busy === 'clone' ? <Loader2 size={13} className="animate-spin" /> : <Copy size={13} />} Clone & start
+                  {busy === 'clone' ? <Loader2 size={13} className="animate-spin" /> : <Copy size={13} />} Clone &amp; start
                 </button>
               </div>
             </div>
@@ -149,7 +149,6 @@ export function MuscleSection({ overview, selected, onSelect }: { overview: Trai
   const recentIds = overview.recent_sessions.filter((s) => s.status === 'completed').slice(0, 5).map((s) => s.id);
   const detail = useApi(recentIds.length > 0 ? `training-recent:${recentIds.join(',')}` : null, () => Promise.all(recentIds.map((id) => api.workouts.get(id))));
 
-  // Name-matched estimate of when each group was last trained, from the last five sessions.
   const fresh = useMemo(() => {
     const out = new Map<Muscle, Freshness>();
     for (const session of [...(detail.data ?? [])].sort((a, b) => b.local_date.localeCompare(a.local_date))) {
@@ -175,46 +174,43 @@ export function MuscleSection({ overview, selected, onSelect }: { overview: Trai
     <div className="grid gap-6 lg:grid-cols-12">
       <div className="panel px-4 py-5 lg:col-span-5">
         <MuscleMap sets={load.sets} selected={selected} onSelect={onSelect} />
-        <p className="mt-3 text-center text-[11.5px] leading-snug text-ink-3">
-          Fill = working sets in the last 7 days. Tap a muscle to inspect it. A dashed outline means nothing was recorded — not that it was skipped.
-        </p>
+        <p className="mt-3 text-center text-[11.5px] text-ink-3">7-day working sets. Tap any group.</p>
       </div>
 
       <div className="lg:col-span-7">
         {sel ? (
-          <div className="panel rise px-5 py-5" key={sel}>
+          <div className="panel animate-enter px-5 py-5" key={sel}>
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="eyebrow">Inspecting</p>
-                <h3 className="display mt-0.5 text-[34px] leading-none">{MUSCLE_LABEL[sel]}</h3>
+                <h3 className="display mt-0.5 text-[30px] leading-none sm:text-[34px]">{MUSCLE_LABEL[sel]}</h3>
               </div>
               <button type="button" className="btn btn-quiet btn-icon btn-sm" aria-label="Clear the muscle filter" onClick={() => onSelect(null)}>
                 <X size={15} />
               </button>
             </div>
             <dl className="mt-4 grid grid-cols-3 gap-3">
-              <Stat label="Sets · 7 d">
+              <Stat label="Sets · 7d">
                 <Num value={load.sets[sel]} />
               </Stat>
-              <Stat label="Tonnage · 7 d">
-                <Num value={load.volume[sel]} unit="kg" unknownTip="The server did not report volume per muscle" />
+              <Stat label="Tonnage · 7d">
+                <Num value={load.volume[sel]} unit="kg" unknownTip="Primary mover volume not reported" />
               </Stat>
               <Stat label="Last trained">
-                <Num value={daysSince} unit={daysSince === 1 ? 'day ago' : 'days ago'} estimated why="Estimated by matching exercise names from your last five sessions to this muscle group" unknownTip={detail.loading ? 'Loading recent sessions…' : 'Not found in your last five sessions'} />
+                <Num value={daysSince} unit={daysSince === 1 ? 'd ago' : 'd ago'} estimated why="Matched from your last five sessions" unknownTip={detail.loading ? 'Loading…' : 'Not in last five sessions'} />
               </Stat>
             </dl>
             <p className="mt-3 text-[12.5px] leading-snug text-ink-2">
               {f ? (
                 <>
                   {fmtDate(f.date)} · {f.exercises.join(', ')}.{' '}
-                  {daysSince !== null && daysSince <= 1 ? 'Trained very recently — still recovering.' : daysSince !== null && daysSince >= 4 ? 'Four or more days out — fresh.' : 'Two to three days out — likely ready.'}
+                  {daysSince !== null && daysSince <= 1 ? 'Recovering.' : daysSince !== null && daysSince >= 4 ? 'Fresh.' : 'Likely ready.'}
                 </>
               ) : detail.error ? (
-                'Recent sessions could not be loaded, so freshness is unknown.'
+                'Recent sessions unavailable.'
               ) : (
-                'No name-matched exercise in the sessions on hand, so freshness is unknown rather than assumed.'
-              )}{' '}
-              Tonnage is attributed by the server to each exercise&apos;s primary movers.
+                'No matching exercise in last five sessions.'
+              )}
             </p>
             <div className="mt-4 flex flex-wrap gap-2">
               <button
@@ -233,7 +229,6 @@ export function MuscleSection({ overview, selected, onSelect }: { overview: Trai
                 Build a {MUSCLE_LABEL[sel].toLowerCase()} finisher
               </button>
             </div>
-            <p className="mt-3 text-[11.5px] text-ink-3">The trophy shelf below is filtered to {MUSCLE_LABEL[sel].toLowerCase()} while this is selected.</p>
           </div>
         ) : (
           <div>
@@ -243,9 +238,12 @@ export function MuscleSection({ overview, selected, onSelect }: { overview: Trai
                 .map((m) => (
                   <li key={m}>
                     <button type="button" className="tactile flex w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left hover:bg-surface" onClick={() => onSelect(m)}>
-                      <span className="w-[92px] shrink-0 text-[13.5px] font-medium">{MUSCLE_LABEL[m]}</span>
-                      <span className="relative h-2.5 flex-1 overflow-hidden rounded-full bg-sunk">
-                        <span className="absolute inset-y-0 left-0 rounded-full bg-accent transition-[width] duration-500" style={{ width: `${(load.sets[m] / max) * 100}%` }} />
+                      <span className="w-[88px] shrink-0 text-[13.5px] font-medium sm:w-[92px]">{MUSCLE_LABEL[m]}</span>
+                      <span className="relative h-2.5 flex-1 overflow-hidden rounded-full bg-sunken">
+                        <span
+                          className="absolute inset-0 origin-left rounded-full bg-accent transition-transform duration-500 ease-out"
+                          style={{ transform: `scaleX(${Math.min(1, load.sets[m] / max)})` }}
+                        />
                       </span>
                       <span className="num w-[58px] shrink-0 text-right text-[13px] text-ink-2">
                         {load.sets[m]} <span className="text-[10.5px] text-ink-3">sets</span>
@@ -255,8 +253,8 @@ export function MuscleSection({ overview, selected, onSelect }: { overview: Trai
                 ))}
             </ul>
             <p className="mt-3 text-[12px] leading-snug text-ink-3">
-              <span className="num">{total}</span> working sets across the map this week
-              {load.other.length > 0 ? ` · also recorded: ${load.other.map(([k, n]) => `${k.replace(/_/g, ' ')} ${n}`).join(', ')}` : ''}.
+              <span className="num">{total}</span> working sets this week
+              {load.other.length > 0 ? ` · ${load.other.map(([k, n]) => `${k.replace(/_/g, ' ')} ${n}`).join(', ')}` : ''}.
             </p>
           </div>
         )}
@@ -267,9 +265,9 @@ export function MuscleSection({ overview, selected, onSelect }: { overview: Trai
 
 function Stat({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div>
+    <div className="min-w-0">
       <dt className="eyebrow !text-[10px]">{label}</dt>
-      <dd className="mt-1 text-[24px] font-semibold leading-none text-ink">{children}</dd>
+      <dd className="mt-1 text-[20px] font-semibold leading-none text-ink sm:text-[24px]">{children}</dd>
     </div>
   );
 }
@@ -309,13 +307,15 @@ export function CyclePlanner({ overview, onStarted }: { overview: TrainingOvervi
   if (!template) {
     return (
       <>
-        <EmptyState title="No rotation yet">
-          A rotation is a sequence of sessions spread over a span of days — six sessions over fourteen days, for example. It advances when you finish a session, so a missed day never skips one.
-          <span className="mt-3 block">
+        <EmptyState
+          title="No rotation yet"
+          action={
             <button type="button" className="btn btn-primary" onClick={() => setEditing(true)}>
               <Plus size={15} /> Build a rotation
             </button>
-          </span>
+          }
+        >
+          A sequence of sessions over a span of days. Advances on completion.
         </EmptyState>
         <RotationEditor open={editing} onClose={() => setEditing(false)} template={null} />
       </>
@@ -330,7 +330,7 @@ export function CyclePlanner({ overview, onStarted }: { overview: TrainingOvervi
           next={template.next_cycle_position}
           picked={picked}
           onPick={(p) => setPicked(p === picked ? null : p)}
-          size={250}
+          size={240}
           center={
             <>
               <span className="num text-[30px] font-semibold leading-none text-ink">
@@ -341,16 +341,16 @@ export function CyclePlanner({ overview, onStarted }: { overview: TrainingOvervi
             </>
           }
         />
-        <p className="mt-2 text-center text-[11.5px] text-ink-3">Tap a segment to inspect or start that day.</p>
+        <p className="mt-2 text-center text-[11.5px] text-ink-3">Tap a segment to inspect.</p>
       </div>
 
-      <div className="md:col-span-7">
+      <div className="min-w-0 md:col-span-7">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <div>
+          <div className="min-w-0">
             <p className="eyebrow">
               {template.name} · cycle <span className="num">{template.cycle_number}</span>
             </p>
-            <h3 className="display mt-0.5 text-[30px] leading-none">
+            <h3 className="display mt-0.5 text-[28px] leading-none sm:text-[30px]">
               {day ? (
                 <>
                   <span className="num text-ink-3">{day.cycle_position}.</span> {day.name}
@@ -368,8 +368,8 @@ export function CyclePlanner({ overview, onStarted }: { overview: TrainingOvervi
           <>
             <p className="mt-1.5 text-[13.5px] text-ink-2">
               {day.focus ?? 'No focus set'}
-              {day.estimated_duration_min ? ` · about ${day.estimated_duration_min} min` : ''}
-              {isNext ? ' · next in sequence' : day.cycle_position < template.next_cycle_position ? ' · done this cycle' : ' · later this cycle'}
+              {day.estimated_duration_min ? ` · ~${day.estimated_duration_min} min` : ''}
+              {isNext ? ' · next' : day.cycle_position < template.next_cycle_position ? ' · done' : ' · upcoming'}
             </p>
             {plannedOf(day).length > 0 ? (
               <ul className="mt-3 flex flex-wrap gap-1.5">
@@ -417,12 +417,12 @@ export function CyclePlanner({ overview, onStarted }: { overview: TrainingOvervi
             </div>
           </>
         ) : null}
-        <p className="mt-4 border-t border-line pt-3 text-[12px] leading-snug text-ink-3">
+        <p className="mt-4 border-t border-line pt-3 text-[12px] text-ink-3">
           {template.drift_policy === 'sequence_preserving'
-            ? 'Sequence-preserving: the wheel only turns when a session is finished. Travel, illness and rest days stretch the cycle; they never drop a session.'
+            ? 'Advances on completion.'
             : template.drift_policy === 'calendar_locked'
-              ? 'Calendar-locked: sessions belong to fixed days of the span.'
-              : 'Catch-up window: a missed session can be made up within a few days before the cycle moves on.'}
+              ? 'Calendar-locked schedule.'
+              : 'Catch-up window enabled.'}
         </p>
       </div>
       <RotationEditor open={editing} onClose={() => setEditing(false)} template={template} />
@@ -462,7 +462,6 @@ function RotationForm({ template, onClose }: { template: Template | null; onClos
     const payloadDays = days.map((d) => ({
       name: d.name.trim(),
       focus: d.focus.trim() || null,
-      // Planned exercises ride along untouched so renaming a day never wipes its plan.
       ...(d.source ? { planned_exercises: d.source.planned_exercises, estimated_duration_min: d.source.estimated_duration_min, day_offset: d.source.day_offset } : {}),
     }));
     try {
@@ -486,39 +485,61 @@ function RotationForm({ template, onClose }: { template: Template | null; onClos
             <input className="input" value={name} maxLength={120} onChange={(e) => setName(e.target.value)} />
           </Field>
         </div>
-        <Field label="Span (days)" hint={template ? 'Fixed once created' : undefined}>
+        <Field label="Span (days)" hint={template ? 'Fixed' : undefined}>
           <input className="input input-num" inputMode="numeric" value={span} disabled={template !== null} onChange={(e) => setSpan(Math.max(1, Math.min(56, Number(e.target.value.replace(/\D/g, '')) || 1)))} />
         </Field>
       </div>
 
       <div>
-        <div className="mb-2 flex items-center justify-between">
+        <div className="mb-2 flex items-center justify-between gap-2">
           <span className="label !mb-0">
-            Sessions, in order · <span className="num">{days.length}</span> over <span className="num">{span}</span> days
+            Sessions · <span className="num">{days.length}</span> / <span className="num">{span}</span> days
           </span>
           <button type="button" className="btn btn-quiet btn-sm" disabled={days.length >= Math.min(28, span)} onClick={() => setDays((list) => [...list, { name: `Session ${list.length + 1}`, focus: '', source: null }])}>
             <Plus size={13} /> Add session
           </button>
         </div>
-        <ol className="space-y-2">
+        <ol className="space-y-2.5 sm:space-y-2">
           {days.map((d, i) => (
-            <li key={i} className="flex items-center gap-2">
-              <span className="num w-5 shrink-0 text-[12px] text-ink-3">{i + 1}</span>
-              <input className="input input-sm !w-[34%]" aria-label={`Session ${i + 1} name`} value={d.name} maxLength={80} onChange={(e) => setDays((list) => list.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
-              <input className="input input-sm min-w-0 flex-1" aria-label={`Session ${i + 1} focus`} placeholder="Focus" value={d.focus} maxLength={120} onChange={(e) => setDays((list) => list.map((x, j) => (j === i ? { ...x, focus: e.target.value } : x)))} />
-              <button type="button" className="btn btn-quiet btn-icon btn-sm shrink-0" aria-label={`Remove session ${i + 1}`} disabled={days.length <= 1} onClick={() => setDays((list) => list.filter((_, j) => j !== i))}>
+            <li key={i} className="grid grid-cols-[20px_1fr_auto] items-start gap-2 sm:flex sm:items-center">
+              <span className="num pt-2 text-[12px] text-ink-3 sm:w-5 sm:shrink-0 sm:pt-0">{i + 1}</span>
+              <div className="grid min-w-0 flex-1 grid-cols-1 gap-1.5 sm:grid-cols-[36%_1fr] sm:gap-2">
+                <input
+                  className="input input-sm"
+                  aria-label={`Session ${i + 1} name`}
+                  placeholder="Session name"
+                  value={d.name}
+                  maxLength={80}
+                  onChange={(e) => setDays((list) => list.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))}
+                />
+                <input
+                  className="input input-sm min-w-0"
+                  aria-label={`Session ${i + 1} focus`}
+                  placeholder="Focus"
+                  value={d.focus}
+                  maxLength={120}
+                  onChange={(e) => setDays((list) => list.map((x, j) => (j === i ? { ...x, focus: e.target.value } : x)))}
+                />
+              </div>
+              <button
+                type="button"
+                className="btn btn-quiet btn-icon btn-sm shrink-0"
+                aria-label={`Remove session ${i + 1}`}
+                disabled={days.length <= 1}
+                onClick={() => setDays((list) => list.filter((_, j) => j !== i))}
+              >
                 <Trash2 size={13} />
               </button>
             </li>
           ))}
         </ol>
-        {days.length > span ? <p className="mt-2 text-[12px] text-attn">A rotation cannot hold more sessions than days in its span.</p> : null}
+        {days.length > span ? <p className="mt-2 text-[12px] text-attn">Sessions cannot exceed days in span.</p> : null}
       </div>
       {error ? <InlineError error={error} /> : null}
       <button type="button" className="btn btn-primary btn-lg w-full" disabled={!valid || busy} onClick={() => void save()}>
         {busy ? <Loader2 size={16} className="animate-spin" /> : null} {template ? 'Save rotation' : 'Create rotation'}
       </button>
-      <p className="text-[12px] leading-snug text-ink-3">Planned exercises on existing sessions are kept. The rotation advances when a session is finished, never by the calendar.</p>
+      <p className="text-[12px] text-ink-3">Existing planned exercises stay intact.</p>
     </div>
   );
 }
@@ -543,8 +564,8 @@ export function TrophyShelf({ overview, filter }: { overview: TrainingOverviewDt
   }, [overview.personal_records, overview.e1rm_trends]);
 
   const shown = filter ? groups.filter((g) => groupsForExercise(g.name).includes(filter)) : groups;
-  if (groups.length === 0) return <EmptyState title="The shelf is empty — for now">Personal records appear here the moment a set beats your best e1RM, load, reps at a load, or volume.</EmptyState>;
-  if (shown.length === 0) return <EmptyState title={`No records matched to ${filter ? MUSCLE_LABEL[filter].toLowerCase() : 'this filter'}`}>Matching is by exercise name. Clear the muscle selection to see every trophy.</EmptyState>;
+  if (groups.length === 0) return <EmptyState title="No personal records yet">Beat your best e1RM, load, reps, or volume to earn a mark.</EmptyState>;
+  if (shown.length === 0) return <EmptyState title={`No records for ${filter ? MUSCLE_LABEL[filter].toLowerCase() : 'this filter'}`}>Clear the muscle filter to view all trophies.</EmptyState>;
 
   return (
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -552,7 +573,7 @@ export function TrophyShelf({ overview, filter }: { overview: TrainingOverviewDt
         const trend = overview.e1rm_trends?.find((t) => t.exercise_id === g.id)?.points ?? [];
         const best = g.records.find((r) => r.flag === 'e1rm') ?? g.records[0];
         return (
-          <article key={g.id} className="panel tactile px-4 py-4">
+          <article key={g.id} className="panel tactile min-w-0 px-4 py-4">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <h4 className="truncate text-[14.5px] font-semibold text-ink">{g.name}</h4>
@@ -561,14 +582,14 @@ export function TrophyShelf({ overview, filter }: { overview: TrainingOverviewDt
               <div className="flex shrink-0 -space-x-1">
                 {FLAG_ORDER.filter((flag) => g.records.some((r) => r.flag === flag)).map((flag) => (
                   <span key={flag} title={PR_LABEL[flag]}>
-                    <PrMedal flag={flag} size={24} live />
+                    <PrMedal flag={flag} size={24} active />
                   </span>
                 ))}
               </div>
             </div>
             {best ? (
               <p className="mt-2 text-[26px] font-semibold leading-none text-ink">
-                <Num value={best.value} decimals={best.unit === 'reps' ? 0 : 1} unit={best.unit} estimated={best.flag === 'e1rm'} why="Estimated one-rep max (Epley) from the best set" />
+                <Num value={best.value} decimals={best.unit === 'reps' ? 0 : 1} unit={best.unit} estimated={best.flag === 'e1rm'} why="Estimated one-rep max (Epley)" />
                 <span className="ml-2 text-[11px] font-medium uppercase tracking-[0.1em] text-ink-3">{PR_LABEL[best.flag]}</span>
               </p>
             ) : null}
@@ -592,25 +613,30 @@ export function TrophyShelf({ overview, filter }: { overview: TrainingOverviewDt
 }
 
 function E1rmSpark({ points, name }: { points: readonly { date: string; e1rm_kg: number }[]; name: string }) {
-  const W = 240;
-  const H = 54;
+  const gradId = useId();
+  const [wrapRef, measuredW] = useContainerWidth<HTMLDivElement>(240);
+  const W = Math.max(160, measuredW);
+  const H = 56;
   if (points.length < 2) {
-    return <p className="mt-3 border-t border-dashed border-line pt-2 text-[11.5px] text-ink-3">{points.length === 1 ? 'One data point so far — a trend needs two sessions.' : 'No e1RM history yet.'}</p>;
+    return <p className="mt-3 border-t border-dashed border-line pt-2 text-[11.5px] text-ink-3">{points.length === 1 ? 'Needs two sessions for a trend.' : 'No e1RM history yet.'}</p>;
   }
   const [lo, hi] = extent(points.map((p) => p.e1rm_kg), 0.18, 1);
   const x = linear([0, points.length - 1], [6, W - 6]);
-  const y = linear([lo, hi], [H - 7, 7]);
+  const y = linear([lo, hi], [H - 8, 8]);
   const pts = points.map((p, i) => ({ x: x(i), y: y(p.e1rm_kg) }));
+  const line = linePath(pts);
+  const area = `${line} L ${pts[pts.length - 1]!.x.toFixed(2)} ${(H - 4).toFixed(2)} L ${pts[0]!.x.toFixed(2)} ${(H - 4).toFixed(2)} Z`;
+  const len = pathLength(pts);
   const first = points[0];
   const last = points[points.length - 1];
   return (
-    <div className="mt-3">
+    <div ref={wrapRef} className="mt-3">
       <ScrubChart
         width={W}
         height={H}
         xs={pts.map((p) => p.x)}
         label={`${name} estimated one-rep max over ${points.length} sessions`}
-        tipY={-34}
+        tipY={-38}
         tip={(i) => {
           const p = points[i];
           return p ? (
@@ -622,11 +648,35 @@ function E1rmSpark({ points, name }: { points: readonly { date: string; e1rm_kg:
       >
         {(active) => (
           <>
-            <path d={linePath(pts)} fill="none" stroke="var(--gold)" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+            <defs>
+              <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="var(--gold)" stopOpacity="0.2" />
+                <stop offset="100%" stopColor="var(--gold)" stopOpacity="0" />
+              </linearGradient>
+            </defs>
+            <path d={area} fill={`url(#${gradId})`} />
+            {active !== null && pts[active] ? <line x1={pts[active].x} x2={pts[active].x} y1={2} y2={H - 2} stroke="var(--ink-3)" strokeWidth={0.9} strokeDasharray="2 3" /> : null}
+            <path
+              className="arc-draw"
+              d={line}
+              fill="none"
+              stroke="var(--gold)"
+              strokeWidth={2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeDasharray={`${len} ${len}`}
+              strokeDashoffset={0}
+              style={{ ['--len' as string]: len } as CSSProperties}
+            />
             {pts.map((p, i) => (
-              <circle key={i} cx={p.x} cy={p.y} r={active === i ? 4.4 : 2.6} fill={active === i ? 'var(--gold)' : 'var(--bg)'} stroke="var(--gold)" strokeWidth={1.5} style={{ transition: 'r 160ms var(--ease-bounce)' }} />
+              <circle key={i} cx={p.x} cy={p.y} r={2.4} fill="var(--elevated)" stroke="var(--gold)" strokeWidth={1.4} />
             ))}
-            {active !== null && pts[active] ? <line x1={pts[active].x} x2={pts[active].x} y1={2} y2={H - 2} stroke="var(--ink-3)" strokeWidth={0.8} strokeDasharray="2 3" /> : null}
+            {active !== null && pts[active] ? (
+              <g>
+                <circle cx={pts[active].x} cy={pts[active].y} r={8} fill="var(--gold)" opacity={0.22} />
+                <circle cx={pts[active].x} cy={pts[active].y} r={3.8} fill="var(--gold)" stroke="var(--elevated)" strokeWidth={1.5} />
+              </g>
+            ) : null}
           </>
         )}
       </ScrubChart>
@@ -635,7 +685,7 @@ function E1rmSpark({ points, name }: { points: readonly { date: string; e1rm_kg:
           <span>{fmtDate(first.date)}</span>
           <span className="num">
             {last.e1rm_kg >= first.e1rm_kg ? '+' : '−'}
-            {fmtTrim(Math.abs(last.e1rm_kg - first.e1rm_kg), 1)} kg e1RM
+            {fmtTrim(Math.abs(last.e1rm_kg - first.e1rm_kg), 1)} kg
           </span>
           <span>{fmtDate(last.date)}</span>
         </p>
@@ -647,30 +697,36 @@ function E1rmSpark({ points, name }: { points: readonly { date: string; e1rm_kg:
 // ─────────────────────────────────────────────────────────────── recent sessions
 
 export function RecentSessions({ overview }: { overview: TrainingOverviewDto }) {
-  if (overview.recent_sessions.length === 0) return <EmptyState title="No sessions yet">Finished sessions land here with their sets, volume and records.</EmptyState>;
+  if (overview.recent_sessions.length === 0) return <EmptyState title="No sessions yet">Finished sessions appear here.</EmptyState>;
   return (
     <ul className="divide-y divide-line border-y border-line">
       {overview.recent_sessions.map((s) => (
-        <li key={s.id} className="flex flex-wrap items-center gap-x-5 gap-y-1 py-2.5">
-          <span className="num w-[88px] shrink-0 text-[12.5px] text-ink-3">{fmtDate(s.local_date)}</span>
-          <span className="min-w-0 flex-1 truncate text-[14.5px] font-semibold text-ink">
-            {s.title ?? 'Session'}
-            {s.status !== 'completed' ? <span className="chip chip-dashed ml-2 align-middle">{s.status.replace(/_/g, ' ')}</span> : null}
-          </span>
-          <span className="num text-[13px] text-ink-2">
-            {s.set_count} <span className="text-[10.5px] text-ink-3">sets</span>
-          </span>
-          <span className="num text-[13px] text-ink-2">
-            {fmt(s.volume_kg)} <span className="text-[10.5px] text-ink-3">kg</span>
-          </span>
-          <span className="num w-[62px] text-right text-[13px] text-ink-2">{s.duration_s ? fmtDuration(s.duration_s) : <Num value={null} unknownTip="No duration recorded" />}</span>
-          {s.pr_count > 0 ? (
-            <span className="chip chip-gold num">
-              <PrMedal flag="e1rm" size={13} /> {s.pr_count}
+        <li key={s.id} className="flex flex-col gap-1.5 py-3 sm:flex-row sm:items-center sm:gap-x-5 sm:py-2.5">
+          <div className="flex min-w-0 flex-1 items-baseline justify-between gap-3 sm:items-center sm:justify-start sm:gap-5">
+            <span className="num order-2 shrink-0 text-[12px] text-ink-3 sm:order-1 sm:w-[88px] sm:text-[12.5px]">{fmtDate(s.local_date)}</span>
+            <span className="order-1 min-w-0 flex-1 truncate text-[14.5px] font-semibold text-ink sm:order-2">
+              {s.title ?? 'Session'}
+              {s.status !== 'completed' ? <span className="chip chip-dashed ml-2 align-middle">{s.status.replace(/_/g, ' ')}</span> : null}
             </span>
-          ) : (
-            <span className="w-[46px]" aria-hidden />
-          )}
+          </div>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 sm:shrink-0 sm:gap-x-5">
+            <span className="num text-[12.5px] text-ink-2 sm:text-[13px]">
+              {s.set_count} <span className="text-[10.5px] text-ink-3">sets</span>
+            </span>
+            <span className="num text-[12.5px] text-ink-2 sm:text-[13px]">
+              {fmt(s.volume_kg)} <span className="text-[10.5px] text-ink-3">kg</span>
+            </span>
+            <span className="num text-[12.5px] text-ink-2 sm:w-[62px] sm:text-right sm:text-[13px]">
+              {s.duration_s ? fmtDuration(s.duration_s) : <Num value={null} unknownTip="No duration recorded" />}
+            </span>
+            {s.pr_count > 0 ? (
+              <span className="chip chip-gold num">
+                <PrMedal flag="e1rm" size={13} /> {s.pr_count}
+              </span>
+            ) : (
+              <span className="hidden sm:inline-block sm:w-[46px]" aria-hidden />
+            )}
+          </div>
         </li>
       ))}
     </ul>

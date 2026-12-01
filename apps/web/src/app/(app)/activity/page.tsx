@@ -14,11 +14,11 @@ type Channel = 'all' | 'manual' | 'agent' | 'mcp' | 'system';
 type InboxFilter = 'open' | 'all';
 
 const CHANNELS: { value: Channel; label: string; tip: string }[] = [
-  { value: 'all', label: 'All', tip: 'Every write, whoever made it' },
-  { value: 'manual', label: 'Manual', tip: 'Typed or tapped by you in the app' },
-  { value: 'agent', label: 'AI Coach', tip: 'Written by the Coach on your instruction' },
-  { value: 'mcp', label: 'MCP', tip: 'Written by a connected app through MCP' },
-  { value: 'system', label: 'System', tip: 'Scheduled or automatic changes' },
+  { value: 'all', label: 'All', tip: 'Every channel' },
+  { value: 'manual', label: 'Manual', tip: 'Logged directly in the app' },
+  { value: 'agent', label: 'AI Coach', tip: 'Written by Coach' },
+  { value: 'mcp', label: 'MCP', tip: 'Written by a connected app' },
+  { value: 'system', label: 'System', tip: 'Scheduled or automatic' },
 ];
 const TONE: Record<Exclude<Channel, 'all'>, string> = { manual: 'var(--ink-2)', agent: 'var(--accent)', mcp: 'var(--gold)', system: 'var(--line-strong)' };
 const PAGE = 60;
@@ -31,7 +31,6 @@ export default function ActivityPage() {
   const [inboxFilter, setInboxFilter] = useState<InboxFilter>('open');
   const receipts = useApi(`activity:${channel}`, (signal) => api.activity.list({ limit: PAGE, ...(channel !== 'all' ? { channel } : {}) }, signal));
   const inbox = useApi('inbox', (signal) => api.inbox.list(signal));
-  // Older pages are appended per channel; a refetch of the first page (after any write) keeps them.
   const [older, setOlder] = useState<{ channel: Channel; items: ActivityItemDto[]; done: boolean } | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
 
@@ -84,17 +83,30 @@ export default function ActivityPage() {
             Every change, <span className="display-italic">on the record</span>.
           </>
         }
-        lede="Who wrote what, through which door, and when — with one-tap undo while the window is open. Nothing the Coach or a connected app does is hidden from this list."
+        lede="Audit log of every change, with quick Undo."
       />
 
       <div className="grid gap-10 lg:grid-cols-12">
-        <section aria-label="Receipts" className="lg:col-span-7 xl:col-span-8">
+        <section aria-label="Receipts" className="min-w-0 lg:col-span-7 xl:col-span-8">
           <SectionHead
             index="01"
             title="Receipts"
-            sub="Tap a receipt for the full audit detail."
-            aside={<Segmented label="Filter by channel" size="sm" value={channel} onChange={setChannel} options={CHANNELS.map((c) => ({ value: c.value, label: c.label, tip: c.tip }))} />}
+            aside={
+              <div className="hidden xl:block">
+                <Segmented label="Filter by channel" size="sm" value={channel} onChange={setChannel} options={CHANNELS.map((c) => ({ value: c.value, label: c.label, tip: c.tip }))} />
+              </div>
+            }
           />
+          <div className="no-scrollbar -mx-1 mb-4 overflow-x-auto px-1 xl:hidden">
+            <Segmented
+              label="Filter by channel"
+              size="sm"
+              className="!flex-nowrap [&_.seg-opt]:!min-h-[36px]"
+              value={channel}
+              onChange={setChannel}
+              options={CHANNELS.map((c) => ({ value: c.value, label: c.label, tip: c.tip }))}
+            />
+          </div>
 
           {items.length > 0 && channel === 'all' ? (
             <div className="mb-4">
@@ -108,7 +120,7 @@ export default function ActivityPage() {
                     {c.label} <span className="num text-ink-2">{mix[c.value as Exclude<Channel, 'all'>]}</span>
                   </span>
                 ))}
-                <span className="ml-auto">of the {items.length} loaded</span>
+                <span className="ml-auto num">{items.length} loaded</span>
               </p>
             </div>
           ) : null}
@@ -118,14 +130,14 @@ export default function ActivityPage() {
           ) : receipts.data === null ? (
             <LoadError error={receipts.error} what="your receipts" onRetry={receipts.reload} />
           ) : items.length === 0 ? (
-            <EmptyState title={channel === 'all' ? 'No receipts yet' : `Nothing written via ${CHANNELS.find((c) => c.value === channel)?.label}`}>
-              {channel === 'all' ? 'Log anything — a meal, a set, a weigh-in — and its receipt lands here.' : 'Switch back to All to see every channel.'}
+            <EmptyState title={channel === 'all' ? 'No receipts yet' : `Nothing via ${CHANNELS.find((c) => c.value === channel)?.label}`}>
+              {channel === 'all' ? 'Logged meals, sets, and weigh-ins appear here.' : 'Switch back to All to see every channel.'}
             </EmptyState>
           ) : (
             <div className={receipts.loading ? 'opacity-70 transition-opacity' : 'transition-opacity'}>
               {groups.map(([day, list]) => (
                 <div key={day} className="mb-6">
-                  <h3 className="sticky top-[60px] z-[1] -mx-1 flex items-baseline justify-between bg-bg/90 px-1 py-1.5 backdrop-blur">
+                  <h3 className="sticky top-[56px] z-[1] -mx-1 flex items-baseline justify-between bg-bg/92 px-1 py-1.5 backdrop-blur">
                     <span className="text-[13px] font-semibold text-ink">{day === today ? 'Today' : fmtDate(day, { year: day.slice(0, 4) !== today.slice(0, 4) })}</span>
                     <span className="num text-[11px] text-ink-3">{list.length}</span>
                   </h3>
@@ -137,7 +149,7 @@ export default function ActivityPage() {
                 </div>
               ))}
               {exhausted ? (
-                <p className="py-3 text-center text-[12px] text-ink-3">That&apos;s the whole record{channel !== 'all' ? ' for this channel' : ''}.</p>
+                <p className="py-3 text-center text-[12px] text-ink-3">End of record.</p>
               ) : (
                 <div className="flex justify-center py-2">
                   <button type="button" className="btn tactile" disabled={loadingMore} onClick={() => void loadMore()}>
@@ -149,11 +161,10 @@ export default function ActivityPage() {
           )}
         </section>
 
-        <section aria-label="Inbox" className="lg:col-span-5 xl:col-span-4">
+        <section aria-label="Inbox" className="min-w-0 lg:col-span-5 xl:col-span-4">
           <SectionHead
             index="02"
             title="Inbox"
-            sub="Each item says why it is here."
             aside={
               <Segmented
                 label="Inbox filter"
@@ -173,7 +184,7 @@ export default function ActivityPage() {
             <LoadError error={inbox.error} what="your inbox" onRetry={inbox.reload} compact />
           ) : inboxItems.length === 0 ? (
             <EmptyState title={inboxFilter === 'open' ? 'Nothing needs you' : 'Inbox is empty'}>
-              {inboxFilter === 'open' ? 'Proposals, questions and digests appear here when there is one — never as a nag.' : 'Nothing has been sent to this inbox yet.'}
+              Proposals and digests appear here.
             </EmptyState>
           ) : (
             <ul>

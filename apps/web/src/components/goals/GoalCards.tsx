@@ -8,7 +8,6 @@ import { fmt, fmtDate, fmtRelative, fmtTrim, signed, titleCase } from '../../lib
 import { ChannelBadge } from '../activity/Receipts';
 import { useCoach } from '../coach/CoachProvider';
 import { IconSpark } from '../ui/CadenceIcons';
-import { celebrateFrom } from '../ui/Celebrate';
 import { useToast } from '../ui/Toast';
 import { cx, InlineError, Meter } from '../ui/kit';
 
@@ -24,12 +23,12 @@ const KIND_LABEL: Record<GoalDto['kind'], string> = {
 const FIELD: Record<string, { label: string; unit: string; decimals: number }> = {
   energy_kcal: { label: 'Energy', unit: 'kcal', decimals: 0 },
   protein_g: { label: 'Protein', unit: 'g', decimals: 0 },
-  carbohydrate_g: { label: 'Carbohydrate', unit: 'g', decimals: 0 },
+  carbohydrate_g: { label: 'Carbs', unit: 'g', decimals: 0 },
   fat_g: { label: 'Fat', unit: 'g', decimals: 0 },
-  fiber_g: { label: 'Fibre', unit: 'g', decimals: 0 },
+  fiber_g: { label: 'Fiber', unit: 'g', decimals: 0 },
   target_weight_kg: { label: 'Target weight', unit: 'kg', decimals: 1 },
-  target_rate_kg_per_week: { label: 'Rate', unit: 'kg/week', decimals: 2 },
-  sessions_per_week: { label: 'Sessions', unit: '/ week', decimals: 0 },
+  target_rate_kg_per_week: { label: 'Rate', unit: 'kg/wk', decimals: 2 },
+  sessions_per_week: { label: 'Sessions', unit: '/wk', decimals: 0 },
 };
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -38,13 +37,13 @@ const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFi
 export function goalParts(g: GoalDto): string[] {
   const parts: string[] = [];
   if (g.target_weight_kg !== null) parts.push(`${fmtTrim(g.target_weight_kg, 1)} kg`);
-  if (g.target_rate_kg_per_week !== null) parts.push(`${signed(g.target_rate_kg_per_week, 2)} kg/week`);
+  if (g.target_rate_kg_per_week !== null) parts.push(`${signed(g.target_rate_kg_per_week, 2)} kg/wk`);
   if (g.energy_kcal !== null) parts.push(`${fmt(g.energy_kcal)} kcal`);
   if (g.protein_g !== null) parts.push(`P ${fmt(g.protein_g)} g`);
   if (g.carbohydrate_g !== null) parts.push(`C ${fmt(g.carbohydrate_g)} g`);
   if (g.fat_g !== null) parts.push(`F ${fmt(g.fat_g)} g`);
-  if (g.fiber_g !== null) parts.push(`fibre ${fmt(g.fiber_g)} g`);
-  if (g.sessions_per_week !== null) parts.push(`${g.sessions_per_week} sessions / week`);
+  if (g.fiber_g !== null) parts.push(`fiber ${fmt(g.fiber_g)} g`);
+  if (g.sessions_per_week !== null) parts.push(`${g.sessions_per_week} sessions / wk`);
   const metric = typeof g.target.metric === 'string' ? g.target.metric : null;
   if (metric) {
     const value = num(g.target.target_value) ?? num(g.target.target_cm) ?? num(g.target.target_pct);
@@ -58,7 +57,6 @@ const channelOf = (by: GoalDto['proposed_by']) => (by === 'agent' ? 'agent' : by
 
 // ─────────────────────────────────────────────────────────────── proposals
 
-/** Pending proposals: what would change, why, any safety notes — and nothing applies until you accept. */
 export function Proposals({ proposals, highlight }: { proposals: Proposal[]; highlight: string | null }) {
   return (
     <ul className="space-y-4">
@@ -73,7 +71,6 @@ function ProposalCard({ proposal: p, highlighted }: { proposal: Proposal; highli
   const toast = useToast();
   const coach = useCoach();
   const ref = useRef<HTMLLIElement>(null);
-  const acceptRef = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState<'accept' | 'reject' | null>(null);
   const [error, setError] = useState<unknown>(null);
 
@@ -95,11 +92,10 @@ function ProposalCard({ proposal: p, highlighted }: { proposal: Proposal; highli
     setError(null);
     try {
       await api.goals.decide(p.id, decision);
-      if (decision === 'accept') celebrateFrom(acceptRef.current, { tone: 'gold', label: 'Goal accepted' });
       notifyDataChanged();
       toast.push({
         title: decision === 'accept' ? `${KIND_LABEL[p.kind]} updated` : 'Proposal declined',
-        detail: decision === 'accept' ? `In effect from ${fmtDate(p.effective_from)}` : 'Your current goal is unchanged',
+        detail: decision === 'accept' ? `In effect from ${fmtDate(p.effective_from)}` : 'Current goal unchanged',
         tone: 'ok',
       });
     } catch (cause) {
@@ -109,40 +105,36 @@ function ProposalCard({ proposal: p, highlighted }: { proposal: Proposal; highli
   };
 
   return (
-    <li ref={ref} className={cx('panel scroll-mt-28 px-5 py-5 transition-shadow', highlighted && 'ring-2 ring-accent')}>
+    <li ref={ref} className={cx('panel scroll-mt-28 px-4 py-5 transition-shadow sm:px-5', highlighted && 'ring-2 ring-accent')}>
       <div className="flex flex-wrap items-center gap-2">
         <ChannelBadge channel={channelOf(p.proposed_by)} />
-        <span className="chip chip-attn">Needs your decision</span>
+        <span className="chip chip-attn">Needs review</span>
         <span className="ml-auto text-[11.5px] text-ink-3">
-          proposed {fmtRelative(p.created_at)} · would start {fmtDate(p.effective_from)}
+          {fmtRelative(p.created_at)} · starts {fmtDate(p.effective_from, { weekday: false })}
         </span>
       </div>
-      <h3 className="mt-3 text-[19px] font-semibold tracking-[-0.02em] text-ink">
+      <h3 className="mt-3 text-[18px] font-semibold tracking-[-0.02em] text-ink sm:text-[19px]">
         {KIND_LABEL[p.kind]}
         {changed.length > 0 ? <span className="font-normal text-ink-3"> · {changed.length} change{changed.length === 1 ? '' : 's'}</span> : null}
       </h3>
-      {p.rationale ? (
-        <p className="mt-2 max-w-[68ch] border-l-2 border-accent pl-3 text-[14px] leading-relaxed text-ink-2">{p.rationale}</p>
-      ) : (
-        <p className="mt-2 text-[13px] text-ink-3">No rationale was given with this proposal.</p>
-      )}
+      {p.rationale ? <p className="mt-2 max-w-[68ch] border-l-2 border-accent pl-3 text-[13.5px] leading-relaxed text-ink-2">{p.rationale}</p> : null}
 
       {rows.length > 0 ? (
-        <div className="scroll-quiet mt-4 overflow-x-auto">
-          <table className="w-full min-w-[420px] text-left text-[13px]">
+        <div className="mt-4">
+          <table className="w-full table-fixed text-left text-[12px] sm:text-[13px]">
             <thead>
-              <tr className="text-[10.5px] font-bold uppercase tracking-[0.1em] text-ink-3">
-                <th scope="col" className="pb-1.5 font-bold">
+              <tr className="text-[10px] font-bold uppercase tracking-[0.08em] text-ink-3 sm:text-[10.5px]">
+                <th scope="col" className="w-[38%] pb-1.5 pr-1 font-bold">
                   Target
                 </th>
-                <th scope="col" className="pb-1.5 text-right font-bold">
+                <th scope="col" className="w-[20%] pb-1.5 px-1 text-right font-bold">
                   Now
                 </th>
-                <th scope="col" className="pb-1.5 text-right font-bold">
+                <th scope="col" className="w-[22%] pb-1.5 px-1 text-right font-bold">
                   Proposed
                 </th>
-                <th scope="col" className="pb-1.5 text-right font-bold">
-                  Change
+                <th scope="col" className="w-[20%] pb-1.5 pl-1 text-right font-bold">
+                  Δ
                 </th>
               </tr>
             </thead>
@@ -151,12 +143,14 @@ function ProposalCard({ proposal: p, highlighted }: { proposal: Proposal; highli
                 const same = r.delta === 0;
                 return (
                   <tr key={r.key} className={cx('border-t border-line', same && 'text-ink-3')}>
-                    <th scope="row" className="py-2 font-medium">
-                      {r.meta.label} <span className="text-[11px] font-normal text-ink-3">{r.meta.unit}</span>
+                    <th scope="row" className="truncate py-2 pr-1 font-medium">
+                      {r.meta.label} <span className="text-[10.5px] font-normal text-ink-3">{r.meta.unit}</span>
                     </th>
-                    <td className="num py-2 text-right">{r.current !== null ? fmt(r.current, r.meta.decimals) : '—'}</td>
-                    <td className={cx('num py-2 text-right', !same && 'font-semibold text-ink')}>{fmt(r.proposed, r.meta.decimals)}</td>
-                    <td className="num py-2 text-right">{r.delta === null ? '—' : same ? 'no change' : <span className="rounded-md bg-accent-soft px-1.5 py-0.5 font-semibold text-accent-ink">{signed(r.delta, r.meta.decimals)}</span>}</td>
+                    <td className="num py-2 px-1 text-right">{r.current !== null ? fmt(r.current, r.meta.decimals) : '—'}</td>
+                    <td className={cx('num py-2 px-1 text-right', !same && 'font-semibold text-ink')}>{fmt(r.proposed, r.meta.decimals)}</td>
+                    <td className="num py-2 pl-1 text-right">
+                      {r.delta === null || same ? '—' : <span className="rounded-md bg-accent-soft px-1.5 py-0.5 font-semibold text-accent-ink">{signed(r.delta, r.meta.decimals)}</span>}
+                    </td>
                   </tr>
                 );
               })}
@@ -179,7 +173,7 @@ function ProposalCard({ proposal: p, highlighted }: { proposal: Proposal; highli
 
       {error ? <InlineError error={error} /> : null}
       <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line pt-4">
-        <button ref={acceptRef} type="button" className="btn btn-primary tactile" disabled={busy !== null} onClick={() => void decide('accept')}>
+        <button type="button" className="btn btn-primary tactile" disabled={busy !== null} onClick={() => void decide('accept')}>
           {busy === 'accept' ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />} Accept
         </button>
         <button type="button" className="btn tactile" disabled={busy !== null} onClick={() => void decide('reject')}>
@@ -189,7 +183,6 @@ function ProposalCard({ proposal: p, highlighted }: { proposal: Proposal; highli
           <IconSpark size={14} /> Ask Coach why
         </button>
       </div>
-      <p className="mt-2 text-[11px] text-ink-3">Nothing changes until you accept. Declining keeps your current goal exactly as it is.</p>
     </li>
   );
 }
@@ -206,7 +199,7 @@ export function ActiveGoals({ overview }: { overview: GoalOverviewDto }) {
     try {
       await api.goals.activate({ kind: 'training_frequency', sessions_per_week: n });
       notifyDataChanged();
-      toast.push({ title: `Training goal · ${n} session${n === 1 ? '' : 's'} a week`, tone: 'ok' });
+      toast.push({ title: `Training goal · ${n} session${n === 1 ? '' : 's'}/wk`, tone: 'ok' });
     } catch (cause) {
       toast.fail('Nothing was changed', cause);
     } finally {
@@ -217,11 +210,11 @@ export function ActiveGoals({ overview }: { overview: GoalOverviewDto }) {
   return (
     <div className="space-y-6">
       {overview.active.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-line-strong px-4 py-5 text-[13.5px] leading-snug text-ink-2">No active goals yet. Set a weight target or daily targets above — or say it in the bar at the top of the page.</p>
+        <p className="rounded-xl border border-dashed border-line-strong px-4 py-5 text-[13.5px] text-ink-2">No active goals yet. Set targets above.</p>
       ) : (
         <ul className="grid gap-4 sm:grid-cols-2">
           {overview.active.map((g) => (
-            <li key={g.id} className="panel px-5 py-4">
+            <li key={g.id} className="panel min-w-0 px-5 py-4">
               <div className="flex items-center justify-between gap-2">
                 <p className="eyebrow">{KIND_LABEL[g.kind]}</p>
                 <ChannelBadge channel={channelOf(g.proposed_by)} />
@@ -230,8 +223,8 @@ export function ActiveGoals({ overview }: { overview: GoalOverviewDto }) {
               {g.progress_fraction !== null ? (
                 <div className="mt-3">
                   <div className="mb-1 flex justify-between text-[11px] text-ink-3">
-                    <span>Progress · estimated</span>
-                    <span className="num">~{Math.round(g.progress_fraction * 100)} %</span>
+                    <span>Progress · est.</span>
+                    <span className="num">~{Math.round(g.progress_fraction * 100)}%</span>
                   </div>
                   <Meter value={g.progress_fraction} max={1} tone="ok" height={5} label={`${KIND_LABEL[g.kind]} progress`} />
                 </div>
@@ -244,13 +237,20 @@ export function ActiveGoals({ overview }: { overview: GoalOverviewDto }) {
       )}
 
       <div className="panel flex flex-wrap items-center justify-between gap-4 px-5 py-4">
-        <div>
-          <p className="eyebrow">Sessions per week</p>
-          <p className="mt-1 text-[12.5px] text-ink-3">A target, not a streak — missing one never resets anything.</p>
-        </div>
+        <p className="eyebrow">Sessions per week</p>
         <div role="radiogroup" aria-label="Sessions per week" className="flex flex-wrap gap-1.5">
           {[1, 2, 3, 4, 5, 6, 7].map((n) => (
-            <button key={n} type="button" role="radio" aria-checked={training?.sessions_per_week === n} data-on={training?.sessions_per_week === n} data-tone="accent" className="pill num tactile !min-w-[38px] justify-center" disabled={busy !== null} onClick={() => void setSessions(n)}>
+            <button
+              key={n}
+              type="button"
+              role="radio"
+              aria-checked={training?.sessions_per_week === n}
+              data-on={training?.sessions_per_week === n}
+              data-tone="accent"
+              className="pill num tactile !min-h-[40px] !min-w-[40px] justify-center"
+              disabled={busy !== null}
+              onClick={() => void setSessions(n)}
+            >
               {busy === n ? <Loader2 size={13} className="animate-spin" /> : n}
             </button>
           ))}

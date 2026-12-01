@@ -13,6 +13,7 @@ export interface Prefs {
 
 const KEY = 'cadence.prefs.v1';
 const DEFAULTS: Prefs = { theme: 'light', shell: 'atelier' };
+const THEME_COLOR: Record<Theme, string> = { light: '#f7f5f0', dark: '#111110' };
 let current: Prefs = DEFAULTS;
 let loaded = false;
 const listeners = new Set<() => void>();
@@ -35,8 +36,9 @@ function apply(prefs: Prefs): void {
   const root = document.documentElement;
   root.dataset.theme = prefs.theme;
   root.dataset.shell = prefs.shell;
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', prefs.theme === 'dark' ? '#111110' : '#f7f5f0');
+  // The layout emits one media-qualified tag per colour scheme; pin them all to the chosen theme.
+  const color = prefs.theme === 'dark' ? THEME_COLOR.dark : THEME_COLOR.light;
+  for (const meta of document.querySelectorAll('meta[name="theme-color"]')) meta.setAttribute('content', color);
 }
 
 function getSnapshot(): Prefs {
@@ -77,5 +79,8 @@ export function usePrefs(): Prefs {
   return useSyncExternalStore(subscribe, getSnapshot, () => DEFAULTS);
 }
 
-/** Inlined in <head> so the first paint already has the right theme and shell (no flash). */
-export const PREFS_BOOT_SCRIPT = `(function(){try{var p=JSON.parse(localStorage.getItem('${KEY}')||'{}');var d=document.documentElement;var t=p.theme==='dark'||p.theme==='light'?p.theme:(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');d.dataset.theme=t;d.dataset.shell=p.shell==='chronicle'?'chronicle':'atelier';}catch(e){document.documentElement.dataset.theme='light';}})();`;
+/**
+ * Inlined in <head> so the first paint already has the right theme and shell (no flash). It also pins every
+ * `<meta name="theme-color">` to the saved theme, so the browser chrome never disagrees with the page.
+ */
+export const PREFS_BOOT_SCRIPT = `(function(){try{var p=JSON.parse(localStorage.getItem('${KEY}')||'{}');var d=document.documentElement;var t=p.theme==='dark'||p.theme==='light'?p.theme:(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');d.dataset.theme=t;d.dataset.shell=p.shell==='chronicle'?'chronicle':'atelier';var c=t==='dark'?'${THEME_COLOR.dark}':'${THEME_COLOR.light}';var f=function(){var m=document.querySelectorAll('meta[name="theme-color"]');for(var i=0;i<m.length;i++){m[i].setAttribute('content',c);}};f();document.addEventListener('DOMContentLoaded',f);}catch(e){document.documentElement.dataset.theme='light';}})();`;

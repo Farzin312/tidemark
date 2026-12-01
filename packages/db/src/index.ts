@@ -6,8 +6,8 @@ export { MIGRATIONS_DIR, listMigrationFiles, migrationStatus, runMigrations } fr
 export type { MigrationFile, MigrationResult } from './migrate';
 export { NotFoundError, ScopedDb } from './scoped-db';
 export type { IsolationLevel, Queryable, ScopedDbOptions, SystemTx, UserTx } from './scoped-db';
-export { DEMO_EMAIL, DEMO_TIMEZONE, SEED_COUNT_KEYS, seedCounts, seedDatabase, seedUuid } from './seed';
-export type { SeedCounts, SeedResult } from './seed';
+export { CATALOG_TABLES, catalogCounts, DEMO_EMAIL, DEMO_TIMEZONE, SEED_COUNT_KEYS, seedCatalog, seedCounts, seedDatabase, seedUuid } from './seed';
+export type { CatalogCounts, CatalogSeedResult, CatalogTable, SeedCounts, SeedResult } from './seed';
 
 export type * from './repos/types';
 export * as identityRepo from './repos/identity';

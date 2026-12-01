@@ -104,7 +104,7 @@ export async function GET(req: NextRequest): Promise<Response> {
     `<div class="card">
 <h1>${esc(v.consent.clientName)}</h1>
 <div class="muted">Name self-reported by the app · redirects to ${esc(v.consent.redirectHost)}${v.consent.clientUri ? ` · ${esc(v.consent.clientUri)}` : ''}</div>
-<p>wants to access your Tidemark data as <strong>${esc(session.user.email ?? session.user.id)}</strong>.</p>
+<p>wants to access your Tidemark data as <strong>${esc(session.user.username ?? session.user.email ?? session.user.id)}</strong>.</p>
 <form method="post" action="/oauth/authorize">${hidden}<input type="hidden" name="csrf" value="${csrf}">
 <ul>${scopes}</ul>
 <p class="warn">${esc(v.consent.riskSummary)} Writes from this app are logged and can be undone; risky changes still need your approval in Tidemark.</p>

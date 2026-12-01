@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { parseEnv } from 'node:util';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -22,9 +23,8 @@ const types = {
   },
 };
 
-/** Load the monorepo root `.env` when DATABASE_URL is not already set (CLI / tests / bundled chunks). */
-export function loadRootEnv(): void {
-  if (process.env.DATABASE_URL) return;
+/** Locate the nearest ancestor directory containing `.env` / `.env.local` (monorepo root), from cwd then this module. */
+function findEnvDir(): string | null {
   const starts: string[] = [process.cwd()];
   try {
     starts.push(dirname(fileURLToPath(import.meta.url)));
@@ -34,20 +34,57 @@ export function loadRootEnv(): void {
   for (const start of starts) {
     let dir = resolve(start);
     for (let depth = 0; depth < 8; depth++) {
-      const candidate = resolve(dir, '.env');
-      if (existsSync(candidate)) {
-        try {
-          process.loadEnvFile(candidate);
-          return;
-        } catch {
-          /* ignore malformed .env */
-        }
-      }
+      if (existsSync(resolve(dir, '.env')) || existsSync(resolve(dir, '.env.local'))) return dir;
       const parent = dirname(dir);
       if (parent === dir) break;
       dir = parent;
     }
   }
+  return null;
+}
+
+/** Parse a dotenv file (via Node's own parser) and copy keys that are not already present in `process.env`. */
+function loadEnvFileNoOverride(file: string): void {
+  if (!existsSync(file)) return;
+  let parsed: Record<string, string>;
+  try {
+    parsed = parseEnv(readFileSync(file, 'utf8')) as Record<string, string>;
+  } catch {
+    return; // malformed file: ignore rather than crash startup
+  }
+  for (const [k, v] of Object.entries(parsed)) {
+    if (process.env[k] === undefined) process.env[k] = v;
+  }
+}
+
+let rootEnvLoaded = false;
+
+/**
+ * Load the monorepo root env files for local development, CLI commands and tests. Keys already present in
+ * `process.env` ALWAYS win (per key — a preset `DATABASE_URL` no longer suppresses a missing `CADENCE_SESSION_SECRET`).
+ *
+ * Precedence: process env → `.env.local` → `.env`.
+ * - `.env.local` is skipped on hosted/production processes (`NODE_ENV=production` or `VERCEL=1`) and under tests
+ *   (`NODE_ENV=test` / `VITEST`), matching Next.js semantics, so personal overrides never leak into either.
+ * - `.env.staging.local` / `.env.production.local` are NEVER auto-loaded; hosted environments receive injected
+ *   config (Vercel env, container secrets) and operators source those files explicitly for one-off CLI runs.
+ */
+export function loadRootEnv(): void {
+  if (rootEnvLoaded) return;
+  rootEnvLoaded = true;
+  const appEnv = (process.env.CADENCE_ENV ?? '').trim().toLowerCase();
+  const hosted =
+    process.env.NODE_ENV === 'production' ||
+    process.env.VERCEL === '1' ||
+    Boolean(process.env.RAILWAY_ENVIRONMENT || process.env.FLY_APP_NAME) ||
+    appEnv === 'production' ||
+    appEnv === 'prod';
+  if (hosted) return;
+  const dir = findEnvDir();
+  if (!dir) return;
+  const testing = process.env.NODE_ENV === 'test' || process.env.VITEST !== undefined;
+  if (!testing) loadEnvFileNoOverride(resolve(dir, '.env.local'));
+  loadEnvFileNoOverride(resolve(dir, '.env'));
 }
 
 export function resolveDatabaseUrl(explicit?: string): string {
@@ -93,6 +130,13 @@ export interface CreatePoolOptions {
   readonly connectionString?: string;
   readonly max?: number;
   readonly applicationName?: string;
+  /** Fail fast when the database is unreachable (default 8 s, or `CADENCE_DB_CONNECT_TIMEOUT_MS`). */
+  readonly connectionTimeoutMillis?: number;
+}
+
+function defaultConnectTimeoutMs(): number {
+  const fromEnv = Number(process.env.CADENCE_DB_CONNECT_TIMEOUT_MS);
+  return Number.isInteger(fromEnv) && fromEnv > 0 ? fromEnv : 8_000;
 }
 
 export function createPool(opts: CreatePoolOptions = {}): Pool {
@@ -103,6 +147,7 @@ export function createPool(opts: CreatePoolOptions = {}): Pool {
     connectionString,
     max: opts.max ?? defaultMax,
     application_name: opts.applicationName ?? 'cadence',
+    connectionTimeoutMillis: opts.connectionTimeoutMillis ?? defaultConnectTimeoutMs(),
     types,
     ...(ssl !== undefined ? { ssl } : {}),
   });

@@ -12,7 +12,7 @@ import { IconCardio } from '../ui/CadenceIcons';
 import { Num } from '../ui/Num';
 import { cx, Skeleton } from '../ui/kit';
 
-/** Training Cycle Wheel & Next Up, with the week's cardio minutes and zone split underneath. */
+/** Cycle wheel and next session, with the week's cardio minutes and zone split underneath. */
 export function TrainingCard({
   training,
   overview,
@@ -38,15 +38,15 @@ export function TrainingCard({
   const span = template?.cycle_span_days ?? null;
 
   return (
-    <div className="panel flex h-full flex-col px-5 py-5 sm:px-6">
-      <div className="grid items-center gap-4 sm:grid-cols-[auto_1fr] lg:grid-cols-1 xl:grid-cols-[auto_1fr]">
+    <div className="panel @container flex h-full flex-col px-5 py-5 sm:px-6">
+      <div className="grid items-center gap-x-5 gap-y-4 @md:grid-cols-[auto_1fr]">
         {overview.initial && !training ? (
-          <Skeleton className="mx-auto h-[190px] w-[190px] !rounded-full" />
+          <Skeleton className="mx-auto h-[168px] w-[168px] !rounded-full" />
         ) : (
           <CycleWheel
             days={days}
             next={nextPos}
-            size={190}
+            size={168}
             center={
               days.length > 0 ? (
                 <>
@@ -55,7 +55,7 @@ export function TrainingCard({
                     {nextPos ?? '—'}
                     <span className="text-[15px] text-ink-3">/{days.length}</span>
                   </p>
-                  {span ? <p className="num mt-1 text-[10px] text-ink-3">{span}-day span</p> : null}
+                  {span ? <p className="num mt-1 text-[10px] text-ink-3">{span} days</p> : null}
                 </>
               ) : (
                 <p className="text-[11.5px] leading-snug text-ink-3">No rotation yet</p>
@@ -65,10 +65,10 @@ export function TrainingCard({
         )}
         <div className="min-w-0">
           <p className="eyebrow">{active ? 'In progress' : 'Next up'}</p>
-          <p className="display mt-1.5 text-[30px] leading-[1.02] text-ink">{active ? (active.title ?? 'Workout') : (next?.day_name ?? 'Nothing planned')}</p>
+          <p className="display mt-1.5 text-[26px] leading-[1.04] text-ink sm:text-[30px]">{active ? (active.title ?? 'Workout') : (next?.day_name ?? 'Nothing planned')}</p>
           <p className="mt-1.5 text-[13px] leading-snug text-ink-2">
             {active ? (
-              <>Started {fmtDate(active.started_at.slice(0, 10))} — pick up where you left off.</>
+              <>Started {fmtDate(active.started_at.slice(0, 10))}</>
             ) : next ? (
               <>
                 {next.focus ? <span>{next.focus} · </span> : null}
@@ -76,12 +76,12 @@ export function TrainingCard({
                 {next.estimated_duration_min ? (
                   <>
                     {' '}
-                    · <Num value={next.estimated_duration_min} unit="min" estimated why="Planned duration from the template" />
+                    · <Num value={next.estimated_duration_min} unit="min" estimated why="Planned duration" />
                   </>
                 ) : null}
               </>
             ) : (
-              'Build a rotation in Training — 6 sessions over 14 days works as well as a fixed week.'
+              'Set up a rotation in Training.'
             )}
           </p>
           <p className="mt-2 text-[12px] text-ink-3">
@@ -92,10 +92,10 @@ export function TrainingCard({
                 of <span className="num">{training.sessions_target_per_week}</span>
               </>
             ) : null}{' '}
-            sessions this week · the rotation waits for you
+            sessions this week
           </p>
-          <Link href={active ? '/training?session=active' : '/training?start=1'} className="btn btn-ink mt-3">
-            <Play size={14} /> {active ? 'Resume workout' : next ? `Start ${next.day_name}` : 'Open Training'}
+          <Link href={active ? '/training?session=active' : '/training?start=1'} className="btn btn-ink mt-3 max-w-full">
+            <Play size={14} className="shrink-0" aria-hidden /> <span className="truncate">{active ? 'Resume workout' : next ? `Start ${next.day_name}` : 'Open Training'}</span>
           </Link>
         </div>
       </div>
@@ -122,7 +122,7 @@ function CardioMini({ cardio, week, date }: { cardio: TodayDashboardDto['cardio'
           <IconCardio size={15} /> Cardio · 7 days
         </p>
         <Link href="/cardio" className="inline-flex items-center gap-1 text-[12px] font-semibold text-ink-2 hover:text-ink">
-          Zones &amp; pace <ArrowRight size={12} />
+          Cardio <ArrowRight size={12} aria-hidden />
         </Link>
       </div>
       <div className="mt-3 grid grid-cols-[auto_1fr] items-end gap-5">
@@ -131,9 +131,12 @@ function CardioMini({ cardio, week, date }: { cardio: TodayDashboardDto['cardio'
         </p>
         <div className="flex h-[46px] items-end gap-1.5" role="img" aria-label="Cardio minutes per day, last 7 days">
           {perDay.map((s, i) => (
-            <div key={dates[i]} className="flex flex-1 flex-col items-center gap-1" title={`${fmtDate(dates[i] ?? date)} · ${s > 0 ? fmtDuration(s) : 'no cardio'}`}>
+            <div key={dates[i]} className="flex flex-1 flex-col items-center gap-1" title={`${fmtDate(dates[i] ?? date)} · ${s > 0 ? fmtDuration(s) : 'none'}`}>
               <div className="flex h-[32px] w-full items-end">
-                <div className={cx('vbar w-full rounded-t-[3px]', s > 0 ? 'bg-ink' : 'bg-line')} style={{ height: s > 0 ? `${Math.max(12, (s / peak) * 100)}%` : 2 }} />
+                <div
+                  className={cx('h-full w-full origin-bottom rounded-t-[3px] transition-transform duration-500 ease-out', s > 0 ? 'bg-ink' : 'bg-line')}
+                  style={{ transform: `scaleY(${s > 0 ? Math.max(0.12, s / peak).toFixed(3) : 0.06})` }}
+                />
               </div>
               <span className="text-[9px] font-bold uppercase text-ink-3">{weekdayShort(dates[i] ?? date).slice(0, 1)}</span>
             </div>
@@ -147,7 +150,7 @@ function CardioMini({ cardio, week, date }: { cardio: TodayDashboardDto['cardio'
             {zones.zones.map((z) =>
               z.seconds > 0 ? <span key={z.zone} style={{ width: `${(z.seconds / zoneTotal) * 100}%`, background: ZONES[z.zone - 1]?.color }} title={`~Zone ${z.zone} · ${fmtDuration(z.seconds)}`} /> : null,
             )}
-            {zones.uncoveredSeconds > 0 ? <span className="hatch" style={{ width: `${(zones.uncoveredSeconds / zoneTotal) * 100}%` }} title={`No heart rate · ${fmtDuration(zones.uncoveredSeconds)} — unknown, not zone 1`} /> : null}
+            {zones.uncoveredSeconds > 0 ? <span className="hatch" style={{ width: `${(zones.uncoveredSeconds / zoneTotal) * 100}%` }} title={`No heart rate · ${fmtDuration(zones.uncoveredSeconds)}`} /> : null}
           </div>
         ) : (
           <div className="hatch h-2.5 w-full rounded-full" />
@@ -155,17 +158,17 @@ function CardioMini({ cardio, week, date }: { cardio: TodayDashboardDto['cardio'
         <p className="mt-1.5 text-[11px] text-ink-3">
           {zones && zoneTotal > 0 ? (
             <>
-              <span className="num-est !px-1 !py-0 text-[10px]">~</span> zones from each session&apos;s average HR against max <span className="num">{maxHr}</span>
+              <span className="text-accent-ink">~</span> Zones (max <span className="num">{maxHr}</span> bpm)
             </>
           ) : maxHr ? (
-            'No cardio with heart rate in the last 7 days.'
+            'No heart-rate data this week.'
           ) : (
             <>
-              Zone split unknown — set a max heart rate in{' '}
+              Set max heart rate in{' '}
               <Link href="/cardio" className="font-semibold text-ink-2 underline decoration-dotted underline-offset-2">
                 Cardio
-              </Link>
-              .
+              </Link>{' '}
+              to see zones.
             </>
           )}
         </p>

@@ -3,8 +3,8 @@
  * accent-filled shape per glyph (terracotta / cobalt / amber). Geometry is built from arcs and straight
  * runs so the set reads as one architectural family next to Geist.
  *
- * Animated details are opt-in: they run on hover of the nearest link/button, or always with `live`.
- * `prefers-reduced-motion` is handled globally in globals.css.
+ * The set is static art: nothing loops. `active` deepens the soft accent fill (0.2 → 0.35, 180 ms) to mark
+ * the selected destination.
  */
 import type { ComponentType, ReactNode, SVGProps } from 'react';
 
@@ -23,7 +23,9 @@ export interface IconProps extends Omit<SVGProps<SVGSVGElement>, 'ref' | 'childr
   size?: number;
   tone?: IconTone;
   strokeWidth?: number;
-  /** Keep the animated detail running instead of waiting for hover. */
+  /** Selected state: deepens the soft accent fill. */
+  active?: boolean;
+  /** @deprecated Icons no longer animate. Accepted and ignored so older call sites keep compiling. */
   live?: boolean;
   /** Accessible name. Without it the icon is decorative. */
   title?: string;
@@ -35,7 +37,7 @@ const SOLID = { fill: 'var(--ci)', stroke: 'none' } as const;
 const SOFT = { fill: 'var(--ci)', fillOpacity: 0.2 } as const;
 const LINE = { stroke: 'var(--ci)' } as const;
 
-function Base({ size = 20, tone = 'terracotta', strokeWidth = 1.5, live = false, title, className, style, children, ...rest }: IconProps & { children: ReactNode }) {
+function Base({ size = 20, tone = 'terracotta', strokeWidth = 1.5, active = false, live: _live, title, className, style, children, ...rest }: IconProps & { children: ReactNode }) {
   return (
     <svg
       width={size}
@@ -46,7 +48,7 @@ function Base({ size = 20, tone = 'terracotta', strokeWidth = 1.5, live = false,
       strokeWidth={strokeWidth}
       strokeLinecap="round"
       strokeLinejoin="round"
-      className={`ci${live ? ' ci-live' : ''}${className ? ` ${className}` : ''}`}
+      className={`ci${active ? ' ci-active' : ''}${className ? ` ${className}` : ''}`}
       style={{ ['--ci' as string]: TONE[tone], ...style }}
       role={title ? 'img' : undefined}
       aria-label={title}
@@ -62,7 +64,7 @@ function Base({ size = 20, tone = 'terracotta', strokeWidth = 1.5, live = false,
 // ─────────────────────────────────────────────────────────────── brand
 
 /** The Tidemark emblem: a waterline with three rising marks above it — each tide a little higher. */
-export function CadenceMark({ size = 22, live = false, className, title }: { size?: number; live?: boolean; className?: string; title?: string }) {
+export function CadenceMark({ size = 22, className, title }: { size?: number; /** @deprecated ignored */ live?: boolean; className?: string; title?: string }) {
   return (
     <svg
       width={size}
@@ -71,16 +73,16 @@ export function CadenceMark({ size = 22, live = false, className, title }: { siz
       fill="none"
       strokeLinecap="round"
       strokeLinejoin="round"
-      className={`ci${live ? ' ci-live' : ''}${className ? ` ${className}` : ''}`}
+      className={`ci${className ? ` ${className}` : ''}`}
       role={title ? 'img' : undefined}
       aria-label={title}
       aria-hidden={title ? undefined : true}
       focusable="false"
     >
       <path d="M3 18.2q2.25-2.6 4.5 0t4.5 0 4.5 0 4.5 0" stroke="currentColor" strokeWidth={2.1} />
-      <path className="ci-anim ci-beat" d="M7.5 12.8v-2.4" stroke="var(--accent)" strokeWidth={2.1} />
-      <path className="ci-anim ci-beat" style={{ animationDelay: '120ms' }} d="M12 12.8V7.6" stroke="var(--accent)" strokeWidth={2.1} />
-      <path className="ci-anim ci-beat" style={{ animationDelay: '240ms' }} d="M16.5 12.8V4.8" stroke="var(--accent)" strokeWidth={2.1} />
+      <path d="M7.5 12.8v-2.4" stroke="var(--accent)" strokeWidth={2.1} />
+      <path d="M12 12.8V7.6" stroke="var(--accent)" strokeWidth={2.1} />
+      <path d="M16.5 12.8V4.8" stroke="var(--accent)" strokeWidth={2.1} />
     </svg>
   );
 }
@@ -93,7 +95,7 @@ export function IconToday(p: IconProps) {
       <path d="M6.2 16.5a5.8 5.8 0 0 1 11.6 0Z" {...SOFT} stroke="none" />
       <path d="M6.2 16.5a5.8 5.8 0 0 1 11.6 0" />
       <path d="M2.8 16.5h18.4M7.5 20h9" />
-      <path className="ci-anim ci-rays" d="M12 4.2v2.3M5.2 8.3l1.7 1.6M18.8 8.3l-1.7 1.6" {...LINE} />
+      <path d="M12 4.2v2.3M5.2 8.3l1.7 1.6M18.8 8.3l-1.7 1.6" {...LINE} />
     </Base>
   );
 }
@@ -103,7 +105,7 @@ export function IconFuel(p: IconProps) {
     <Base {...p}>
       <path d="M3.5 11.5h17a8.5 8.5 0 0 1-17 0Z" {...SOFT} />
       <path d="M9 20.5h6" />
-      <path className="ci-anim ci-sway" d="M12.2 8.6c-.2-2.9 1.6-5 4.9-5.3.3 3-1.6 5.1-4.9 5.3Z" {...SOLID} />
+      <path d="M12.2 8.6c-.2-2.9 1.6-5 4.9-5.3.3 3-1.6 5.1-4.9 5.3Z" {...SOLID} />
     </Base>
   );
 }
@@ -125,7 +127,7 @@ export function IconCardio(p: IconProps) {
     <Base {...p}>
       <rect x="2.8" y="6.2" width="18.4" height="11.6" rx="5.8" />
       <rect x="6.2" y="9.6" width="11.6" height="4.8" rx="2.4" {...SOFT} />
-      <circle className="ci-anim ci-breathe" cx="17.4" cy="6.4" r="2" {...SOLID} />
+      <circle cx="17.4" cy="6.4" r="2" {...SOLID} />
     </Base>
   );
 }
@@ -137,7 +139,7 @@ export function IconProgress(p: IconProps) {
       <circle cx="8" cy="12.4" r="0.9" />
       <circle cx="12.6" cy="14.6" r="0.9" />
       <circle cx="15.4" cy="7.6" r="0.9" />
-      <path className="ci-anim ci-trace" d="M6.8 16c2.6-.3 3.9-2.2 5.6-3.8 1.7-1.6 3.2-3.5 6-4.5" {...LINE} />
+      <path d="M6.8 16c2.6-.3 3.9-2.2 5.6-3.8 1.7-1.6 3.2-3.5 6-4.5" {...LINE} />
       <circle cx="19" cy="7.4" r="1.9" {...SOLID} />
     </Base>
   );
@@ -148,7 +150,7 @@ export function IconGoals(p: IconProps) {
     <Base {...p}>
       <path d="M2.8 20 9.4 9.2l3.3 5.2 2.1-3.1L21.2 20Z" {...SOFT} />
       <path d="M9.4 9.2v-6" />
-      <path className="ci-anim ci-sway" d="M9.4 3.4l5.2 1.7-5.2 1.9Z" fill="var(--ci)" stroke="var(--ci)" />
+      <path d="M9.4 3.4l5.2 1.7-5.2 1.9Z" fill="var(--ci)" stroke="var(--ci)" />
     </Base>
   );
 }
@@ -158,7 +160,7 @@ export function IconReceipts(p: IconProps) {
     <Base {...p}>
       <path d="M6 3.2h12v17.6l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5-2 1.5Z" />
       <path d="M9 8h6M9 11.5h2.6" />
-      <circle className="ci-anim ci-breathe" cx="14.6" cy="14.4" r="2.7" {...SOLID} />
+      <circle cx="14.6" cy="14.4" r="2.7" {...SOLID} />
       <path d="M13.5 14.4l.8.8 1.5-1.6" stroke="var(--bg)" strokeWidth={1.2} />
     </Base>
   );
@@ -180,12 +182,12 @@ export function IconSettings(p: IconProps) {
 export function IconCoach(p: IconProps) {
   return (
     <Base {...p}>
-      <g className="ci-anim ci-orbit">
+      <g>
         <ellipse cx="12" cy="12" rx="9.2" ry="4.2" transform="rotate(-28 12 12)" />
         <circle cx="20.1" cy="7.7" r="1.5" fill="currentColor" stroke="none" />
       </g>
-      <circle className="ci-anim ci-breathe" cx="12" cy="12" r="3.3" {...SOLID} />
-      <path className="ci-anim ci-twinkle" d="M5 2.6l.6 1.7 1.7.6-1.7.6L5 7.2l-.6-1.7-1.7-.6 1.7-.6Z" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="12" r="3.3" {...SOLID} />
+      <path d="M5 2.6l.6 1.7 1.7.6-1.7.6L5 7.2l-.6-1.7-1.7-.6 1.7-.6Z" fill="currentColor" stroke="none" />
     </Base>
   );
 }
@@ -194,7 +196,7 @@ export function IconSpark(p: IconProps) {
   return (
     <Base {...p}>
       <path d="M10.6 3.2l1.8 5.2 5.2 1.8-5.2 1.8-1.8 5.2-1.8-5.2-5.2-1.8 5.2-1.8Z" {...SOFT} />
-      <path className="ci-anim ci-twinkle" d="M18.2 14.4l.8 2.1 2.1.8-2.1.8-.8 2.1-.8-2.1-2.1-.8 2.1-.8Z" {...SOLID} />
+      <path d="M18.2 14.4l.8 2.1 2.1.8-2.1.8-.8 2.1-.8-2.1-2.1-.8 2.1-.8Z" {...SOLID} />
     </Base>
   );
 }
@@ -203,7 +205,7 @@ export function IconQuick(p: IconProps) {
   return (
     <Base {...p}>
       <path d="M4.5 6.8l5.2 5.2-5.2 5.2" />
-      <path className="ci-anim ci-blink" d="M12.6 17.2h7" stroke="var(--ci)" strokeWidth={2.2} />
+      <path d="M12.6 17.2h7" stroke="var(--ci)" strokeWidth={2.2} />
     </Base>
   );
 }
@@ -213,7 +215,7 @@ export function IconNutritionist(p: IconProps) {
     <Base {...p}>
       <path d="M4.6 19.4C4.2 10.6 9.4 5 19.4 4.6c.4 9.4-5 14.6-14.8 14.8Z" {...SOFT} />
       <path d="M4.6 19.4l9-9M9.4 14.6v-3.8M9.4 14.6h3.8" />
-      <circle className="ci-anim ci-breathe" cx="16.4" cy="7.6" r="1.4" {...SOLID} />
+      <circle cx="16.4" cy="7.6" r="1.4" {...SOLID} />
     </Base>
   );
 }
@@ -232,7 +234,7 @@ export function IconTdee(p: IconProps) {
   return (
     <Base {...p}>
       <path d="M12 2.8c.7 3.6 5.4 5.4 5.4 10.6a5.4 5.4 0 0 1-10.8 0c0-2.2 1-3.6 2.2-4.6.2 1.7.9 2.6 1.9 2.9-.5-3.2 0-6.5 1.3-8.9Z" />
-      <path className="ci-anim ci-flicker" d="M12 18.2a2.3 2.3 0 0 1-2.3-2.3c0-1.3 1.3-2.1 2.3-3.5 1 1.4 2.3 2.2 2.3 3.5a2.3 2.3 0 0 1-2.3 2.3Z" {...SOLID} />
+      <path d="M12 18.2a2.3 2.3 0 0 1-2.3-2.3c0-1.3 1.3-2.1 2.3-3.5 1 1.4 2.3 2.2 2.3 3.5a2.3 2.3 0 0 1-2.3 2.3Z" {...SOLID} />
       <path d="M8 21.4h8" />
     </Base>
   );
@@ -256,7 +258,7 @@ export function IconBreakfast(p: IconProps) {
     <Base {...p}>
       <path d="M4.5 9.5H16v5a5 5 0 0 1-5 5H9.5a5 5 0 0 1-5-5Z" {...SOFT} />
       <path d="M16 11h1.4a2.6 2.6 0 0 1 0 5.2h-1.7" />
-      <path className="ci-anim ci-steam" d="M8 3.4c-.9 1 .9 2.1 0 3.2M11.8 3.4c-.9 1 .9 2.1 0 3.2" {...LINE} />
+      <path d="M8 3.4c-.9 1 .9 2.1 0 3.2M11.8 3.4c-.9 1 .9 2.1 0 3.2" {...LINE} />
     </Base>
   );
 }
@@ -296,7 +298,7 @@ export function IconSnack(p: IconProps) {
 export function IconPreWorkout(p: IconProps) {
   return (
     <Base {...p}>
-      <path className="ci-anim ci-flicker" d="M13.2 2.8 5.6 13.4h5.2l-1 7.8 8.6-11.2H13Z" fill="var(--ci)" fillOpacity={0.9} />
+      <path d="M13.2 2.8 5.6 13.4h5.2l-1 7.8 8.6-11.2H13Z" fill="var(--ci)" fillOpacity={0.9} />
     </Base>
   );
 }
@@ -340,7 +342,7 @@ function IconRun(p: IconProps) {
     <Base {...p}>
       <path d="M2.8 16.4v-5.6l2.9-.6 2.4 1.9 2.7-4.5 2.9 3.6 4.9 2c1.7.7 2.6 1.5 2.6 3.2Z" {...SOFT} />
       <path d="M10.3 9.6l1.3 1M11.9 12.2l1.2-.9" />
-      <path className="ci-anim ci-drift" d="M2.8 19.6h18.4" stroke="var(--ci)" strokeWidth={2.2} strokeDasharray="5 3" />
+      <path d="M2.8 19.6h18.4" stroke="var(--ci)" strokeWidth={2.2} strokeDasharray="5 3" />
     </Base>
   );
 }
@@ -359,7 +361,7 @@ function IconHike(p: IconProps) {
     <Base {...p}>
       <path d="M2.8 19.6 9 8.4l3.4 5.6 2-2.8 6.8 8.4Z" {...SOFT} />
       <path d="M9 8.4l-1.5 3.6 1.7-.6 1.2 1.4" />
-      <circle className="ci-anim ci-breathe" cx="17.6" cy="5.4" r="1.9" {...SOLID} />
+      <circle cx="17.6" cy="5.4" r="1.9" {...SOLID} />
     </Base>
   );
 }
@@ -388,7 +390,7 @@ function IconRow(p: IconProps) {
       <path d="M5 4.6l11.6 11.6" />
       <circle cx="5" cy="4.6" r="1.3" />
       <path d="M16.6 16.2l3.6 1.2-1.2-3.6Z" fill="var(--ci)" stroke="var(--ci)" />
-      <path className="ci-anim ci-drift" d="M2.8 20c1.5-1.2 3-1.2 4.5 0s3 1.2 4.5 0 3-1.2 4.5 0 3 1.2 4.5 0" {...LINE} />
+      <path d="M2.8 20c1.5-1.2 3-1.2 4.5 0s3 1.2 4.5 0 3-1.2 4.5 0 3 1.2 4.5 0" {...LINE} />
     </Base>
   );
 }
@@ -397,7 +399,7 @@ function IconSwim(p: IconProps) {
     <Base {...p}>
       <circle cx="16.4" cy="7" r="1.9" {...SOLID} />
       <path d="M4.4 12.4 9 9l3.2 2.2 3-1.2" />
-      <path className="ci-anim ci-drift" d="M2.8 15.8c1.5-1.2 3-1.2 4.5 0s3 1.2 4.5 0 3-1.2 4.5 0 3 1.2 4.5 0" {...LINE} />
+      <path d="M2.8 15.8c1.5-1.2 3-1.2 4.5 0s3 1.2 4.5 0 3-1.2 4.5 0 3 1.2 4.5 0" {...LINE} />
       <path d="M2.8 19.6c1.5-1.2 3-1.2 4.5 0s3 1.2 4.5 0 3-1.2 4.5 0 3 1.2 4.5 0" />
     </Base>
   );
@@ -416,7 +418,7 @@ function IconStair(p: IconProps) {
   return (
     <Base {...p}>
       <path d="M3 20.4h4.6v-4.6h4.6v-4.6h4.6V6.6H21" />
-      <path className="ci-anim ci-rise" d="M4.4 11.4l5-5M9.4 6.4H6.2M9.4 6.4v3.2" {...LINE} />
+      <path d="M4.4 11.4l5-5M9.4 6.4H6.2M9.4 6.4v3.2" {...LINE} />
     </Base>
   );
 }
@@ -454,7 +456,7 @@ export function IconShield(p: IconProps) {
   return (
     <Base tone="ok" {...p}>
       <path d="M12 2.9l7.4 2.7v5.5c0 4.6-2.9 8.2-7.4 9.9-4.5-1.7-7.4-5.3-7.4-9.9V5.6Z" {...SOFT} />
-      <path className="ci-anim ci-breathe" d="M13.9 8.3a3.7 3.7 0 1 0 1.9 5.9 3.2 3.2 0 0 1-1.9-5.9Z" {...SOLID} />
+      <path d="M13.9 8.3a3.7 3.7 0 1 0 1.9 5.9 3.2 3.2 0 0 1-1.9-5.9Z" {...SOLID} />
     </Base>
   );
 }
@@ -482,7 +484,7 @@ export function IconScale(p: IconProps) {
     <Base {...p}>
       <rect x="3.6" y="4.4" width="16.8" height="15.6" rx="3.6" {...SOFT} />
       <path d="M8 9.4a5.6 5.6 0 0 1 8 0" />
-      <path className="ci-anim ci-sway" d="M12 11.4l1.6-2.6" stroke="var(--ci)" strokeWidth={2} />
+      <path d="M12 11.4l1.6-2.6" stroke="var(--ci)" strokeWidth={2} />
     </Base>
   );
 }

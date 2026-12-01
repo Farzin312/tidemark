@@ -126,9 +126,21 @@ export type CommandInput = Partial<CommandRequestDto> & {
 
 export type { OutboxEntry };
 
+/** Public instance capabilities (`GET /auth/status`): what `/login` and `/setup` are allowed to offer. */
+export interface AuthStatusDto {
+  env: 'development' | 'staging' | 'production';
+  mode: 'single_user' | 'multi_user';
+  demo_login_enabled: boolean;
+  google_auth_enabled: boolean;
+  has_owner: boolean;
+  registration_mode: 'initial_owner' | 'invite_only' | 'closed';
+  setup_token_required: boolean;
+}
+
 export interface SessionUser {
   user_id: string;
   email: string | null;
+  username?: string | null;
   display_name: string | null;
   role?: string;
   timezone?: string;
@@ -619,10 +631,13 @@ function normaliseBulk(data: unknown): BulkMealsDto {
 export const api = {
   auth: {
     me: (silent = false) => request<SessionUser>('GET', '/auth/me', { silentAuth: silent }),
-    login: (email: string, password: string) =>
-      request<SessionUser>('POST', '/auth/login', { body: { email, password }, silentAuth: true }),
+    /** Public: environment, demo/Google availability and the registration mode. */
+    status: (signal?: AbortSignal) => request<AuthStatusDto>('GET', '/auth/status', { signal, silentAuth: true }),
+    /** `identifier` is an email address or a username. */
+    login: (identifier: string, password: string) =>
+      request<SessionUser>('POST', '/auth/login', { body: { identifier, password }, silentAuth: true }),
     demo: () => request<SessionUser>('POST', '/auth/demo', { body: {}, silentAuth: true }),
-    register: (input: { email: string; password: string; display_name?: string; setup_token?: string; invite_token?: string; timezone?: string }) =>
+    register: (input: { email: string; password: string; username?: string; display_name?: string; setup_token?: string; invite_token?: string; timezone?: string }) =>
       request<SessionUser>('POST', '/auth/register', { body: input, silentAuth: true }),
     /** `everywhere` bumps the session epoch, ending every browser and installed-app session for this account. */
     logout: (opts: { everywhere?: boolean } = {}) =>

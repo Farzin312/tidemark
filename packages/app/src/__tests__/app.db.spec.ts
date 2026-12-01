@@ -8,9 +8,27 @@
 import { createHash, randomBytes } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createPool, DEMO_EMAIL, resolveDatabaseUrl, runMigrations, seedDatabase, type Pool } from '@cadence/db';
+import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from 'jose';
+import { hashPassword, pkceChallengeS256, verifyGoogleIdToken } from '@cadence/crypto';
+import { createPool, DEMO_EMAIL, identityRepo, resolveDatabaseUrl, runMigrations, seedDatabase, type Pool } from '@cadence/db';
 import { OpenFoodFactsClient } from '@cadence/food-sources';
-import { AppError, assertSameOrigin, CadenceApi, clientIpOf, createAppContainer, errorResponse, runTool, toSessionUser, type AppContainer, type CommandResponse } from '../index';
+import { provisionOwner } from '../cli/provision-owner';
+import {
+  AppError,
+  assertSameOrigin,
+  CadenceApi,
+  clientIpOf,
+  createAppContainer,
+  errorResponse,
+  GoogleAuthError,
+  loadConfig,
+  runTool,
+  toSessionUser,
+  type AppConfig,
+  type AppContainer,
+  type CommandResponse,
+  type GoogleAuthComplete,
+} from '../index';
 
 const DEMO_PASSWORD = 'CadenceDemo2026!';
 const NOW = new Date('2026-11-30T17:00:00.000Z'); // 12:00 in America/New_York
@@ -648,6 +666,12 @@ describe('maintenance sweep', () => {
     await pool.query(
       `INSERT INTO ops.rate_limit_buckets (bucket_key, window_start, expires_at, hits) VALUES ('test:expired', '2026-11-01T00:00:00Z', '2026-11-01T00:01:00Z', 3)`,
     );
+    // Seed this test's own live window (relative to the container clock) so it does not depend on earlier specs.
+    const liveKey = `ai:probe:maintenance-live-${process.pid}`;
+    await pool.query(
+      `INSERT INTO ops.rate_limit_buckets (bucket_key, window_start, expires_at, hits) VALUES ($1, $2, $3, 1) ON CONFLICT DO NOTHING`,
+      [liveKey, NOW.toISOString(), new Date(NOW.getTime() + 24 * 3600_000).toISOString()],
+    );
     const r = await container.runMaintenanceSweep();
     expect(r.rate_limit_buckets_pruned).toBeGreaterThanOrEqual(1);
     for (const k of ['oauth_codes_pruned', 'oauth_tokens_pruned', 'oauth_clients_pruned', 'idempotency_keys_pruned', 'previews_expired', 'undo_notifications_expired'] as const) {
@@ -656,8 +680,8 @@ describe('maintenance sweep', () => {
     const { rows } = await pool.query(`SELECT 1 FROM ops.rate_limit_buckets WHERE bucket_key = 'test:expired'`);
     expect(rows).toHaveLength(0);
     // Live windows survive.
-    const { rows: live } = await pool.query<{ n: number }>(`SELECT count(*)::int AS n FROM ops.rate_limit_buckets WHERE bucket_key LIKE 'ai:probe:%'`);
-    expect(live[0]!.n).toBeGreaterThan(0);
+    const { rows: live } = await pool.query<{ n: number }>(`SELECT count(*)::int AS n FROM ops.rate_limit_buckets WHERE bucket_key = $1`, [liveKey]);
+    expect(live[0]!.n).toBe(1);
   });
 });
 
@@ -785,5 +809,415 @@ describe('audit regressions', () => {
 
   it('rejects fractional energy targets like 800.4 kcal with 422 GOAL_FLOOR_VIOLATION (Minor 8)', async () => {
     await expectAppError(api.createGoal(userId, { kind: 'nutrition_targets', mode: 'activate', energy_kcal: 800.4, protein_g: 150 }), 'GOAL_FLOOR_VIOLATION', 422);
+  });
+});
+
+// ─────────────────────────────────────────── Wave 5.1: usernames, lockout, auth status, Google OIDC, provisioning
+
+const GOOGLE_CLIENT_ID = 'synthetic-client.apps.googleusercontent.com';
+const GOOGLE_CLIENT_SECRET = 'synthetic-google-client-secret';
+
+/** Fake Google: an RSA signing key + local JWKS, a token endpoint that enforces PKCE, and a real ID-token verifier. */
+const fakeGoogle = (() => {
+  let privateKey: CryptoKey;
+  let jwks: JWTVerifyGetKey;
+  const claimsByCode = new Map<string, Record<string, unknown>>();
+  const challengeByCode = new Map<string, string>();
+  const tokenRequests: URLSearchParams[] = [];
+  return {
+    tokenRequests,
+    async init() {
+      const kp = await generateKeyPair('RS256');
+      privateKey = kp.privateKey;
+      jwks = createLocalJWKSet({ keys: [{ ...(await exportJWK(kp.publicKey)), kid: 'k1', alg: 'RS256', use: 'sig' }] });
+    },
+    fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = new URLSearchParams(String(init?.body ?? ''));
+      tokenRequests.push(body);
+      const code = body.get('code') ?? '';
+      const claims = claimsByCode.get(code);
+      const verifier = body.get('code_verifier') ?? '';
+      if (!claims || pkceChallengeS256(verifier) !== challengeByCode.get(code)) {
+        return new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400, headers: { 'content-type': 'application/json' } });
+      }
+      claimsByCode.delete(code); // codes are single-use
+      const idToken = await new SignJWT(claims).setProtectedHeader({ alg: 'RS256', kid: 'k1' }).setIssuedAt().setExpirationTime('5m').sign(privateKey);
+      return new Response(JSON.stringify({ id_token: idToken, access_token: 'synthetic-access', token_type: 'Bearer' }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch,
+    verifyIdToken: (idToken: string, opts: { clientId: string; expectedNonce: string }) => verifyGoogleIdToken(idToken, { ...opts, jwks }),
+    /** Run start() → (simulated Google consent) → complete() for the given ID-token claims. */
+    async signIn(
+      g: AppContainer,
+      claims: Record<string, unknown>,
+      opts: { tamperState?: boolean; tamperCookie?: boolean; wrongNonce?: boolean; next?: string; inviteToken?: string } = {},
+    ): Promise<GoogleAuthComplete> {
+      const start = await g.googleAuth.start({ next: opts.next ?? '/today', inviteToken: opts.inviteToken });
+      const url = new URL(start.authorizeUrl);
+      const code = `code-${randomBytes(6).toString('hex')}`;
+      challengeByCode.set(code, url.searchParams.get('code_challenge')!);
+      claimsByCode.set(code, {
+        iss: 'https://accounts.google.com',
+        aud: GOOGLE_CLIENT_ID,
+        azp: GOOGLE_CLIENT_ID,
+        email_verified: true,
+        name: 'Google Person',
+        nonce: opts.wrongNonce ? 'not-the-login-nonce' : url.searchParams.get('nonce'),
+        ...claims,
+      });
+      const state = url.searchParams.get('state')!;
+      return g.googleAuth.complete({
+        code,
+        state: opts.tamperState ? `${state}x` : state,
+        stateCookieValue: opts.tamperCookie ? `${start.stateCookieValue.slice(0, -6)}AAAAAA` : start.stateCookieValue,
+      });
+    },
+  };
+})();
+
+function googleContainer(p: Pool, over: Partial<AppConfig> = {}): AppContainer {
+  return createAppContainer({
+    pool: p,
+    now: () => NOW,
+    enforceRls: false,
+    config: {
+      ...container.config,
+      mode: 'multi_user',
+      appEnv: 'staging',
+      googleClientId: GOOGLE_CLIENT_ID,
+      googleClientSecret: GOOGLE_CLIENT_SECRET,
+      googleOpenSignup: false,
+      ...over,
+    },
+    google: { fetch: fakeGoogle.fetch, verifyIdToken: fakeGoogle.verifyIdToken },
+  });
+}
+
+async function expectGoogleDenied(p: Promise<unknown>, reason: string): Promise<void> {
+  const err = await p.then(() => null).catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(GoogleAuthError);
+  expect((err as GoogleAuthError).reason).toBe(reason);
+}
+
+async function createPasswordUser(c: AppContainer, u: { email?: string; username?: string; password: string; role?: 'admin' | 'member' }): Promise<string> {
+  const passwordHash = await hashPassword(u.password);
+  return c.db.withSystemTransaction(async (tx) => (await identityRepo.createUser(tx, { email: u.email ?? null, username: u.username ?? null, passwordHash, role: u.role ?? 'member' })).id);
+}
+
+beforeAll(async () => {
+  await fakeGoogle.init();
+});
+
+describe('username login and lockout', () => {
+  it('signs in by username (case-insensitive) or email and exposes the username on the session DTO', async () => {
+    const hex = randomBytes(3).toString('hex');
+    const username = `lifter_${hex}`;
+    const email = `lifter-${hex}@example.com`;
+    const id = await createPasswordUser(container, { email, username, password: 'Synthetic-Lifter-Pass-1' });
+    const byName = await container.auth.loginWithPassword(username.toUpperCase(), 'Synthetic-Lifter-Pass-1');
+    expect(byName.user).toMatchObject({ id, username, email });
+    expect(toSessionUser(byName.user)).toMatchObject({ user_id: id, username, email, is_demo: false });
+    const byEmail = await container.auth.loginWithPassword(` ${email.toUpperCase()} `, 'Synthetic-Lifter-Pass-1');
+    expect(byEmail.user.id).toBe(id);
+    const unknown = await expectAppError(container.auth.loginWithPassword(`nobody_${hex}`, 'Synthetic-Lifter-Pass-1'), 'UNAUTHENTICATED', 401);
+    expect(unknown.message).toBe('Email, username, or password is incorrect');
+  });
+
+  it('serializes concurrent wrong-password attempts so the 5-failure lockout cannot be bypassed (shared by both identifiers)', async () => {
+    const hex = randomBytes(3).toString('hex');
+    const username = `locked_${hex}`;
+    const email = `locked-${hex}@example.com`;
+    const id = await createPasswordUser(container, { email, username, password: 'Synthetic-Locked-Pass-1' });
+    const attempts = await Promise.allSettled(Array.from({ length: 5 }, (_, i) => container.auth.loginWithPassword(i % 2 ? email : username, `wrong-password-${i}`)));
+    for (const a of attempts) {
+      expect(a.status).toBe('rejected');
+      expect((a as PromiseRejectedResult).reason).toMatchObject({ code: 'UNAUTHENTICATED', message: 'Email, username, or password is incorrect' });
+    }
+    const { rows } = await pool.query<{ failed_login_count: number; locked_until: Date | null }>(`SELECT failed_login_count, locked_until FROM users WHERE id = $1`, [id]);
+    expect(rows[0]!.failed_login_count).toBe(5);
+    expect(rows[0]!.locked_until?.getTime()).toBeGreaterThan(NOW.getTime());
+    await expectAppError(container.auth.loginWithPassword(username, 'Synthetic-Locked-Pass-1'), 'RATE_LIMITED', 429);
+    await expectAppError(container.auth.loginWithPassword(email, 'Synthetic-Locked-Pass-1'), 'RATE_LIMITED', 429);
+  });
+
+  it('registers with an optional lowercase username and rejects a taken one', async () => {
+    const m = createAppContainer({ pool, now: () => NOW, enforceRls: false, config: { ...container.config, mode: 'multi_user' } });
+    try {
+      const hex = randomBytes(3).toString('hex');
+      const invite1 = await m.auth.createInvite(userId, { email: `u1-${hex}@example.com`, role: 'member' });
+      const t1 = new URL(invite1.invite_url).searchParams.get('invite')!;
+      const r = await m.auth.registerUser({ email: `u1-${hex}@example.com`, username: `member_${hex}`, password: 'Synthetic-Member-Pass-1', invite_token: t1 });
+      expect(r.user.username).toBe(`member_${hex}`);
+      const invite2 = await m.auth.createInvite(userId, { email: `u2-${hex}@example.com`, role: 'member' });
+      const t2 = new URL(invite2.invite_url).searchParams.get('invite')!;
+      await expectAppError(m.auth.registerUser({ email: `u2-${hex}@example.com`, username: `MEMBER_${hex}`.toLowerCase(), password: 'Synthetic-Member-Pass-2', invite_token: t2 }), 'USERNAME_TAKEN', 409);
+      // The failed registration rolled back: the invite is still redeemable.
+      expect((await m.auth.listInvites(userId)).find((i) => i.id === invite2.id)?.status).toBe('pending');
+      // Invite expiry is set from the database clock (independent of the pinned app clock).
+      const { rows } = await pool.query<{ ok: boolean }>(`SELECT expires_at > now() + interval '6 days' AS ok FROM user_invitations WHERE id = $1`, [invite2.id]);
+      expect(rows[0]!.ok).toBe(true);
+    } finally {
+      await m.close();
+    }
+  });
+});
+
+describe('auth status (GET /api/v1/auth/status)', () => {
+  const mk = (over: Partial<AppConfig>, p: Pool = pool) => createAppContainer({ pool: p, now: () => NOW, enforceRls: false, config: { ...container.config, ...over } });
+
+  it('reports dev / staging / production capabilities on a populated instance', async () => {
+    const dev = mk({ appEnv: 'development', mode: 'single_user', setupToken: undefined, demoLoginEnabled: true, googleClientId: undefined, googleClientSecret: undefined });
+    const staging = mk({ appEnv: 'staging', mode: 'multi_user', setupToken: 'synthetic-setup-token', demoLoginEnabled: true, googleClientId: GOOGLE_CLIENT_ID, googleClientSecret: GOOGLE_CLIENT_SECRET });
+    const prod = mk({ appEnv: 'production', mode: 'multi_user', setupToken: undefined, demoLoginEnabled: false, googleClientId: GOOGLE_CLIENT_ID, googleClientSecret: undefined });
+    try {
+      expect(await new CadenceApi(dev).authStatus()).toEqual({
+        env: 'development', mode: 'single_user', demo_login_enabled: true, google_auth_enabled: false, has_owner: true, registration_mode: 'closed', setup_token_required: false,
+      });
+      expect(await new CadenceApi(staging).authStatus()).toEqual({
+        env: 'staging', mode: 'multi_user', demo_login_enabled: true, google_auth_enabled: true, has_owner: true, registration_mode: 'invite_only', setup_token_required: true,
+      });
+      expect(await new CadenceApi(prod).authStatus()).toEqual({
+        env: 'production', mode: 'multi_user', demo_login_enabled: false, google_auth_enabled: false, has_owner: true, registration_mode: 'invite_only', setup_token_required: true,
+      });
+      expect((await new CadenceApi(prod).health()).env).toBe('production');
+      if (process.env.CADENCE_DEMO_LOGIN === undefined) {
+        expect(loadConfig({ appEnv: 'production' }).demoLoginEnabled).toBe(false);
+        expect(loadConfig({ appEnv: 'staging' }).demoLoginEnabled).toBe(true);
+      }
+    } finally {
+      await Promise.all([dev.close(), staging.close(), prod.close()]);
+    }
+  });
+
+  it('fails closed (no initial-owner registration) instead of throwing when the database is unreachable', async () => {
+    const dead = createPool({ connectionString: 'postgresql://nobody:nothing@127.0.0.1:1/none', max: 1, connectionTimeoutMillis: 500 });
+    const c1 = mk({ appEnv: 'production', mode: 'single_user' }, dead);
+    const c2 = mk({ appEnv: 'staging', mode: 'multi_user' }, dead);
+    try {
+      expect(await new CadenceApi(c1).authStatus()).toMatchObject({ has_owner: true, registration_mode: 'closed' });
+      expect(await new CadenceApi(c2).authStatus()).toMatchObject({ has_owner: true, registration_mode: 'invite_only' });
+      expect((await new CadenceApi(c1).health()).database).toBe('unreachable');
+    } finally {
+      await Promise.all([c1.close(), c2.close()]);
+      await dead.end();
+    }
+  });
+});
+
+describe('Google OAuth 2.0 + PKCE + OIDC sign-in', () => {
+  let g: AppContainer;
+  beforeAll(() => {
+    g = googleContainer(pool);
+  });
+  afterAll(async () => {
+    await g?.close();
+  });
+
+  it('builds a PKCE S256 + nonce authorization request and a short-lived HttpOnly state cookie', async () => {
+    const start = await g.googleAuth.start({ next: 'https://evil.example/steal' });
+    const url = new URL(start.authorizeUrl);
+    expect(url.origin + url.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth');
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({
+      client_id: GOOGLE_CLIENT_ID,
+      redirect_uri: 'http://localhost:3000/api/v1/auth/google/callback',
+      response_type: 'code',
+      scope: 'openid email profile',
+      code_challenge_method: 'S256',
+    });
+    expect(url.searchParams.get('code_challenge')).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(url.searchParams.get('state')).not.toBe(url.searchParams.get('nonce'));
+    expect(start.stateCookieName).toBe('cadence_google_oauth_dev');
+    expect(start.cookieOptions).toEqual({ httpOnly: true, secure: false, sameSite: 'lax', path: '/', maxAge: 600 });
+    expect(start.stateCookieValue).not.toContain(url.searchParams.get('state')!);
+  });
+
+  it('links an authoritative Gmail account, blocks unlinked third-party email takeover, and signs returning google_sub in', async () => {
+    const hex = randomBytes(3).toString('hex');
+    const thirdPartyEmail = `third-${hex}@example.com`;
+    await createPasswordUser(g, { email: thirdPartyEmail, password: 'Synthetic-Linker-Pass-1' });
+    await expectGoogleDenied(fakeGoogle.signIn(g, { sub: `1001${hex}`, email: thirdPartyEmail }), 'account_conflict');
+
+    const email = `linker-${hex}@gmail.com`;
+    const sub = `1000${hex}`;
+    const id = await createPasswordUser(g, { email, password: 'Synthetic-Linker-Pass-1' });
+    const linked = await fakeGoogle.signIn(g, { sub, email: email.toUpperCase() }, { next: 'https://evil.example/x' });
+    expect(linked.outcome).toBe('linked');
+    expect(linked.issue.user.id).toBe(id);
+    expect(linked.next).toBe('/');
+    expect((await g.auth.getCurrentUser(linked.issue.token))?.user.id).toBe(id);
+    const last = fakeGoogle.tokenRequests.at(-1)!;
+    expect(Object.fromEntries(last)).toMatchObject({ grant_type: 'authorization_code', client_id: GOOGLE_CLIENT_ID, client_secret: GOOGLE_CLIENT_SECRET, redirect_uri: 'http://localhost:3000/api/v1/auth/google/callback' });
+    const { rows } = await pool.query<{ google_sub: string; email_verified_at: Date | null }>(`SELECT google_sub, email_verified_at FROM users WHERE id = $1`, [id]);
+    expect(rows[0]).toMatchObject({ google_sub: sub });
+    expect(rows[0]!.email_verified_at).not.toBeNull();
+
+    // Returning user: matched by google_sub even if their Google email changed.
+    const again = await fakeGoogle.signIn(g, { sub, email: `renamed-${hex}@example.com` }, { next: '/training?tab=log' });
+    expect(again).toMatchObject({ outcome: 'signed_in', next: '/training?tab=log' });
+    expect(again.issue.user.id).toBe(id);
+    // The password still works alongside Google.
+    expect((await g.auth.loginWithPassword(email, 'Synthetic-Linker-Pass-1')).user.id).toBe(id);
+    const audit = await pool.query<{ n: number }>(`SELECT count(*)::int AS n FROM audit_events WHERE user_id = $1 AND action = 'auth.login' AND metadata_json->>'method' = 'google'`, [id]);
+    expect(audit.rows[0]!.n).toBe(2);
+  });
+
+  it('requires the single-use invite token for Google invited signup and rejects uninvited sign-ups cleanly', async () => {
+    const hex = randomBytes(3).toString('hex');
+    const invitedEmail = `invited-${hex}@example.com`;
+    const invite = await g.auth.createInvite(userId, { email: invitedEmail, role: 'admin' });
+    const inviteToken = new URL(invite.invite_url).searchParams.get('invite')!;
+    // Having an email matching an invite without holding the invite token must NOT consume or redeem it.
+    await expectGoogleDenied(fakeGoogle.signIn(g, { sub: `2000${hex}`, email: invitedEmail, name: 'Invited Admin' }), 'invite_required');
+    const created = await fakeGoogle.signIn(g, { sub: `2000${hex}`, email: invitedEmail, name: 'Invited Admin' }, { inviteToken });
+    expect(created.outcome).toBe('created');
+    expect(created.issue.user).toMatchObject({ role: 'admin', email: invitedEmail, display_name: 'Invited Admin', username: null });
+    expect((await g.auth.listInvites(userId)).find((i) => i.id === invite.id)?.status).toBe('consumed');
+    // Google-only accounts have no password: password login fails with the generic error (timing-equalised).
+    await expectAppError(g.auth.loginWithPassword(invitedEmail, 'any-password-at-all'), 'UNAUTHENTICATED', 401);
+
+    const before = await pool.query<{ n: number }>(`SELECT count(*)::int AS n FROM users`);
+    await expectGoogleDenied(fakeGoogle.signIn(g, { sub: `3000${hex}`, email: `stranger-${hex}@example.com` }), 'invite_required');
+    expect((await pool.query<{ n: number }>(`SELECT count(*)::int AS n FROM users`)).rows[0]!.n).toBe(before.rows[0]!.n);
+
+    const open = googleContainer(pool, { googleOpenSignup: true });
+    const single = googleContainer(pool, { mode: 'single_user' });
+    try {
+      const self = await fakeGoogle.signIn(open, { sub: `4000${hex}`, email: `open-${hex}@example.com` });
+      expect(self).toMatchObject({ outcome: 'created' });
+      expect(self.issue.user.role).toBe('member');
+      await expectGoogleDenied(fakeGoogle.signIn(single, { sub: `5000${hex}`, email: `closed-${hex}@example.com` }), 'registration_closed');
+    } finally {
+      await Promise.all([open.close(), single.close()]);
+    }
+  });
+
+  it('rejects invalid state, tampered state cookies, nonce mismatches, unverified emails and disabled accounts', async () => {
+    const hex = randomBytes(3).toString('hex');
+    await expectGoogleDenied(fakeGoogle.signIn(g, { sub: `6000${hex}`, email: `s-${hex}@example.com` }, { tamperState: true }), 'invalid_state');
+    await expectGoogleDenied(fakeGoogle.signIn(g, { sub: `6000${hex}`, email: `s-${hex}@example.com` }, { tamperCookie: true }), 'invalid_state');
+    await expectGoogleDenied(g.googleAuth.complete({ code: 'x', state: 'y', stateCookieValue: null }), 'invalid_state');
+    const start = await g.googleAuth.start({});
+    await expectGoogleDenied(g.googleAuth.complete({ code: null, state: new URL(start.authorizeUrl).searchParams.get('state'), stateCookieValue: start.stateCookieValue }), 'missing_code');
+    await expectGoogleDenied(fakeGoogle.signIn(g, { sub: `6000${hex}`, email: `n-${hex}@example.com` }, { wrongNonce: true }), 'invalid_id_token');
+    await expectGoogleDenied(fakeGoogle.signIn(g, { sub: `6000${hex}`, email: `a-${hex}@example.com`, aud: 'another-client' }), 'invalid_id_token');
+    await expectGoogleDenied(fakeGoogle.signIn(g, { sub: `6000${hex}`, email: `u-${hex}@example.com`, email_verified: false }), 'email_unverified');
+
+    const disabledEmail = `disabled-${hex}@example.com`;
+    const id = await createPasswordUser(g, { email: disabledEmail, password: 'Synthetic-Disabled-Pass-1' });
+    await pool.query(`UPDATE users SET status = 'disabled', google_sub = $2 WHERE id = $1`, [id, `7000${hex}`]);
+    await expectGoogleDenied(fakeGoogle.signIn(g, { sub: `7000${hex}`, email: disabledEmail }), 'account_disabled');
+    await expectGoogleDenied(fakeGoogle.signIn(g, { sub: `7001${hex}`, email: disabledEmail }), 'account_disabled');
+  });
+
+  it('is disabled (404 → /login?oauth_error=disabled) without a client id and secret', async () => {
+    const off = googleContainer(pool, { googleClientSecret: undefined });
+    try {
+      expect(off.googleAuth.enabled).toBe(false);
+      await expectGoogleDenied(off.googleAuth.start({}), 'disabled');
+    } finally {
+      await off.close();
+    }
+  });
+});
+
+describe('empty instance: bootstrap, fail-closed production setup, owner provisioning', () => {
+  const emptyDb = `cadence_app_empty_${process.pid}`;
+  const emptyUrl = (() => {
+    const u = new URL(baseUrl);
+    u.pathname = `/${emptyDb}`;
+    return u.toString();
+  })();
+  let ePool: Pool;
+  const opened: AppContainer[] = [];
+  const mk = (over: Partial<AppConfig>): AppContainer => {
+    const c = googleContainer(ePool, { mode: 'single_user', appEnv: 'development', setupToken: undefined, ...over });
+    opened.push(c);
+    return c;
+  };
+  const userCount = async (): Promise<number> => (await ePool.query<{ n: number }>(`SELECT count(*)::int AS n FROM users`)).rows[0]!.n;
+
+  beforeAll(async () => {
+    await admin.query(`DROP DATABASE IF EXISTS ${emptyDb} WITH (FORCE)`);
+    await admin.query(`CREATE DATABASE ${emptyDb}`);
+    ePool = createPool({ connectionString: emptyUrl, max: 4, applicationName: 'cadence-app-empty-test' });
+    await runMigrations(ePool);
+  }, 120_000);
+
+  afterAll(async () => {
+    await Promise.all(opened.map((c) => c.close()));
+    await ePool?.end();
+    await admin.query(`DROP DATABASE IF EXISTS ${emptyDb} WITH (FORCE)`);
+  }, 60_000);
+
+  it('offers initial-owner setup only while empty; production web setup and Google bootstrap fail closed', async () => {
+    const prod = mk({ appEnv: 'production', mode: 'multi_user', demoLoginEnabled: false, googleClientSecret: undefined });
+    expect(await new CadenceApi(prod).authStatus()).toEqual({
+      env: 'production', mode: 'multi_user', demo_login_enabled: false, google_auth_enabled: false, has_owner: false, registration_mode: 'initial_owner', setup_token_required: true,
+    });
+    const denied = await expectAppError(prod.auth.registerUser({ email: 'owner@example.com', password: 'Synthetic-Owner-Pass-1' }), 'POLICY_DENIED', 403);
+    expect(denied.message).toBe('A setup token or CLI provisioning is required to create the owner account in production');
+
+    const tokened = mk({ appEnv: 'staging', setupToken: 'synthetic-setup-token-1234' });
+    await expectAppError(tokened.auth.registerUser({ email: 'owner@example.com', password: 'Synthetic-Owner-Pass-1', setup_token: 'wrong-token' }), 'POLICY_DENIED', 403);
+    await expectAppError(tokened.auth.registerUser({ email: 'owner@example.com', password: 'Synthetic-Owner-Pass-1' }), 'POLICY_DENIED', 403);
+
+    await expectGoogleDenied(fakeGoogle.signIn(mk({ appEnv: 'production' }), { sub: '9000001', email: 'g-owner@example.com' }), 'registration_closed');
+    await expectGoogleDenied(fakeGoogle.signIn(tokened, { sub: '9000001', email: 'g-owner@example.com' }), 'registration_closed');
+    expect(await userCount()).toBe(0);
+  });
+
+  it('dev Google sign-in bootstraps the owner; concurrent first-owner registrations create exactly one owner', async () => {
+    const dev = mk({});
+    const first = await fakeGoogle.signIn(dev, { sub: '9000002', email: 'g-owner@example.com' });
+    expect(first.outcome).toBe('created');
+    expect(first.issue.user.role).toBe('owner');
+    expect((await new CadenceApi(dev).authStatus()).registration_mode).toBe('closed');
+    expect(await dev.db.purgeUser(first.issue.user.id)).toBe(true);
+
+    const results = await Promise.allSettled([
+      dev.auth.registerUser({ email: 'race-a@example.com', password: 'Synthetic-Race-Pass-1' }),
+      dev.auth.registerUser({ email: 'race-b@example.com', password: 'Synthetic-Race-Pass-2' }),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect((results.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason).toMatchObject({ code: 'POLICY_DENIED' });
+    const winner = (results.find((r) => r.status === 'fulfilled') as PromiseFulfilledResult<{ user: { id: string; role: string } }>).value.user;
+    expect(winner.role).toBe('owner');
+    expect(await dev.db.purgeUser(winner.id)).toBe(true);
+    expect(await userCount()).toBe(0);
+  });
+
+  it('provisions the owner from env-style input idempotently, revoking sessions on re-provision', async () => {
+    const dev = mk({});
+    const r1 = await provisionOwner(ePool, { username: 'Owner_Main', email: 'Owner@Example.com', password: 'Synthetic-Owner-Pass-1', displayName: 'Owner', timezone: 'Europe/Berlin' });
+    expect(r1).toMatchObject({ action: 'created', username: 'owner_main' });
+    const s1 = await dev.auth.loginWithPassword('OWNER_MAIN', 'Synthetic-Owner-Pass-1');
+    expect(s1.user).toMatchObject({ id: r1.userId, role: 'owner', username: 'owner_main', email: 'owner@example.com', timezone: 'Europe/Berlin', display_name: 'Owner' });
+    expect(await new CadenceApi(dev).authStatus()).toMatchObject({ has_owner: true, registration_mode: 'closed' });
+
+    // Lock the owner out, then re-provision: new password, lockout cleared, every session revoked.
+    await ePool.query(`UPDATE users SET failed_login_count = 5, locked_until = $2 WHERE id = $1`, [r1.userId, new Date(NOW.getTime() + 3600_000)]);
+    const r2 = await provisionOwner(ePool, { username: 'owner_main', password: 'Synthetic-Owner-Pass-2' });
+    expect(r2).toMatchObject({ action: 'updated', userId: r1.userId, username: 'owner_main' });
+    expect(await dev.auth.getCurrentUser(s1.token)).toBeNull();
+    await expectAppError(dev.auth.loginWithPassword('owner_main', 'Synthetic-Owner-Pass-1'), 'UNAUTHENTICATED', 401);
+    const s2 = await dev.auth.loginWithPassword('owner@example.com', 'Synthetic-Owner-Pass-2');
+    expect(s2.user).toMatchObject({ id: r1.userId, timezone: 'Europe/Berlin', display_name: 'Owner' });
+    expect((await ePool.query<{ n: number }>(`SELECT count(*)::int AS n FROM users WHERE role = 'owner'`)).rows[0]!.n).toBe(1);
+
+    // Changing owner email clears any previously linked Google identity so the old Google user can't regain access.
+    await ePool.query(`UPDATE users SET google_sub = 'old-google-sub-123' WHERE id = $1`, [r1.userId]);
+    await provisionOwner(ePool, { username: 'owner_main', email: 'owner-rotated@example.com', password: 'Synthetic-Owner-Pass-2' });
+    const gRow = await ePool.query<{ google_sub: string | null }>(`SELECT google_sub FROM users WHERE id = $1`, [r1.userId]);
+    expect(gRow.rows[0]!.google_sub).toBeNull();
+
+    const audit = await ePool.query<{ n: number }>(`SELECT count(*)::int AS n FROM audit_events WHERE user_id = $1 AND action = 'auth.provision_owner'`, [r1.userId]);
+    expect(audit.rows[0]!.n).toBe(3);
+
+    // Refuses to take another account's identifier; never echoes the password.
+    await ePool.query(`INSERT INTO users (email, role) VALUES ('member@example.com', 'member')`);
+    await expect(provisionOwner(ePool, { email: 'member@example.com', password: 'Synthetic-Owner-Pass-3' })).rejects.toThrow(/Another account/);
+    const short = await provisionOwner(ePool, { username: 'owner_main', password: 'short-pass' }).catch((e: Error) => e);
+    expect((short as Error).message).toMatch(/at least 12/);
+    expect((short as Error).message).not.toContain('short-pass');
+    await expect(provisionOwner(ePool, { password: 'Synthetic-Owner-Pass-3' })).rejects.toThrow(/OWNER_USERNAME/);
   });
 });

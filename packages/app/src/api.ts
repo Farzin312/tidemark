@@ -8,7 +8,7 @@ import { z } from 'zod/v4';
 import { OpenAICompatibleSttAdapter, ProviderError } from '@cadence/agent';
 import { ModelConnectionUpsertDto, type TodayDashboardDto } from '@cadence/contracts';
 import { DEMO_EMAIL, type UserTx } from '@cadence/db';
-import type { CurrentUser } from './auth';
+import type { AuthStatusDto, CurrentUser } from './auth';
 import type { AppContainer } from './container';
 import { getProfileInfo, todayFor, type ActorContext } from './core';
 import { AppError, Errors } from './errors';
@@ -234,6 +234,7 @@ export interface TranscriptDto {
 export interface SessionUserDto {
   user_id: string;
   email: string | null;
+  username: string | null;
   display_name: string | null;
   role: CurrentUser['role'];
   timezone: string;
@@ -241,7 +242,7 @@ export interface SessionUserDto {
 }
 
 export function toSessionUser(u: CurrentUser): SessionUserDto {
-  return { user_id: u.id, email: u.email, display_name: u.display_name, role: u.role, timezone: u.timezone, is_demo: u.email === DEMO_EMAIL };
+  return { user_id: u.id, email: u.email, username: u.username, display_name: u.display_name, role: u.role, timezone: u.timezone, is_demo: u.email === DEMO_EMAIL };
 }
 
 // ─────────────────────────────────────────── facade
@@ -257,14 +258,26 @@ export class CadenceApi {
     return this.c.db.withUserTransaction(userId, (tx) => fn(tx, this.ctx(userId), this.c.deps.now()), readOnly ? { readOnly: true } : {});
   }
 
-  async health(): Promise<{ status: 'ok' | 'degraded'; version: string; database: 'ok' | 'unreachable'; mode: AppContainer['config']['mode']; time: string }> {
+  async health(): Promise<{ status: 'ok' | 'degraded'; version: string; env: AppContainer['config']['appEnv']; database: 'ok' | 'unreachable'; mode: AppContainer['config']['mode']; time: string }> {
     let database: 'ok' | 'unreachable' = 'ok';
     try {
       await this.c.pool.query('SELECT 1');
     } catch {
       database = 'unreachable';
     }
-    return { status: database === 'ok' ? 'ok' : 'degraded', version: this.c.config.version, database, mode: this.c.config.mode, time: this.c.deps.now().toISOString() };
+    return {
+      status: database === 'ok' ? 'ok' : 'degraded',
+      version: this.c.config.version,
+      env: this.c.config.appEnv,
+      database,
+      mode: this.c.config.mode,
+      time: this.c.deps.now().toISOString(),
+    };
+  }
+
+  /** Public sign-in/setup capabilities (`GET /api/v1/auth/status`); never throws — fails closed when the DB is down. */
+  authStatus(): Promise<AuthStatusDto> {
+    return this.c.auth.getAuthStatus();
   }
 
   // today / nutrition

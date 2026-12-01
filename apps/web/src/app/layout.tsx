@@ -15,7 +15,7 @@ const barlow = Barlow_Condensed({ subsets: ['latin'], weight: ['600', '700'], va
 
 export const metadata: Metadata = {
   title: { default: 'Tidemark', template: '%s · Tidemark' },
-  description: 'Open-source, self-hostable, AI-native instrument for nutrition, training and body trends.',
+  description: 'Self-hosted AI fitness instrument for nutrition, training, and body trends.',
   applicationName: 'Tidemark',
   manifest: '/manifest.json',
   appleWebApp: { capable: true, title: 'Tidemark', statusBarStyle: 'default' },
@@ -30,7 +30,11 @@ export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
   viewportFit: 'cover',
-  themeColor: '#f7f5f0',
+  /* Media-aware so the browser chrome matches before JS runs; the boot script then pins it to the saved theme. */
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: '#f7f5f0' },
+    { media: '(prefers-color-scheme: dark)', color: '#111110' },
+  ],
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

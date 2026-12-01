@@ -3,7 +3,7 @@
 import { ArrowRight } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import type { TodayDashboardDto } from '@cadence/contracts';
 import { api, notifyDataChanged } from '../lib/client/api';
 import { addDays, fmt, fmtDate, greeting, localDate } from '../lib/client/format';
@@ -13,14 +13,13 @@ import { copyDay } from '../lib/client/repeat';
 import { InboxRow, ReceiptRow } from '../components/activity/Receipts';
 import { useCoach } from '../components/coach/CoachProvider';
 import { QuickLogBar } from '../components/coach/QuickLogBar';
+import { ShellToggle } from '../components/shell/ShellFrame';
 import { BodyPulse } from '../components/today/BodyPulse';
 import { ChronicleStream } from '../components/today/ChronicleStream';
 import { DateStepper } from '../components/today/DateStepper';
 import { FuelActions, FuelDial, HydrationBar, MacroColumns, MealSlotBar } from '../components/today/FuelDial';
 import { MomentumStrip, weekEnding, type MomentumDay } from '../components/today/MomentumStrip';
 import { TrainingCard } from '../components/today/TrainingCard';
-import { IconCoach } from '../components/ui/CadenceIcons';
-import { celebrateOnce } from '../components/ui/Celebrate';
 import { Num, TotalNum } from '../components/ui/Num';
 import { EmptyState, LoadError, PageHeader, SectionHead, Skeleton, SkeletonRows } from '../components/ui/kit';
 import { useToast } from '../components/ui/Toast';
@@ -76,18 +75,6 @@ export default function TodayPage() {
     }));
   }, [date, today, feed.data, training.data, cardioWeek.data, view]);
 
-  // Daily macro completion: protein reached with energy inside the target window. Fires once per day per device.
-  useEffect(() => {
-    if (!view || !today || view.date !== today) return;
-    const t = view.nutrition.targets;
-    const kcal = view.nutrition.totals.energy_kcal;
-    const protein = view.nutrition.totals.protein_g;
-    if (!t?.energy_kcal || !t.protein_g || kcal === null || protein === null) return;
-    if (protein >= t.protein_g && kcal >= t.energy_kcal * 0.9 && kcal <= t.energy_kcal * 1.05) {
-      celebrateOnce(`macros:${view.date}`, { tone: 'accent', label: 'Macros on target today' });
-    }
-  }, [view, today]);
-
   const openBulk = useCallback(() => router.push(`/nutrition?date=${date ?? ''}&bulk=1`), [router, date]);
   const compose = useCallback((prompt: string) => coach.compose(prompt, 'quick'), [coach]);
 
@@ -97,10 +84,10 @@ export default function TodayPage() {
     try {
       const res = await copyDay(addDays(date, -1), date);
       if (res.meals === 0) {
-        toast.push({ title: 'Nothing to repeat', detail: `${fmtDate(addDays(date, -1))} has no logged meals.`, tone: 'attn' });
+        toast.push({ title: 'Nothing to repeat', detail: `No meals on ${fmtDate(addDays(date, -1))}`, tone: 'attn' });
       } else {
         notifyDataChanged();
-        toast.push({ title: `Repeated ${res.meals} meal${res.meals === 1 ? '' : 's'} · ${res.items} items`, detail: 'Fresh nutrient snapshot taken now', tone: 'ok', undo: res.undo });
+        toast.push({ title: `Repeated ${res.meals} meal${res.meals === 1 ? '' : 's'}`, detail: `${res.items} items`, tone: 'ok', undo: res.undo });
       }
     } catch (error) {
       toast.fail('Nothing was copied', error);
@@ -113,8 +100,8 @@ export default function TodayPage() {
     return (
       <div aria-busy="true">
         <Skeleton className="h-4 w-40" />
-        <Skeleton className="mt-4 h-14 w-3/5" />
-        <Skeleton className="mt-10 h-36 w-full" />
+        <Skeleton className="mt-4 h-12 w-3/5" />
+        <Skeleton className="mt-8 h-12 w-full !rounded-2xl" />
         <Skeleton className="mt-6 h-80 w-full" />
       </div>
     );
@@ -125,28 +112,20 @@ export default function TodayPage() {
   const name = view?.display_name?.split(' ')[0] ?? null;
   const next = view?.training.next_planned ?? null;
   const pendingInbox = (inbox.data ?? []).filter((i) => i.status === 'pending' || i.status === 'delivered' || i.status === 'read');
-
-  const controls = (
-    <>
-      <DateStepper date={date} today={today} onChange={(next) => setPicked(next === today ? null : next)} />
-      <button type="button" className="btn btn-ink" onClick={() => coach.setOpen(true)}>
-        <IconCoach size={18} tone="ink" /> Coach
-      </button>
-    </>
-  );
+  const pick = (day: string) => setPicked(day === today ? null : day);
+  const more = 'inline-flex min-h-9 items-center gap-1 text-[12.5px] font-semibold text-ink-2 transition-colors hover:text-ink';
 
   return (
-    <div>
+    <div className="@container">
       <PageHeader
         eyebrow={
           <>
             {fmtDate(date, { year: !isToday })}
             {next ? (
               <span className="num ml-2 normal-case tracking-normal text-ink-3">
-                · cycle {next.cycle_number}, session {next.cycle_position}/{next.cycle_length}
+                · Cycle {next.cycle_number} · {next.cycle_position}/{next.cycle_length}
               </span>
             ) : null}
-            <span className="ml-2 normal-case tracking-normal text-ink-3">· {shell === 'chronicle' ? 'Chronicle' : 'Atelier'}</span>
           </>
         }
         title={
@@ -161,21 +140,24 @@ export default function TodayPage() {
               .
             </>
           ) : (
-            <>
-              <span className="display-italic">{fmtDate(date)}</span>, in review.
-            </>
+            <span className="display-italic">{fmtDate(date)}</span>
           )
         }
         lede={<Lede view={view} loading={dash.initial || (dash.loading && !sameDay)} isToday={isToday} />}
-        actions={controls}
+        actions={
+          <>
+            <DateStepper date={date} today={today} onChange={pick} />
+            <ShellToggle />
+          </>
+        }
       />
 
-      <QuickLogBar context="today" date={date} className="-mt-1 mb-6" />
+      <QuickLogBar context="today" date={date} className="mb-6" />
 
       {view && view.warnings.length > 0 ? (
         <ul className="-mt-2 mb-6 flex flex-wrap gap-1.5">
           {view.warnings.map((w, i) => (
-            <li key={i} className="chip chip-dashed !h-auto !whitespace-normal !py-1" data-tip={w.code}>
+            <li key={i} className="chip !h-auto !whitespace-normal !py-1" data-tip={w.code} data-tip-align="left">
               {w.message}
             </li>
           ))}
@@ -183,8 +165,8 @@ export default function TodayPage() {
       ) : null}
 
       {shell === 'chronicle' ? (
-        <div className="grid gap-8 lg:grid-cols-12">
-          <div className="lg:col-span-8">
+        <div className="grid gap-x-6 gap-y-8 @4xl:grid-cols-12">
+          <div className="min-w-0 @4xl:col-span-8">
             {view ? (
               <ChronicleStream dash={view} hydration={hydration.data} cardio={cardioWeek.data?.activities ?? []} now={now} onLog={compose} onBulk={openBulk} />
             ) : dash.error ? (
@@ -193,133 +175,119 @@ export default function TodayPage() {
               <SkeletonRows rows={5} />
             )}
           </div>
-          <aside className="space-y-6 lg:col-span-4">
-            <div className="border-t border-ink pt-3">
-              <p className="eyebrow">Day ledger</p>
-              <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-4">
-                <Ledger label="kcal eaten">{view ? <TotalNum totals={view.nutrition.totals} code="energy_kcal" /> : <Num value={null} unknownTip="Not loaded" />}</Ledger>
-                <Ledger label="kcal left">
+          <aside className="min-w-0 space-y-5 @4xl:col-span-4">
+            <div className="panel px-5 py-4">
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-4">
+                <Ledger label="Eaten">{view ? <TotalNum totals={view.nutrition.totals} code="energy_kcal" /> : <Num value={null} unknownTip="Not loaded" />}</Ledger>
+                <Ledger label="Left">
                   <Num value={view?.nutrition.remaining.energy_kcal ?? null} unknownTip="No target, or energy unknown" />
                 </Ledger>
                 <Ledger label="Protein">{view ? <TotalNum totals={view.nutrition.totals} code="protein_g" decimals={0} unit="g" /> : <Num value={null} unknownTip="Not loaded" />}</Ledger>
                 <Ledger label="Water">
-                  <Num value={hydration.data?.total_ml ?? null} unit="ml" unknownTip="Hydration not loaded" />
+                  <Num value={hydration.data?.total_ml ?? null} unit="ml" unknownTip="Not loaded" />
                 </Ledger>
               </dl>
+              <div className="mt-4 border-t border-line pt-4">
+                <HydrationBar date={date} hydration={hydration} />
+              </div>
+              <div className="mt-4 border-t border-line pt-4">
+                <FuelActions onBulkAdd={openBulk} onRepeat={() => void repeatYesterday()} repeating={repeating} />
+              </div>
             </div>
-            <HydrationBar date={date} hydration={hydration} />
-            <FuelActions onBulkAdd={openBulk} onRepeat={() => void repeatYesterday()} repeating={repeating} />
             <BodyPulse body={view?.body ?? null} progress={progress} />
           </aside>
         </div>
       ) : (
-        <div className="space-y-10">
-          <section aria-label="Momentum">
-            <SectionHead index="01" title="Momentum" sub="Seven days, counted flexibly. Rest days keep it intact." />
-            <MomentumStrip days={momentum} today={today} selected={date} onPick={(day) => setPicked(day === today ? null : day)} />
+        <div className="grid gap-x-6 gap-y-8 @4xl:grid-cols-12">
+          <section className="min-w-0 @4xl:col-span-7" aria-label="Fuel and hydration">
+            <SectionHead
+              title="Fuel"
+              aside={
+                <Link href={`/nutrition?date=${date}`} className={more}>
+                  Diary <ArrowRight size={13} aria-hidden />
+                </Link>
+              }
+            />
+            <div className="panel @container px-5 py-6 sm:px-7">
+              {view ? (
+                <div className="grid items-center gap-x-8 gap-y-6 @md:grid-cols-[minmax(0,236px)_1fr] @2xl:grid-cols-[minmax(0,272px)_1fr]">
+                  <FuelDial nutrition={view.nutrition} size={272} />
+                  <div className="min-w-0 space-y-6">
+                    <MacroColumns nutrition={view.nutrition} />
+                    <MealSlotBar meals={view.nutrition.meals} target={view.nutrition.targets?.energy_kcal ?? null} />
+                  </div>
+                </div>
+              ) : dash.error ? (
+                <LoadError error={dash.error} what="today's fuel" onRetry={dash.reload} />
+              ) : (
+                <div className="grid items-center gap-x-8 gap-y-6 @md:grid-cols-[minmax(0,236px)_1fr]">
+                  <Skeleton className="mx-auto aspect-square w-full max-w-[236px] !rounded-full" />
+                  <SkeletonRows rows={3} />
+                </div>
+              )}
+              <div className="mt-6 border-t border-line pt-5">
+                <HydrationBar date={date} hydration={hydration} />
+              </div>
+              <div className="mt-5 border-t border-line pt-5">
+                <FuelActions onBulkAdd={openBulk} onRepeat={() => void repeatYesterday()} repeating={repeating} />
+              </div>
+            </div>
           </section>
 
-          <div className="grid gap-x-8 gap-y-10 lg:grid-cols-12">
-            <section className="lg:col-span-7" aria-label="Fuel and hydration">
-              <SectionHead
-                index="02"
-                title="Fuel & hydration"
-                aside={
-                  <Link href={`/nutrition?date=${date}`} className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-ink-2 hover:text-ink">
-                    Diary <ArrowRight size={13} />
-                  </Link>
-                }
-              />
-              <div className="panel px-5 py-6 sm:px-7">
-                {view ? (
-                  <>
-                    <div className="grid items-center gap-6 sm:grid-cols-[minmax(0,260px)_1fr]">
-                      <FuelDial nutrition={view.nutrition} size={260} />
-                      <div className="min-w-0 space-y-6">
-                        <MacroColumns nutrition={view.nutrition} />
-                        <MealSlotBar meals={view.nutrition.meals} target={view.nutrition.targets?.energy_kcal ?? null} />
-                      </div>
-                    </div>
-                    {view.nutrition.totals.unknown.length > 0 ? (
-                      <p className="mt-5 rounded-xl border border-dashed border-line-strong px-3 py-2 text-[12px] leading-snug text-ink-2">
-                        <span className="num-gte">≥</span> Totals are lower bounds: at least one logged item has no value for{' '}
-                        <span className="num">{view.nutrition.totals.unknown.map((c) => c.replace(/_(g|mg|kcal)$/, '').replace(/_/g, ' ')).join(', ')}</span>. Unknown is excluded, never counted as 0.
-                      </p>
-                    ) : null}
-                  </>
-                ) : dash.error ? (
-                  <LoadError error={dash.error} what="today's fuel" onRetry={dash.reload} />
-                ) : (
-                  <div className="grid items-center gap-6 sm:grid-cols-[260px_1fr]">
-                    <Skeleton className="mx-auto h-[240px] w-[240px] !rounded-full" />
-                    <SkeletonRows rows={3} />
-                  </div>
-                )}
-                <div className="mt-6 border-t border-line pt-5">
-                  <HydrationBar date={date} hydration={hydration} />
-                </div>
-                <div className="mt-5 border-t border-line pt-5">
-                  <FuelActions onBulkAdd={openBulk} onRepeat={() => void repeatYesterday()} repeating={repeating} />
-                </div>
-              </div>
+          <div className="grid min-w-0 content-start gap-x-6 gap-y-8 @2xl:grid-cols-2 @4xl:col-span-5 @4xl:grid-cols-1">
+            <section className="min-w-0" aria-label="Momentum">
+              <SectionHead title="Momentum" />
+              <MomentumStrip days={momentum} today={today} selected={date} onPick={pick} />
             </section>
-
-            <section className="lg:col-span-5" aria-label="Training">
-              <SectionHead index="03" title="Training cycle & next up" />
+            <section className="min-w-0" aria-label="Training">
+              <SectionHead title="Training" />
               <TrainingCard training={view?.training ?? null} overview={training} cardio={view?.cardio ?? null} cardioWeek={cardioWeek} date={date} />
             </section>
+          </div>
 
-            <section className="lg:col-span-7" aria-label="Body and expenditure">
-              <SectionHead index="04" title="Body & TDEE pulse" />
-              <BodyPulse body={view?.body ?? null} progress={progress} />
-            </section>
+          <section className="min-w-0 @4xl:col-span-7" aria-label="Body and expenditure">
+            <SectionHead title="Body" />
+            <BodyPulse body={view?.body ?? null} progress={progress} />
+          </section>
 
-            <section className="lg:col-span-5" aria-label="Inbox and receipts">
-              <SectionHead
-                index="05"
-                title="Inbox & receipts"
-                aside={
-                  <Link href="/activity" className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-ink-2 hover:text-ink">
-                    All activity <ArrowRight size={13} />
-                  </Link>
-                }
-              />
-              <div className="panel px-5 py-2 sm:px-6">
-                {inbox.error && !inbox.data ? (
-                  <div className="py-3">
-                    <LoadError error={inbox.error} what="the inbox" onRetry={inbox.reload} compact />
-                  </div>
-                ) : pendingInbox.length > 0 ? (
+          <section className="min-w-0 @4xl:col-span-5" aria-label="Activity">
+            <SectionHead
+              title="Activity"
+              aside={
+                <Link href="/activity" className={more}>
+                  All <ArrowRight size={13} aria-hidden />
+                </Link>
+              }
+            />
+            <div className="panel px-5 py-2 sm:px-6">
+              {inbox.error && !inbox.data ? (
+                <div className="py-3">
+                  <LoadError error={inbox.error} what="the inbox" onRetry={inbox.reload} compact />
+                </div>
+              ) : pendingInbox.length > 0 ? (
+                <ul className="border-b border-line [&>li:first-child]:border-t-0">
+                  {pendingInbox.slice(0, 3).map((item) => (
+                    <InboxRow key={item.id} item={item} compact />
+                  ))}
+                </ul>
+              ) : null}
+              {view ? (
+                view.recent_activity.length > 0 ? (
                   <ul className="[&>li:first-child]:border-t-0">
-                    {pendingInbox.slice(0, 3).map((item) => (
-                      <InboxRow key={item.id} item={item} compact />
+                    {view.recent_activity.slice(0, 5).map((item) => (
+                      <ReceiptRow key={item.id} item={item} now={now} dense />
                     ))}
                   </ul>
-                ) : inbox.initial ? null : (
-                  <p className="py-3.5 text-[13px] text-ink-3">Inbox clear — nothing needs a decision.</p>
-                )}
-                <div className="border-t border-line">
-                  {view ? (
-                    view.recent_activity.length > 0 ? (
-                      <ul className="[&>li:first-child]:border-t-0">
-                        {view.recent_activity.slice(0, 5).map((item) => (
-                          <ReceiptRow key={item.id} item={item} now={now} dense />
-                        ))}
-                      </ul>
-                    ) : (
-                      <div className="py-4">
-                        <EmptyState title="No receipts yet">Every write — yours, the Coach&apos;s, or a connected app&apos;s — lands here with one-tap Undo.</EmptyState>
-                      </div>
-                    )
-                  ) : dash.error ? (
-                    <p className="py-3.5 text-[13px] text-ink-3">Receipts will appear when this day loads.</p>
-                  ) : (
-                    <SkeletonRows rows={3} className="py-3" />
-                  )}
-                </div>
-              </div>
-            </section>
-          </div>
+                ) : (
+                  <div className="py-4">
+                    <EmptyState title="No activity yet">Logged actions appear here with quick Undo.</EmptyState>
+                  </div>
+                )
+              ) : dash.error ? null : (
+                <SkeletonRows rows={3} className="py-3" />
+              )}
+            </div>
+          </section>
         </div>
       )}
     </div>
@@ -328,54 +296,51 @@ export default function TodayPage() {
 
 function Ledger({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div>
+    <div className="min-w-0">
       <dt className="eyebrow !text-[10px]">{label}</dt>
-      <dd className="mt-1 text-[24px] font-medium leading-none tracking-[-0.03em] text-ink">{children}</dd>
+      <dd className="mt-1 text-[22px] font-medium leading-none tracking-[-0.03em] text-ink">{children}</dd>
     </div>
   );
 }
 
+/** One line: what is left today, and what is next. */
 function Lede({ view, loading, isToday }: { view: TodayDashboardDto | null; loading: boolean; isToday: boolean }) {
-  if (!view) return loading ? 'Reading your day…' : 'Your day could not be loaded. Calculators, plate math and planners below still work on this device.';
+  if (!view) return loading ? 'Loading…' : "Couldn't load this day.";
   const rem = view.nutrition.remaining.energy_kcal;
   const pRem = view.nutrition.remaining.protein_g;
   const next = view.training.next_planned;
   const active = view.training.active_session;
   const hasTarget = view.nutrition.targets?.energy_kcal != null;
+  const strong = 'num font-semibold text-ink';
   return (
     <>
       {!hasTarget ? (
-        <>
-          No energy target is set yet — <Link href="/goals" className="font-semibold text-ink underline decoration-dotted underline-offset-4">set one in Goals</Link>.
-        </>
+        <Link href="/goals" className="font-semibold text-ink underline decoration-dotted underline-offset-4">
+          Set an energy target
+        </Link>
       ) : rem === null ? (
-        'Energy so far is unknown for at least part of what is logged.'
+        'Energy unknown for some items'
       ) : rem >= 0 ? (
         <>
-          <span className="num font-semibold text-ink">{fmt(rem)}</span> kcal {isToday ? 'left' : 'were left'}
+          <span className={strong}>{fmt(rem)}</span> kcal left
           {pRem !== null && pRem > 0 ? (
             <>
-              {' '}
-              and <span className="num font-semibold text-ink">{fmt(pRem)}</span> g of protein to go
+              {' · '}
+              <span className={strong}>{fmt(pRem)}</span> g protein to go
             </>
-          ) : pRem !== null ? (
-            ', protein covered'
           ) : null}
-          .
         </>
       ) : (
         <>
-          <span className="num font-semibold text-ink">{fmt(Math.abs(rem))}</span> kcal past target — one day is one data point.
+          <span className={strong}>{fmt(Math.abs(rem))}</span> kcal over target
         </>
-      )}{' '}
-      {isToday ? (
-        active ? (
-          <>A workout is open.</>
-        ) : next ? (
-          <>
-            <span className="font-semibold text-ink">{next.day_name}</span> is next in the rotation.
-          </>
-        ) : null
+      )}
+      {isToday && active ? ' · Workout in progress' : null}
+      {isToday && !active && next ? (
+        <>
+          {' · '}
+          <span className="font-semibold text-ink">{next.day_name}</span> next
+        </>
       ) : null}
     </>
   );

@@ -39,7 +39,7 @@ const LABEL_FIELDS = [
 type LabelCode = (typeof LABEL_FIELDS)[number]['code'];
 type Lookup = { status: 'idle' } | { status: 'loading'; code: string } | { status: 'found'; code: string; foods: FoodSearchResult[] } | { status: 'missing'; code: string } | { status: 'error'; code: string; error: unknown };
 
-/** Barcode Scanner + Custom Label Food. Camera scanning when the browser supports it; typing digits always works. */
+/** Barcode scanner + custom label food. Camera scanning when the browser supports it; typing digits always works. */
 export function BarcodeModal({ open, onClose, date }: { open: boolean; onClose: () => void; date: string }) {
   const [code, setCode] = useState('');
   const [lookup, setLookup] = useState<Lookup>({ status: 'idle' });
@@ -67,7 +67,7 @@ export function BarcodeModal({ open, onClose, date }: { open: boolean; onClose: 
   );
 
   return (
-    <Sheet open={open} onClose={onClose} eyebrow="Barcode & label" title="Scan it, or type the digits." width={560}>
+    <Sheet open={open} onClose={onClose} eyebrow="Nutrition" title="Scan label" width={560}>
       <div className="space-y-6">
         <Scanner active={open} onDetected={onDetected} />
 
@@ -78,7 +78,7 @@ export function BarcodeModal({ open, onClose, date }: { open: boolean; onClose: 
           }}
           className="flex items-end gap-2"
         >
-          <Field label="Barcode (EAN / UPC, 8–14 digits)" className="flex-1">
+          <Field label="Barcode" className="min-w-0 flex-1">
             <input
               className="input num !text-[16px] tracking-[0.08em]"
               inputMode="numeric"
@@ -90,32 +90,31 @@ export function BarcodeModal({ open, onClose, date }: { open: boolean; onClose: 
             />
           </Field>
           <button type="submit" className="btn btn-ink" disabled={!valid || lookup.status === 'loading'}>
-            {lookup.status === 'loading' ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />} Look up
+            {lookup.status === 'loading' ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <Search size={15} aria-hidden />} Look up
           </button>
         </form>
-        {code !== '' && !valid ? <p className="-mt-4 text-[11.5px] text-ink-3">A barcode is 8 to 14 digits — <span className="num">{code.length}</span> so far.</p> : null}
+        {code !== '' && !valid ? <p className="-mt-4 text-[11.5px] text-ink-3">8–14 digits (<span className="num">{code.length}</span> entered)</p> : null}
 
         {lookup.status === 'found' ? (
           <section>
-            <SectionHead index="✓" title="Match" sub={<span className="num">{lookup.code}</span>} />
+            <SectionHead title="Match" aside={<span className="num text-[11.5px] text-ink-3">{lookup.code}</span>} />
             <ul className="space-y-2.5">
               {lookup.foods.map((food) => (
                 <FoundFood key={food.food_id} food={food} date={date} />
               ))}
             </ul>
             <button type="button" className="btn btn-quiet btn-sm mt-3" onClick={() => setShowForm(true)}>
-              Not right? Enter the label yourself
+              Enter label manually
             </button>
           </section>
         ) : lookup.status === 'missing' ? (
-          <div className="rounded-2xl border border-dashed border-line-strong px-4 py-4">
-            <p className="text-[14px] font-semibold text-ink">
-              No food found for <span className="num">{lookup.code}</span>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface px-4 py-3">
+            <p className="text-[13.5px] font-semibold text-ink">
+              No match for <span className="num">{lookup.code}</span>
             </p>
-            <p className="mt-1 text-[12.5px] leading-snug text-ink-3">Nothing was guessed. Copy the numbers from the packet — leave anything the label doesn&apos;t state empty, and it stays unknown.</p>
             {!showForm ? (
-              <button type="button" className="btn btn-primary btn-sm mt-3" onClick={() => setShowForm(true)}>
-                Create custom label food
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowForm(true)}>
+                Enter label
               </button>
             ) : null}
           </div>
@@ -127,7 +126,7 @@ export function BarcodeModal({ open, onClose, date }: { open: boolean; onClose: 
           <section className={cx(lookup.status === 'idle' && 'border-t border-line pt-5')}>
             {lookup.status === 'idle' && !showForm ? (
               <button type="button" className="btn btn-sm" onClick={() => setShowForm(true)}>
-                Skip the barcode — create a custom label food
+                Enter label without barcode
               </button>
             ) : (
               <LabelForm barcode={valid ? code : ''} date={date} />
@@ -193,10 +192,10 @@ function Scanner({ active, onDetected }: { active: boolean; onDetected: (code: s
         const name = error instanceof DOMException ? error.name : '';
         setNotice(
           name === 'NotAllowedError'
-            ? 'Camera permission was denied. Allow it in the browser site settings, or type the digits below.'
+            ? 'Camera permission denied. Type the digits instead.'
             : name === 'NotFoundError'
-              ? 'No camera was found on this device. Type the digits below.'
-              : 'The camera could not start (it needs HTTPS or localhost). Type the digits below.',
+              ? 'No camera found. Type the digits instead.'
+              : "Camera couldn't start. Type the digits instead.",
         );
         setOn(false);
       });
@@ -210,24 +209,23 @@ function Scanner({ active, onDetected }: { active: boolean; onDetected: (code: s
 
   return (
     <div>
-      <div className="relative grid aspect-[16/9] place-items-center overflow-hidden rounded-2xl border border-line-strong bg-sunken">
+      <div className="relative grid aspect-[16/9] max-h-[38vh] w-full place-items-center overflow-hidden rounded-2xl border border-line bg-sunken">
         {on ? (
           <>
             <video ref={videoRef} className="absolute inset-0 h-full w-full object-cover" muted playsInline />
             <span className="pointer-events-none absolute inset-x-[12%] top-1/2 h-[2px] -translate-y-1/2 bg-accent shadow-[0_0_14px_2px_var(--accent)]" aria-hidden />
-            <span className="pointer-events-none absolute inset-[14%] rounded-xl border-2 border-dashed border-bg/70" aria-hidden />
+            <span className="pointer-events-none absolute inset-[14%] rounded-xl border-2 border-bg/70" aria-hidden />
           </>
         ) : (
           <div className="px-6 text-center">
             <ScanBarcode size={34} strokeWidth={1.4} className="mx-auto text-ink-3" aria-hidden />
-            <p className="mt-2 text-[13px] text-ink-2">{supported ? 'Point the camera at the barcode.' : 'This browser has no built-in barcode detector.'}</p>
-            {!supported ? <p className="mt-1 text-[11.5px] text-ink-3">Scanning works in Chrome, Edge and Android browsers. Typing the digits works everywhere.</p> : null}
+            <p className="mt-2 text-[13px] text-ink-2">{supported ? 'Point the camera at the barcode.' : 'Camera scanning unavailable in this browser — type the digits.'}</p>
           </div>
         )}
       </div>
       <div className="mt-2.5 flex flex-wrap items-center gap-2">
         <button type="button" className="btn btn-sm" disabled={!supported} onClick={() => setOn((v) => !v)} aria-pressed={on}>
-          {on ? <CameraOff size={14} /> : <Camera size={14} />} {on ? 'Stop camera' : 'Start camera'}
+          {on ? <CameraOff size={14} aria-hidden /> : <Camera size={14} aria-hidden />} {on ? 'Stop camera' : 'Start camera'}
         </button>
         {notice ? (
           <p role="alert" className="min-w-0 flex-1 text-[12px] leading-snug text-attn">
@@ -251,27 +249,27 @@ function FoundFood({ food, date }: { food: FoodSearchResult; date: string }) {
     setBusy(true);
     try {
       const res = await api.meals.create({ logged_date: date, meal_slot: slot, items: [{ food_id: food.food_id, quantity: grams, unit: 'g' }] });
-      if (isQueued(res)) toast.push({ title: 'Saved on this device', detail: 'Will sync when you reconnect', tone: 'attn' });
+      if (isQueued(res)) toast.push({ title: 'Queued', detail: 'Syncs when online', tone: 'attn' });
       else {
         notifyDataChanged();
         toast.push({ title: `${food.name} logged`, detail: `${fmt(grams)} g · ${SLOT_LABEL[slot]}`, tone: 'ok' });
       }
     } catch (error) {
-      toast.fail('Nothing was logged', error);
+      toast.fail("Wasn't logged", error);
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <li className="rounded-2xl border border-line px-3.5 py-3">
+    <li className="rounded-2xl border border-line bg-elevated px-3.5 py-3">
       <div className="flex flex-wrap items-center gap-2">
         <p className="min-w-0 flex-1 text-[14px] font-semibold text-ink">
           {food.name}
           {food.brand ? <span className="ml-1.5 font-normal text-ink-3">{food.brand}</span> : null}
         </p>
         <SourceChip food={food} />
-        {food.untrusted_text ? <span className="chip chip-attn" data-tip="Name and brand come from a community database and are shown as untrusted text">community text</span> : null}
+        {food.untrusted_text ? <span className="chip chip-attn" data-tip="Name and brand from a community database" data-tip-align="right">community</span> : null}
       </div>
       <p className="mt-1.5 flex flex-wrap gap-x-3 text-[12.5px] text-ink-2">
         <span>
@@ -301,7 +299,7 @@ function FoundFood({ food, date }: { food: FoodSearchResult; date: string }) {
           ))}
         </select>
         <button type="button" className="btn btn-primary btn-sm ml-auto" disabled={busy || !grams} onClick={() => void log()}>
-          {busy ? <Loader2 size={13} className="animate-spin" /> : null} Log it
+          {busy ? <Loader2 size={13} className="animate-spin" aria-hidden /> : null} Log
         </button>
       </div>
     </li>
@@ -349,7 +347,7 @@ function LabelForm({ barcode, date }: { barcode: string; date: string }) {
         ...(serving && serving > 0 ? { serving: { label: 'serving', gram_weight: serving } } : {}),
       });
       notifyDataChanged();
-      toast.push({ title: `“${food.name}” saved to your foods`, detail: `${filled} of ${LABEL_FIELDS.length} label values · the rest stay unknown`, tone: 'ok' });
+      toast.push({ title: `“${food.name}” saved`, detail: `${filled} of ${LABEL_FIELDS.length} label values`, tone: 'ok' });
       setSaved({
         food_id: food.id,
         name: food.name,
@@ -373,7 +371,7 @@ function LabelForm({ barcode, date }: { barcode: string; date: string }) {
   if (saved) {
     return (
       <section>
-        <SectionHead index="✓" title="Saved — log it now?" />
+        <SectionHead title="Saved" />
         <ul>
           <FoundFood food={saved} date={date} />
         </ul>
@@ -383,18 +381,18 @@ function LabelForm({ barcode, date }: { barcode: string; date: string }) {
 
   return (
     <section>
-      <SectionHead index="+" title="Custom label food" sub={barcode ? <span className="num">Barcode {barcode}</span> : 'No barcode attached'} />
+      <SectionHead title="Label" aside={barcode ? <span className="num text-[11.5px] text-ink-3">{barcode}</span> : undefined} />
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Name">
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Hazelnut spread" />
         </Field>
-        <Field label="Brand (optional)">
-          <input className="input" value={brand} onChange={(e) => setBrand(e.target.value)} />
+        <Field label="Brand">
+          <input className="input" value={brand} onChange={(e) => setBrand(e.target.value)} placeholder="Optional" />
         </Field>
       </div>
       <div className="mt-3 flex flex-wrap items-end gap-3">
         <div>
-          <span className="label">Label values are</span>
+          <span className="label">Values are</span>
           <Segmented
             size="sm"
             label="Label basis"
@@ -407,16 +405,17 @@ function LabelForm({ barcode, date }: { barcode: string; date: string }) {
           />
         </div>
         <label>
-          <span className="label">Serving size{basis === 'per_serving' ? '' : ' (optional)'}</span>
+          <span className="label">Serving size</span>
           <span className="flex items-center gap-1.5">
             <input className="input input-sm input-num !w-[84px]" inputMode="decimal" onChange={(e) => setServing(toNumber(e.target.value))} placeholder="—" />
             <span className="text-[11.5px] text-ink-3">g</span>
           </span>
         </label>
       </div>
-      {basis === 'per_serving' && factor === null ? <p className="mt-1.5 text-[11.5px] text-attn">Enter the serving size in grams so per-serving values can be converted.</p> : null}
+      {basis === 'per_serving' && factor === null ? <p className="mt-1.5 text-[11.5px] text-attn">Enter the serving size in grams.</p> : null}
 
-      <div className="mt-4 grid grid-cols-2 gap-x-4 gap-y-2.5">
+      <p className="mt-4 text-[12px] text-ink-3">Enter values from the label (leave blank if unlisted).</p>
+      <div className="mt-2 grid grid-cols-1 gap-x-6 gap-y-2.5 sm:grid-cols-2">
         {LABEL_FIELDS.map((f) => (
           <label key={f.code} className="flex items-center justify-between gap-2 border-b border-line pb-2">
             <span className="text-[13px] text-ink-2">{f.label}</span>
@@ -434,18 +433,14 @@ function LabelForm({ barcode, date }: { barcode: string; date: string }) {
           </label>
         ))}
       </div>
-      <p className="mt-2 text-[11.5px] text-ink-3">
-        Empty = unknown (<Num value={null} />
-        ). Type <span className="num">0</span> only when the label says zero.
-      </p>
 
       {check && check.atwaterKcal !== null && check.energyKcal !== null ? (
-        <p className={cx('mt-3 rounded-xl border border-dashed px-3 py-2 text-[12px] leading-snug', check.infoBadge || check.zeroDenominatorMismatch ? 'border-attn/60 text-attn' : 'border-line-strong text-ink-2')}>
-          Energy check (4·P + 4·C + 9·F): <span className="num">{fmt(check.atwaterKcal)}</span> kcal vs label <span className="num">{fmt(check.energyKcal)}</span> kcal per 100 g
+        <p className={cx('mt-3 text-[12px] leading-snug', check.infoBadge || check.zeroDenominatorMismatch ? 'text-attn' : 'text-ink-3')}>
+          Atwater check: <span className="num">{fmt(check.atwaterKcal)}</span> vs <span className="num">{fmt(check.energyKcal)}</span> kcal
           {check.energy_discrepancy_pct !== null ? (
             <>
               {' '}
-              — <span className="num">{fmt(check.energy_discrepancy_pct, 1)}%</span> apart{check.infoBadge ? '. Worth a second look at the label; it will still save as typed.' : '.'}
+              (<span className="num">{fmt(check.energy_discrepancy_pct, 1)}%</span>)
             </>
           ) : null}
         </p>
@@ -456,7 +451,7 @@ function LabelForm({ barcode, date }: { barcode: string; date: string }) {
         </div>
       ) : null}
       <button type="button" className="btn btn-primary mt-4 w-full" disabled={busy || !ready} onClick={() => void save()}>
-        {busy ? <Loader2 size={15} className="animate-spin" /> : null} Save custom food · <span className="num">{filled}</span>/<span className="num">{LABEL_FIELDS.length}</span> values
+        {busy ? <Loader2 size={15} className="animate-spin" aria-hidden /> : null} Save food
       </button>
     </section>
   );

@@ -13,9 +13,39 @@ import type {
 
 // ─────────────────────────────────────────── users (system scope: login / setup)
 
-export async function findUserByEmail(tx: SystemTx, email: string): Promise<UserRow | null> {
-  const { rows } = await tx.query<UserRow>('SELECT * FROM users WHERE email = $1', [email]);
+export async function findUserByEmail(tx: SystemTx, email: string, opts: { forUpdate?: boolean } = {}): Promise<UserRow | null> {
+  const { rows } = await tx.query<UserRow>(`SELECT * FROM users WHERE email = $1${opts.forUpdate ? ' FOR UPDATE' : ''}`, [email]);
   return rows[0] ?? null;
+}
+
+/** Case-insensitive (citext) username lookup. */
+export async function findUserByUsername(tx: SystemTx, username: string, opts: { forUpdate?: boolean } = {}): Promise<UserRow | null> {
+  const { rows } = await tx.query<UserRow>(`SELECT * FROM users WHERE username = $1${opts.forUpdate ? ' FOR UPDATE' : ''}`, [username]);
+  return rows[0] ?? null;
+}
+
+/**
+ * Login identifier dispatch: anything containing `@` is an email, everything else a username. `forUpdate` row-locks
+ * the account so concurrent wrong-password attempts serialize on the lockout counter.
+ */
+export async function findUserByIdentifier(tx: SystemTx, identifier: string, opts: { forUpdate?: boolean } = {}): Promise<UserRow | null> {
+  const id = identifier.trim();
+  if (!id) return null;
+  return id.includes('@') ? findUserByEmail(tx, id.toLowerCase(), opts) : findUserByUsername(tx, id, opts);
+}
+
+export async function findUserByGoogleSub(tx: SystemTx, sub: string, opts: { forUpdate?: boolean } = {}): Promise<UserRow | null> {
+  const { rows } = await tx.query<UserRow>(`SELECT * FROM users WHERE google_sub = $1${opts.forUpdate ? ' FOR UPDATE' : ''}`, [sub]);
+  return rows[0] ?? null;
+}
+
+/** Link a verified Google subject to an existing account (only when none is linked yet). Returns false otherwise. */
+export async function linkGoogleSub(tx: SystemTx, userId: string, sub: string): Promise<boolean> {
+  const res = await tx.query(
+    `UPDATE users SET google_sub = $2, email_verified_at = coalesce(email_verified_at, now()) WHERE id = $1 AND (google_sub IS NULL OR google_sub = $2)`,
+    [userId, sub],
+  );
+  return (res.rowCount ?? 0) > 0;
 }
 
 export async function getUserById(tx: SystemTx, id: string): Promise<UserRow | null> {
@@ -28,13 +58,24 @@ export async function countUsers(tx: SystemTx): Promise<number> {
   return rows[0]?.n ?? 0;
 }
 
-export async function createUser(
-  tx: SystemTx,
-  input: { email: string; passwordHash: string; role: UserRow['role']; displayName?: string; timezone?: string },
-): Promise<UserRow> {
+export interface CreateUserInput {
+  email?: string | null;
+  username?: string | null;
+  /** Argon2id hash; omitted for Google-only accounts (password login then always fails). */
+  passwordHash?: string | null;
+  googleSub?: string | null;
+  /** Mark the email verified (Google `email_verified === true`). */
+  emailVerified?: boolean;
+  role: UserRow['role'];
+  displayName?: string;
+  timezone?: string;
+}
+
+export async function createUser(tx: SystemTx, input: CreateUserInput): Promise<UserRow> {
   const { rows } = await tx.query<UserRow>(
-    `INSERT INTO users (email, password_hash, role) VALUES ($1, $2, $3) RETURNING *`,
-    [input.email, input.passwordHash, input.role],
+    `INSERT INTO users (email, username, password_hash, google_sub, role, email_verified_at)
+     VALUES ($1, $2, $3, $4, $5, CASE WHEN $6::boolean THEN now() ELSE NULL END) RETURNING *`,
+    [input.email ?? null, input.username ?? null, input.passwordHash ?? null, input.googleSub ?? null, input.role, input.emailVerified === true],
   );
   const user = rows[0]!;
   await tx.query(`INSERT INTO profiles (user_id, display_name, timezone) VALUES ($1, $2, $3)`, [
@@ -405,15 +446,33 @@ export async function markNotificationRead(tx: UserTx, id: string): Promise<bool
 
 // ─────────────────────────────────────────── invitations (multi_user)
 
+/**
+ * Expiry is computed from the database clock (`now() + ttl`) — the same clock `consumeInvitation` and the
+ * `ui_expiry_chk` constraint use — so app/server clock skew can never mint an already-invalid invite.
+ */
 export async function createInvitation(
   tx: UserTx,
-  input: { tokenHash: Buffer; email: string; role: 'admin' | 'member'; expiresAt: Date },
-): Promise<{ id: string }> {
-  const { rows } = await tx.query<{ id: string }>(
-    `INSERT INTO user_invitations (token_hash, email, role, invited_by_user_id, expires_at) VALUES ($1,$2,$3,$4,$5) RETURNING id`,
-    [input.tokenHash, input.email, input.role, tx.userId, input.expiresAt],
+  input: { tokenHash: Buffer; email: string; role: 'admin' | 'member'; ttlSeconds: number },
+): Promise<{ id: string; expires_at: Date }> {
+  const { rows } = await tx.query<{ id: string; expires_at: Date }>(
+    `INSERT INTO user_invitations (token_hash, email, role, invited_by_user_id, expires_at)
+     VALUES ($1,$2,$3,$4, now() + make_interval(secs => $5)) RETURNING id, expires_at`,
+    [input.tokenHash, input.email, input.role, tx.userId, input.ttlSeconds],
   );
   return rows[0]!;
+}
+
+/** Pending (unconsumed, unrevoked, unexpired) invitation for an email — used by Google sign-up (system scope). */
+export async function consumeInvitationForEmail(tx: SystemTx, email: string): Promise<{ id: string; email: string; role: 'admin' | 'member' } | null> {
+  const { rows } = await tx.query<{ id: string; email: string; role: 'admin' | 'member' }>(
+    `UPDATE user_invitations SET consumed_at = now()
+      WHERE id = (SELECT id FROM user_invitations
+                   WHERE email = $1 AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at > now()
+                   ORDER BY created_at DESC LIMIT 1 FOR UPDATE SKIP LOCKED)
+      RETURNING id, email, role`,
+    [email],
+  );
+  return rows[0] ?? null;
 }
 
 /** Atomically consume a valid invitation (system scope: the invitee has no account yet). */

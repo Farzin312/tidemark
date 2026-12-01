@@ -48,8 +48,8 @@ const LENSES: { value: Lens; label: string }[] = [
 const SLOT_MINUTE: Record<string, number> = { breakfast: 8 * 60, lunch: 13 * 60, snack: 16 * 60, dinner: 19 * 60 + 30 };
 
 /**
- * Chronicle shell — the day as a Swiss vertical timeline. Finished logs sit above the NOW line as expandable
- * receipts; what is still open sits below it as dashed blocks. Nothing below the line is ever "late".
+ * Chronicle shell — the day as a vertical timeline. Finished logs sit above the NOW line as expandable
+ * receipts; what is still open sits below it. Nothing below the line is ever "late".
  */
 export function ChronicleStream({
   dash,
@@ -82,7 +82,7 @@ export function ChronicleStream({
 
   return (
     <section aria-label="Day timeline">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-ink pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
         <Segmented label="Timeline lens" value={lens} onChange={setLens} options={LENSES} />
         <p className="num text-[11.5px] text-ink-3">
           {shownEvents.length} logged · {shownPlans.length} open
@@ -91,11 +91,11 @@ export function ChronicleStream({
 
       <ol className="relative">
         {/* spine */}
-        <span className="pointer-events-none absolute bottom-0 left-[69px] top-0 w-px bg-line-strong sm:left-[85px]" aria-hidden />
+        <span className="pointer-events-none absolute bottom-0 left-[53px] top-0 w-px bg-line-strong sm:left-[85px]" aria-hidden />
 
         {shownEvents.length === 0 ? (
           <Row time="" node="empty">
-            <p className="py-5 text-[13.5px] text-ink-3">{isFuture ? 'Nothing can be logged ahead of time here — plan it below.' : `Nothing logged ${isToday ? 'yet today' : 'on this day'}${lens !== 'all' ? ' under this lens' : ''}.`}</p>
+            <p className="py-5 text-[13.5px] text-ink-3">{isFuture ? 'Nothing logged ahead of time.' : `Nothing logged${isToday ? ' yet' : ''}.`}</p>
           </Row>
         ) : null}
 
@@ -103,25 +103,18 @@ export function ChronicleStream({
           const isOpen = open === e.id;
           return (
             <Row key={e.id} time={fmtTime(new Date(e.at).toISOString())} node="done">
-              <div className="rise border-b border-line py-3.5">
-                <button
-                  type="button"
-                  className="flex w-full items-start gap-3 text-left"
-                  aria-expanded={e.detail ? isOpen : undefined}
-                  onClick={() => (e.detail ? setOpen(isOpen ? null : e.id) : undefined)}
-                >
-                  <span className="mt-[1px] shrink-0 text-ink-2">{e.icon({ size: 19 })}</span>
-                  <span className="min-w-0 flex-1">
-                    <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <span className="eyebrow !text-[10px]">{e.kicker}</span>
-                      {e.channel ? <ChannelBadge channel={e.channel} client={e.client} /> : null}
-                    </span>
-                    <span className="mt-0.5 block text-[15.5px] font-semibold leading-snug tracking-[-0.01em] text-ink">{e.title}</span>
-                    <span className="mt-0.5 block text-[13px] text-ink-2">{e.summary}</span>
-                  </span>
-                  {e.detail ? <ChevronDown size={16} className={cx('mt-1 shrink-0 text-ink-3 transition-transform', isOpen && 'rotate-180')} aria-hidden /> : null}
-                </button>
-                {isOpen && e.detail ? <div className="pop ml-[27px] mt-3">{e.detail}</div> : null}
+              <div className="border-b border-line py-3.5">
+                {e.detail ? (
+                  <button type="button" className="flex min-h-11 w-full items-start gap-3 text-left" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : e.id)}>
+                    <EventBody e={e} />
+                    <ChevronDown size={16} className={cx('mt-1 shrink-0 text-ink-3 transition-transform duration-200', isOpen && 'rotate-180')} aria-hidden />
+                  </button>
+                ) : (
+                  <div className="flex items-start gap-3">
+                    <EventBody e={e} />
+                  </div>
+                )}
+                {isOpen && e.detail ? <div className="animate-enter mt-3 sm:ml-[27px]">{e.detail}</div> : null}
               </div>
             </Row>
           );
@@ -129,8 +122,8 @@ export function ChronicleStream({
 
         {/* NOW horizon */}
         {isToday ? (
-          <li className="relative grid grid-cols-[58px_22px_1fr] items-center gap-0 py-3 sm:grid-cols-[74px_22px_1fr]" aria-label={`Now, ${pad2(d.getHours())}:${pad2(d.getMinutes())}`}>
-            <span className="num pr-2 text-right text-[12.5px] font-bold text-cobalt">
+          <li className="relative grid grid-cols-[44px_18px_1fr] items-center gap-0 py-3 sm:grid-cols-[74px_22px_1fr]" aria-label={`Now, ${pad2(d.getHours())}:${pad2(d.getMinutes())}`}>
+            <span className="num pr-1.5 text-right text-[11px] font-bold text-cobalt sm:pr-2 sm:text-[12.5px]">
               {pad2(d.getHours())}:{pad2(d.getMinutes())}
             </span>
             <span className="relative z-10 grid place-items-center">
@@ -142,7 +135,7 @@ export function ChronicleStream({
             </span>
           </li>
         ) : (
-          <li className="grid grid-cols-[58px_22px_1fr] items-center py-3 sm:grid-cols-[74px_22px_1fr]">
+          <li className="grid grid-cols-[44px_18px_1fr] items-center py-3 sm:grid-cols-[74px_22px_1fr]">
             <span />
             <span className="relative z-10 mx-auto h-2 w-2 rounded-full bg-ink-3" />
             <span className="eyebrow">{isFuture ? 'Ahead' : 'End of day'}</span>
@@ -151,7 +144,7 @@ export function ChronicleStream({
 
         {shownPlans.map((p) => (
           <Row key={p.id} time={isToday ? '' : `${pad2(Math.floor(p.minute / 60))}:${pad2(p.minute % 60)}`} node="open">
-            <div className="my-2 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl border border-dashed border-line-strong px-4 py-3">
+            <div className="my-1.5 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl border border-line bg-elevated px-4 py-3">
               <div className="min-w-0 flex-1">
                 <p className="text-[14.5px] font-semibold text-ink">{p.title}</p>
                 <p className="mt-0.5 text-[12.5px] text-ink-3">{p.note}</p>
@@ -162,7 +155,7 @@ export function ChronicleStream({
         ))}
         {shownPlans.length === 0 ? (
           <Row time="" node="open">
-            <p className="py-4 text-[13px] text-ink-3">Nothing left open{lens !== 'all' ? ' under this lens' : ''}.</p>
+            <p className="py-4 text-[13px] text-ink-3">Nothing left open.</p>
           </Row>
         ) : null}
       </ol>
@@ -170,18 +163,34 @@ export function ChronicleStream({
   );
 }
 
+function EventBody({ e }: { e: Ev }) {
+  return (
+    <>
+      <span className="mt-[1px] shrink-0 text-ink-2">{e.icon({ size: 19 })}</span>
+      <span className="min-w-0 flex-1">
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="eyebrow !text-[10px]">{e.kicker}</span>
+          {e.channel ? <ChannelBadge channel={e.channel} client={e.client} /> : null}
+        </span>
+        <span className="mt-0.5 block text-[15px] font-semibold leading-snug tracking-[-0.01em] text-ink">{e.title}</span>
+        <span className="mt-0.5 block text-[13px] text-ink-2">{e.summary}</span>
+      </span>
+    </>
+  );
+}
+
 function Row({ time, node, children }: { time: string; node: 'done' | 'open' | 'empty'; children: ReactNode }) {
   return (
-    <li className="relative grid grid-cols-[58px_22px_1fr] sm:grid-cols-[74px_22px_1fr]">
-      <span className="num pr-2 pt-[17px] text-right text-[12px] text-ink-3">{time}</span>
+    <li className="relative grid grid-cols-[44px_18px_1fr] sm:grid-cols-[74px_22px_1fr]">
+      <span className="num pr-1.5 pt-[18px] text-right text-[11px] text-ink-3 sm:pr-2 sm:pt-[17px] sm:text-[12px]">{time}</span>
       <span className="relative z-10 flex justify-center pt-[21px]">
         {node === 'done' ? (
           <span className="h-[9px] w-[9px] rounded-full bg-ink ring-4 ring-bg" />
         ) : node === 'open' ? (
-          <span className="h-[9px] w-[9px] rounded-full border border-dashed border-ink-3 bg-bg ring-4 ring-bg" />
+          <span className="h-[9px] w-[9px] rounded-full border border-ink-3 bg-bg ring-4 ring-bg" />
         ) : null}
       </span>
-      <div className="min-w-0 pl-2">{children}</div>
+      <div className="min-w-0 pl-1.5 sm:pl-2">{children}</div>
     </li>
   );
 }
@@ -233,10 +242,9 @@ function mealDetail(meal: MealEntryDto): ReactNode {
         </tbody>
       </table>
       <p className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line pt-2 text-[11.5px] text-ink-3">
-        <span className="num">Revision #{meal.revision_number}</span>
-        <span>Snapshot taken at log time — later database edits don&apos;t rewrite it</span>
+        <span className="num">Rev #{meal.revision_number}</span>
         <Link href={`/nutrition?date=${meal.logged_date}`} className="ml-auto font-semibold text-ink-2 underline decoration-dotted underline-offset-2">
-          Edit in Nutrition
+          Edit
         </Link>
       </p>
     </div>
@@ -292,7 +300,7 @@ function buildEvents(dash: TodayDashboardDto, hydration: HydrationDay | null, ca
         title: `${fmt(weigh.value_kg, 1)} kg`,
         summary: (
           <>
-            Trend <Num value={dash.body.trend_kg} decimals={1} unit="kg" estimated why="Kalman-filtered trend, not a measurement" unknownTip="No trend yet" />
+            Trend <Num value={dash.body.trend_kg} decimals={1} unit="kg" estimated why="Smoothed trend (estimate)" unknownTip="No trend yet" />
           </>
         ),
       });
@@ -312,8 +320,8 @@ function buildEvents(dash: TodayDashboardDto, hydration: HydrationDay | null, ca
       title: `${ACTIVITY_LABEL[a.activity_type] ?? 'Cardio'} · ${fmtDuration(a.duration_s)}`,
       summary: (
         <>
-          <Num value={a.distance_m === null ? null : a.distance_m / 1000} decimals={2} unit="km" unknownTip="No distance recorded — a stationary session has none" /> ·{' '}
-          {pace ? <span className="num">{pace} /km</span> : <Num value={null} unknownTip="Pace needs a distance" />} · HR <Num value={a.avg_heart_rate} unit="bpm" unknownTip="No heart rate recorded" />
+          <Num value={a.distance_m === null ? null : a.distance_m / 1000} decimals={2} unit="km" unknownTip="No distance recorded" /> ·{' '}
+          {pace ? <span className="num">{pace} /km</span> : <Num value={null} unknownTip="Pace needs a distance" />} · HR <Num value={a.avg_heart_rate} unit="bpm" unknownTip="No heart rate" />
         </>
       ),
       channel: a.source_channel === 'agent' || a.source_channel === 'mcp' || a.source_channel === 'manual' ? a.source_channel : undefined,
@@ -353,14 +361,14 @@ function buildPlans(dash: TodayDashboardDto, hydration: HydrationDay | null, onL
         minute: SLOT_MINUTE[slot] ?? 720,
         lens: 'fuel',
         title: SLOT_LABEL[slot] ?? slot,
-        note: 'Open — log it whenever, or leave it. An unlogged meal is unknown, not zero.',
+        note: 'Not logged',
         action: (
           <span className="flex gap-1.5">
             <button type="button" className="btn btn-sm" onClick={() => onLog(`${slot}: `)}>
               <Plus size={13} /> Log
             </button>
             <button type="button" className="btn btn-quiet btn-sm" onClick={onBulk}>
-              Bulk Add
+              Bulk add
             </button>
           </span>
         ),
@@ -375,7 +383,7 @@ function buildPlans(dash: TodayDashboardDto, hydration: HydrationDay | null, onL
       minute: 17 * 60,
       lens: 'train',
       title: active.title ?? 'Workout in progress',
-      note: `Started ${fmtTime(active.started_at)} — still open`,
+      note: `Started ${fmtTime(active.started_at)}`,
       action: (
         <Link href="/training?session=active" className="btn btn-ink btn-sm">
           Resume
@@ -387,11 +395,11 @@ function buildPlans(dash: TodayDashboardDto, hydration: HydrationDay | null, onL
       id: 'plan-train',
       minute: 18 * 60,
       lens: 'train',
-      title: `${next.day_name} — session ${next.cycle_position} of ${next.cycle_length}`,
+      title: next.day_name,
       note: (
         <>
           {next.focus ? `${next.focus} · ` : ''}
-          {next.planned_exercise_count} exercises{next.estimated_duration_min ? ` · about ${next.estimated_duration_min} min` : ''}. Next in the rotation whenever you train.
+          {next.planned_exercise_count} exercises{next.estimated_duration_min ? ` · ~${next.estimated_duration_min} min` : ''} · session {next.cycle_position}/{next.cycle_length}
         </>
       ),
       action: (
@@ -406,8 +414,8 @@ function buildPlans(dash: TodayDashboardDto, hydration: HydrationDay | null, onL
       id: 'plan-water',
       minute: 15 * 60,
       lens: 'fuel',
-      title: `${fmt(hydration.target_ml - hydration.total_ml)} ml of water to go`,
-      note: `${fmt(hydration.total_ml)} of ${fmt(hydration.target_ml)} ml so far`,
+      title: `${fmt(hydration.target_ml - hydration.total_ml)} ml water to go`,
+      note: `${fmt(hydration.total_ml)} of ${fmt(hydration.target_ml)} ml`,
       action: (
         <button type="button" className="btn btn-sm" onClick={() => onLog('500 ml water')}>
           <IconDrop size={15} /> +500 ml
@@ -422,7 +430,7 @@ function buildPlans(dash: TodayDashboardDto, hydration: HydrationDay | null, onL
       minute: 7 * 60,
       lens: 'body',
       title: 'Weigh-in',
-      note: 'Optional. The trend carries forward with a wider band on days without one.',
+      note: 'Optional',
       action: (
         <button type="button" className="btn btn-sm" onClick={() => onLog('weight ')}>
           <IconScale size={15} /> Log weight

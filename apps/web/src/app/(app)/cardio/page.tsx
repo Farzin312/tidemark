@@ -1,7 +1,7 @@
 'use client';
 
-import { CopyPlus, Layers, Loader2, Plus, Trash2, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { CopyPlus, HelpCircle, Layers, Loader2, Plus, Trash2, X } from 'lucide-react';
+import { useId, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import type { CardioActivityType } from '@cadence/contracts';
 import { api, notifyDataChanged, runUndo, type CardioInput, type CardioOverviewDto, type UndoAction } from '../../../lib/client/api';
 import { ACTIVITY_LABEL, pacePreview, ZONES, zoneSummary, type SegmentDraft } from '../../../lib/client/cardio-math';
@@ -10,9 +10,10 @@ import { linear, linePath, niceTicks } from '../../../lib/client/geometry';
 import { useApi, useMounted } from '../../../lib/client/hooks';
 import { estimateMaxHr, useMaxHr } from '../../../lib/client/maxhr';
 import { describeCardio, type QuickAction } from '../../../lib/client/quicklog';
-import { ScrubChart } from '../../../components/charts/Scrub';
-import { AiPrefill, QuickLogBar } from '../../../components/coach/QuickLogBar';
 import { ChannelBadge } from '../../../components/activity/Receipts';
+import { pathLength, ScrubChart, useContainerWidth } from '../../../components/charts/Scrub';
+import { AiPrefill, QuickLogBar } from '../../../components/coach/QuickLogBar';
+import { AnimatedNumber } from '../../../components/ui/AnimatedNumber';
 import { CardioIcon } from '../../../components/ui/CadenceIcons';
 import { Num } from '../../../components/ui/Num';
 import { useToast } from '../../../components/ui/Toast';
@@ -32,16 +33,16 @@ interface Template {
 }
 
 const TEMPLATES: Template[] = [
-  { name: 'Zone 2 · 45 min Base', blurb: 'One steady aerobic block', type: 'run', build: () => [seg('Zone 2 steady', 45, null, 'km', 2)] },
+  { name: 'Zone 2 · 45 min Base', blurb: 'Steady aerobic block', type: 'run', build: () => [seg('Zone 2 steady', 45, null, 'km', 2)] },
   {
     name: '4×4 Norwegian VO₂max',
-    blurb: '4 min hard / 3 min easy, four rounds',
+    blurb: '4 min hard / 3 min easy × 4',
     type: 'run',
     build: () => [seg('Warm-up', 10, null, 'km', 2), ...[1, 2, 3, 4].flatMap((n) => [seg(`Interval ${n}`, 4, null, 'km', 5), seg(`Recover ${n}`, 3, null, 'km', 2)]), seg('Cool-down', 5, null, 'km', 1)],
   },
   { name: 'Tempo · 25 min', blurb: 'Warm-up, 25 min tempo, cool-down', type: 'run', build: () => [seg('Warm-up', 10, null, 'km', 2), seg('Tempo', 25, null, 'km', 3), seg('Cool-down', 5, null, 'km', 1)] },
-  { name: 'Incline 12 % Walk', blurb: '30 min treadmill climb', type: 'walk', note: 'Treadmill at 12 % incline', build: () => [seg('12 % incline', 30, null, 'km', 2)] },
-  { name: '2000 m Row', blurb: 'The classic erg test piece', type: 'row', build: () => [seg('2000 m piece', null, 2000, 'm', 5)] },
+  { name: 'Incline 12% Walk', blurb: '30 min treadmill climb', type: 'walk', note: 'Treadmill at 12% incline', build: () => [seg('12% incline', 30, null, 'km', 2)] },
+  { name: '2000 m Row', blurb: 'Classic erg test piece', type: 'row', build: () => [seg('2000 m piece', null, 2000, 'm', 5)] },
 ];
 
 export default function CardioPage() {
@@ -62,7 +63,7 @@ export default function CardioPage() {
             Engine <span className="display-italic">work</span>.
           </>
         }
-        lede="Distance, time and heart rate in; pace, zones and weekly volume out. Pace is always computed from what you logged — never typed, never guessed."
+        lede="Zones, weekly volume, and interval logging."
         actions={
           <Segmented
             label="Range"
@@ -90,17 +91,17 @@ export default function CardioPage() {
       ) : (
         <div className="space-y-12">
           <section aria-label="Heart-rate zones">
-            <SectionHead index="01" title="Heart-rate zones" sub="Five zones as shares of your max heart rate." />
+            <SectionHead index="01" title="Heart-rate zones" />
             <ZonePanel data={data} birthYear={settings.data?.profile.birth_year ?? null} />
           </section>
 
           <section aria-label="Weekly volume and pace">
-            <SectionHead index="02" title="Weekly volume & pace" sub="Bars are minutes moved; the line is average pace. Drag across the chart to read a week." />
+            <SectionHead index="02" title="Weekly volume & pace" />
             <WeeklyChart data={data} />
           </section>
 
-          <section aria-label="Log cardio">
-            <SectionHead index="03" title="Interval builder" sub="One activity or a whole batch. Stack segments, watch pace update, log it." />
+          <section aria-label="Interval builder">
+            <SectionHead index="03" title="Interval builder" />
             <Builder />
           </section>
 
@@ -123,7 +124,6 @@ function ZonePanel({ data, birthYear }: { data: CardioOverviewDto; birthYear: nu
   const today = data.range.to;
   const week = data.activities.filter((a) => a.local_date >= addDays(today, -6));
 
-  // Device max HR wins when set; otherwise the server's own 7-day zone totals are shown as-is.
   const local = maxHr ? zoneSummary(week, maxHr) : null;
   const server = data.zone_totals_7d ?? null;
   const minutes = ZONES.map((z) => {
@@ -134,23 +134,49 @@ function ZonePanel({ data, birthYear }: { data: CardioOverviewDto; birthYear: nu
   const totalWeek = week.reduce((s, a) => s + a.duration_s, 0) / 60;
   const unknownMin = Math.max(0, totalWeek - covered);
   const haveSource = local !== null || server !== null;
+  const totalBar = covered + unknownMin;
+
+  const zoneTip = local
+    ? `Computed on this device using ${maxHr} bpm max HR.${unknownMin > 0.5 ? ` ${fmtTrim(unknownMin, 0)} min without HR are hatched.` : ''}`
+    : server
+      ? `Computed using server reference max HR. Set yours to override.${unknownMin > 0.5 ? ` ${fmtTrim(unknownMin, 0)} min without HR are hatched.` : ''}`
+      : 'Log activities with avg HR and set a max HR to compute zones.';
 
   return (
     <div className="panel px-4 py-5 sm:px-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="eyebrow">Last 7 days</p>
-          <p className="mt-1 text-[30px] font-semibold leading-none text-ink">
-            <Num value={covered > 0 ? covered : haveSource && totalWeek > 0 ? 0 : null} estimated unit="min in zones" why="Zones are estimated from each activity's average heart rate — a session spent partly in two zones lands in one." unknownTip="No heart-rate data in the last 7 days" />
+          <p className="eyebrow flex items-center gap-1.5">
+            Last 7 days
+            <span tabIndex={0} role="note" aria-label={zoneTip} data-tip={zoneTip} data-tip-align="left" className="inline-flex cursor-help text-ink-3 hover:text-ink">
+              <HelpCircle size={12} aria-hidden />
+            </span>
+          </p>
+          <p className="mt-1 text-[28px] font-semibold leading-none text-ink sm:text-[30px]">
+            {covered > 0 ? (
+              <span className="num-est" data-tip="Zones estimated from each session's average HR" data-tip-align="left">
+                <span className="tilde" aria-hidden>~</span>
+                <AnimatedNumber value={covered} format={(n) => fmtTrim(n, 0)} />
+                <span className="ml-1.5 text-[14px] font-normal text-ink-3">min in zones</span>
+              </span>
+            ) : (
+              <Num
+                value={haveSource && totalWeek > 0 ? 0 : null}
+                estimated
+                unit="min in zones"
+                why="Estimated from each activity's average heart rate"
+                unknownTip="No heart-rate data in the last 7 days"
+              />
+            )}
           </p>
         </div>
         <label className="block">
           <span className="label">
-            Max heart rate <span className="font-normal normal-case tracking-normal text-ink-3">· this device</span>
+            Max HR <span className="font-normal normal-case tracking-normal text-ink-3">· device</span>
           </span>
           <span className="flex items-center gap-1.5">
             <input
-              className="input input-sm input-num !w-[84px]"
+              className="input input-sm input-num !w-[80px]"
               inputMode="numeric"
               placeholder={estimate ? String(estimate) : '—'}
               aria-label="Max heart rate in beats per minute"
@@ -165,7 +191,7 @@ function ZonePanel({ data, birthYear }: { data: CardioOverviewDto; birthYear: nu
             />
             <span className="text-[12px] text-ink-3">bpm</span>
             {!maxHr && estimate ? (
-              <button type="button" className="btn btn-quiet btn-sm" onClick={() => setMaxHr(estimate)} title="220 − age: a coarse estimate you can overwrite">
+              <button type="button" className="btn btn-quiet btn-sm" onClick={() => setMaxHr(estimate)} title="220 − age estimate">
                 Use ~{estimate}
               </button>
             ) : null}
@@ -175,53 +201,57 @@ function ZonePanel({ data, birthYear }: { data: CardioOverviewDto; birthYear: nu
 
       {/* stacked bar */}
       <div className="mt-5 flex h-9 w-full overflow-hidden rounded-xl border border-line" role="img" aria-label={`Zone split: ${ZONES.map((z, i) => `zone ${z.zone} ${Math.round(minutes[i] ?? 0)} minutes`).join(', ')}`}>
-        {covered + unknownMin === 0 ? (
+        {totalBar === 0 ? (
           <span className="h-full w-full" style={{ background: 'var(--hatch)' }} />
         ) : (
           <>
             {ZONES.map((z, i) => {
               const m = minutes[i] ?? 0;
-              return m > 0 ? (
-                <span key={z.zone} className="grid h-full place-items-center text-[11px] font-bold text-white transition-[width] duration-500" style={{ width: `${(m / (covered + unknownMin)) * 100}%`, background: z.color }} title={`Zone ${z.zone} · ${z.name} · ${fmtTrim(m, 0)} min`}>
-                  {m / (covered + unknownMin) > 0.08 ? `Z${z.zone}` : ''}
+              if (m <= 0) return null;
+              const pct = (m / totalBar) * 100;
+              return (
+                <span key={z.zone} className="relative h-full overflow-hidden" style={{ width: `${pct}%` }} title={`Zone ${z.zone} · ${z.name} · ${fmtTrim(m, 0)} min`}>
+                  <span className="animate-enter grid h-full w-full origin-left place-items-center text-[11px] font-bold text-white" style={{ background: z.color, ['--enter-delay' as string]: `${i * 40}ms` } as CSSProperties}>
+                    {m / totalBar > 0.08 ? `Z${z.zone}` : ''}
+                  </span>
                 </span>
-              ) : null;
+              );
             })}
-            {unknownMin > 0.5 ? <span className="h-full" style={{ width: `${(unknownMin / (covered + unknownMin)) * 100}%`, background: 'var(--hatch)' }} title={`${fmtTrim(unknownMin, 0)} min with no heart-rate data — unknown, not zone 1`} /> : null}
+            {unknownMin > 0.5 ? (
+              <span className="h-full" style={{ width: `${(unknownMin / totalBar) * 100}%`, background: 'var(--hatch)' }} title={`${fmtTrim(unknownMin, 0)} min with no HR data`} />
+            ) : null}
           </>
         )}
       </div>
 
-      <ul className="mt-4 grid grid-cols-2 gap-x-5 gap-y-2.5 sm:grid-cols-5">
+      <ul className="mt-4 grid grid-cols-2 gap-x-4 gap-y-2.5 sm:grid-cols-5">
         {ZONES.map((z, i) => {
           const m = minutes[i] ?? 0;
+          const pct = covered > 0 ? Math.min(1, m / covered) : 0;
           return (
-            <li key={z.zone} className="flex items-start gap-2">
-              <span className="mt-1 h-3 w-3 shrink-0 rounded-[4px]" style={{ background: z.color }} aria-hidden />
-              <span className="min-w-0">
-                <span className="block text-[12.5px] font-semibold text-ink">
-                  Z{z.zone} · {z.name}
+            <li key={z.zone} className="min-w-0">
+              <div className="flex items-start gap-2">
+                <span className="mt-1 h-2.5 w-2.5 shrink-0 rounded-[3px]" style={{ background: z.color }} aria-hidden />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[12.5px] font-semibold text-ink">
+                    Z{z.zone} · {z.name}
+                  </span>
+                  <span className="block truncate text-[11px] text-ink-3">
+                    {z.range}
+                    {maxHr ? ` · ${Math.round(maxHr * [0, 0.6, 0.7, 0.8, 0.9][i]!)}${i < 4 ? `–${Math.round(maxHr * [0.6, 0.7, 0.8, 0.9, 1][i]!)}` : '+'}` : ''}
+                  </span>
+                  <span className="num mt-0.5 block text-[14px] font-semibold text-ink">
+                    {haveSource ? fmtTrim(m, 0) : '—'} <span className="text-[10.5px] font-medium text-ink-3">min{covered > 0 ? ` · ${Math.round(pct * 100)}%` : ''}</span>
+                  </span>
+                  <span className="mt-1 block h-1 w-full overflow-hidden rounded-full bg-sunken" aria-hidden>
+                    <span className="block h-full w-full origin-left rounded-full transition-transform duration-500 ease-out" style={{ background: z.color, transform: `scaleX(${pct})` }} />
+                  </span>
                 </span>
-                <span className="block text-[11.5px] text-ink-3">
-                  {z.range}
-                  {maxHr ? ` · ${Math.round(maxHr * [0, 0.6, 0.7, 0.8, 0.9][i]!)}${i < 4 ? `–${Math.round(maxHr * [0.6, 0.7, 0.8, 0.9, 1][i]!)}` : '+'} bpm` : ''}
-                </span>
-                <span className="num block text-[14px] font-semibold text-ink">
-                  {haveSource ? fmtTrim(m, 0) : '—'} <span className="text-[10.5px] font-medium text-ink-3">min{covered > 0 ? ` · ${Math.round((m / covered) * 100)}%` : ''}</span>
-                </span>
-              </span>
+              </div>
             </li>
           );
         })}
       </ul>
-      <p className="mt-4 border-t border-line pt-3 text-[12px] leading-snug text-ink-3">
-        {local
-          ? `Computed on this device with your max HR of ${maxHr} bpm.`
-          : server
-            ? 'Shown as computed by the server from its own reference max HR. Set yours above to re-compute here.'
-            : 'No zone data yet. Log an activity with an average heart rate, and set a max heart rate above.'}{' '}
-        {unknownMin > 0.5 ? `${fmtTrim(unknownMin, 0)} min this week have no heart rate and are hatched, not counted as easy.` : ''}
-      </p>
     </div>
   );
 }
@@ -229,20 +259,23 @@ function ZonePanel({ data, birthYear }: { data: CardioOverviewDto; birthYear: nu
 // ─────────────────────────────────────────────────────────────── weekly chart
 
 function WeeklyChart({ data }: { data: CardioOverviewDto }) {
+  const gradId = useId();
+  const [wrapRef, measuredW] = useContainerWidth<HTMLDivElement>(720);
   const weeks = useMemo(() => {
     const paceBy = new Map((data.weekly_series ?? []).map((w) => [w.week_start, w.avg_pace_s_per_km]));
     return data.weekly.map((w) => ({ ...w, pace: paceBy.get(w.week_start) ?? null }));
   }, [data.weekly, data.weekly_series]);
 
-  if (weeks.length === 0) return <EmptyState title="No weeks to chart yet">Log an activity — or tap “Ran 5km in 24:30” in the bar above — and the first bar appears.</EmptyState>;
+  if (weeks.length === 0) return <EmptyState title="No cardio weeks yet">Log an activity above to chart weekly volume and pace.</EmptyState>;
 
-  const W = 760;
-  const H = 280;
-  const pad = { l: 44, r: 52, t: 18, b: 34 };
+  const W = Math.max(280, measuredW);
+  const compact = W < 440;
+  const H = compact ? 228 : 272;
+  const pad = { l: compact ? 36 : 44, r: compact ? 42 : 50, t: 20, b: 32 };
   const band = (W - pad.l - pad.r) / weeks.length;
-  const barW = Math.min(46, band * 0.62);
+  const barW = Math.max(4, Math.min(44, band * 0.62));
   const maxMin = Math.max(30, ...weeks.map((w) => w.total_moving_s / 60));
-  const ticks = niceTicks(0, maxMin, 4);
+  const ticks = niceTicks(0, maxMin, compact ? 3 : 4);
   const top = ticks[ticks.length - 1] ?? maxMin;
   const y = linear([0, Math.max(top, maxMin)], [H - pad.b, pad.t]);
   const xs = weeks.map((_, i) => pad.l + band * (i + 0.5));
@@ -250,105 +283,176 @@ function WeeklyChart({ data }: { data: CardioOverviewDto }) {
   const pLo = paces.length ? Math.min(...paces) : 0;
   const pHi = paces.length ? Math.max(...paces) : 1;
   const span = Math.max(20, pHi - pLo);
-  // Faster (fewer seconds per km) sits higher.
   const py = linear([pLo - span * 0.2, pHi + span * 0.2], [pad.t + 8, H - pad.b - 8]);
   const pacePts = weeks.flatMap((w, i) => (w.pace !== null ? [{ x: xs[i] ?? 0, y: py(w.pace) }] : []));
+  const paceLine = pacePts.length > 1 ? linePath(pacePts) : '';
+  const paceLen = pacePts.length > 1 ? pathLength(pacePts) : 1;
+  const maxLabels = W < 400 ? 4 : W < 620 ? 5 : 8;
+  const labelEvery = Math.max(1, Math.ceil(weeks.length / maxLabels));
   const r = data.rollups;
 
   return (
     <div className="panel px-3 py-4 sm:px-5">
-      <dl className="mb-3 flex flex-wrap gap-x-8 gap-y-2 px-1">
-        <Roll label="Time moving">
-          <span className="num">{fmtDuration(r.total_moving_s)}</span>
-        </Roll>
-        <Roll label="Distance">
-          <Num value={r.total_distance_m === null ? null : r.total_distance_m / 1000} decimals={1} unit="km" unknownTip="No activity in range recorded a distance" />
-        </Roll>
-        <Roll label="Avg pace">
-          {r.avg_pace_s_per_km !== null ? <span className="num">{fmtPace(r.avg_pace_s_per_km)} /km</span> : <Num value={null} unknownTip="Needs at least one activity with a distance" />}
-        </Roll>
-        <Roll label="Avg heart rate">
-          <Num value={r.avg_heart_rate} unit="bpm" unknownTip="No heart-rate data in range" />
-        </Roll>
-      </dl>
-      <ScrubChart
-        width={W}
-        height={H}
-        xs={xs}
-        label={`Weekly cardio minutes and average pace across ${weeks.length} weeks`}
-        tipY={6}
-        tip={(i) => {
-          const w = weeks[i];
-          if (!w) return null;
-          return (
-            <>
-              <span className="block text-[10.5px] font-bold uppercase tracking-[0.1em] opacity-70">Week of {fmtDate(w.week_start)}</span>
-              <span className="num block text-[13px] font-semibold">
-                {Math.round(w.total_moving_s / 60)} min · {w.count} session{w.count === 1 ? '' : 's'}
-              </span>
-              <span className="num block">
-                {w.total_distance_m !== null ? `${fmtTrim(w.total_distance_m / 1000, 1)} km` : 'distance —'} · {w.pace !== null ? `${fmtPace(w.pace)} /km` : 'pace —'}
-              </span>
-            </>
-          );
-        }}
-      >
-        {(active) => (
-          <>
-            {ticks.map((t) => (
-              <g key={t}>
-                <line x1={pad.l} x2={W - pad.r} y1={y(t)} y2={y(t)} stroke="var(--line)" strokeWidth={1} strokeDasharray={t === 0 ? undefined : '2 5'} />
-                <text x={pad.l - 8} y={y(t)} textAnchor="end" dominantBaseline="central" fontSize={11} fontFamily="var(--font-mono)" fill="var(--ink-3)">
-                  {t}
-                </text>
-              </g>
-            ))}
-            <text x={pad.l - 8} y={pad.t - 6} textAnchor="end" fontSize={9.5} fontWeight={700} letterSpacing="0.1em" fill="var(--ink-3)">
-              MIN
-            </text>
-            <text x={W - pad.r + 8} y={pad.t - 6} fontSize={9.5} fontWeight={700} letterSpacing="0.1em" fill="var(--cobalt)">
-              PACE
-            </text>
-            {paces.length > 0
-              ? [pLo, pHi].filter((v, i, a) => a.indexOf(v) === i).map((v) => (
-                  <text key={v} x={W - pad.r + 8} y={py(v)} dominantBaseline="central" fontSize={11} fontFamily="var(--font-mono)" fill="var(--cobalt)">
-                    {fmtPace(v)}
-                  </text>
-                ))
-              : null}
-            {active !== null ? <rect x={(xs[active] ?? 0) - band / 2} y={pad.t} width={band} height={H - pad.t - pad.b} fill="var(--ink)" opacity={0.05} rx={6} /> : null}
-            {weeks.map((w, i) => {
-              const m = w.total_moving_s / 60;
-              const h = Math.max(m > 0 ? 2 : 0, y(0) - y(m));
-              const cx0 = xs[i] ?? 0;
-              return (
-                <g key={w.week_start}>
-                  <rect x={cx0 - barW / 2} y={y(0) - h} width={barW} height={h} rx={5} fill="var(--accent)" opacity={active === null || active === i ? 1 : 0.42} style={{ transition: 'opacity 160ms' }} />
-                  {weeks.length <= 14 || i % 2 === 0 ? (
-                    <text x={cx0} y={H - pad.b + 16} textAnchor="middle" fontSize={10.5} fontFamily="var(--font-mono)" fill={active === i ? 'var(--ink)' : 'var(--ink-3)'}>
-                      {fmtDate(w.week_start, { weekday: false })}
-                    </text>
-                  ) : null}
-                </g>
-              );
-            })}
-            {pacePts.length > 1 ? <path d={linePath(pacePts)} fill="none" stroke="var(--cobalt)" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" /> : null}
-            {weeks.map((w, i) =>
-              w.pace !== null ? <circle key={w.week_start} cx={xs[i] ?? 0} cy={py(w.pace)} r={active === i ? 5.2 : 3.4} fill="var(--bg)" stroke="var(--cobalt)" strokeWidth={2} style={{ transition: 'r 160ms var(--ease-bounce)' }} /> : null,
+      <div className="mb-3 flex flex-wrap items-start justify-between gap-3 px-1">
+        <dl className="grid flex-1 grid-cols-2 gap-x-5 gap-y-2.5 sm:flex sm:flex-wrap sm:gap-x-8">
+          <Roll label="Time moving">
+            <span className="num">{fmtDuration(r.total_moving_s)}</span>
+          </Roll>
+          <Roll label="Distance">
+            {r.total_distance_m !== null ? (
+              <>
+                <AnimatedNumber value={r.total_distance_m / 1000} decimals={1} />
+                <span className="ml-1 text-[12px] font-normal text-ink-3">km</span>
+              </>
+            ) : (
+              <Num value={null} unknownTip="No distance recorded in range" />
             )}
-          </>
-        )}
-      </ScrubChart>
-      <p className="mt-2 px-1 text-[11.5px] text-ink-3">Pace is averaged only over activities with a distance; a week without one shows no point rather than a zero. Higher on the pace axis is faster.</p>
+          </Roll>
+          <Roll label="Avg pace">
+            {r.avg_pace_s_per_km !== null ? <span className="num">{fmtPace(r.avg_pace_s_per_km)} /km</span> : <Num value={null} unknownTip="Needs an activity with distance" />}
+          </Roll>
+          <Roll label="Avg HR">
+            {r.avg_heart_rate !== null ? (
+              <>
+                <AnimatedNumber value={r.avg_heart_rate} decimals={0} />
+                <span className="ml-1 text-[12px] font-normal text-ink-3">bpm</span>
+              </>
+            ) : (
+              <Num value={null} unknownTip="No heart-rate data in range" />
+            )}
+          </Roll>
+        </dl>
+        <span
+          tabIndex={0}
+          role="note"
+          aria-label="Higher on the pace axis is faster. Weeks without distance omit the pace point."
+          data-tip="Higher pace is faster. Weeks without distance omit the pace point."
+          data-tip-align="right"
+          className="inline-flex cursor-help items-center gap-1 text-[11px] text-ink-3 hover:text-ink"
+        >
+          <HelpCircle size={13} aria-hidden />
+        </span>
+      </div>
+
+      <div ref={wrapRef} className="w-full">
+        <ScrubChart
+          width={W}
+          height={H}
+          xs={xs}
+          label={`Weekly cardio minutes and average pace across ${weeks.length} weeks`}
+          tipY={6}
+          tip={(i) => {
+            const w = weeks[i];
+            if (!w) return null;
+            return (
+              <>
+                <span className="block text-[10.5px] font-bold uppercase tracking-[0.1em] opacity-70">Week of {fmtDate(w.week_start)}</span>
+                <span className="num block text-[13px] font-semibold">
+                  {Math.round(w.total_moving_s / 60)} min · {w.count} session{w.count === 1 ? '' : 's'}
+                </span>
+                <span className="num block">
+                  {w.total_distance_m !== null ? `${fmtTrim(w.total_distance_m / 1000, 1)} km` : 'distance —'} · {w.pace !== null ? `${fmtPace(w.pace)} /km` : 'pace —'}
+                </span>
+              </>
+            );
+          }}
+        >
+          {(active) => (
+            <>
+              <defs>
+                <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.95" />
+                  <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.58" />
+                </linearGradient>
+              </defs>
+              {ticks.map((t) => (
+                <g key={t}>
+                  <line x1={pad.l} x2={W - pad.r} y1={y(t)} y2={y(t)} stroke="var(--line)" strokeWidth={1} strokeDasharray={t === 0 ? undefined : '2 5'} />
+                  <text x={pad.l - 6} y={y(t)} textAnchor="end" dominantBaseline="central" fontSize={11} fontFamily="var(--font-mono)" fill="var(--ink-3)">
+                    {t}
+                  </text>
+                </g>
+              ))}
+              <text x={pad.l - 6} y={pad.t - 8} textAnchor="end" fontSize={9.5} fontWeight={700} letterSpacing="0.1em" fill="var(--ink-3)">
+                MIN
+              </text>
+              <text x={W - pad.r + 6} y={pad.t - 8} fontSize={9.5} fontWeight={700} letterSpacing="0.1em" fill="var(--cobalt)">
+                PACE
+              </text>
+              {paces.length > 0
+                ? [pLo, pHi]
+                    .filter((v, i, a) => a.indexOf(v) === i)
+                    .map((v) => (
+                      <text key={v} x={W - pad.r + 6} y={py(v)} dominantBaseline="central" fontSize={11} fontFamily="var(--font-mono)" fill="var(--cobalt)">
+                        {fmtPace(v)}
+                      </text>
+                    ))
+                : null}
+              {active !== null ? <rect x={(xs[active] ?? 0) - band / 2} y={pad.t} width={band} height={H - pad.t - pad.b} fill="var(--ink)" opacity={0.05} rx={6} /> : null}
+              {weeks.map((w, i) => {
+                const m = w.total_moving_s / 60;
+                const h = Math.max(m > 0 ? 2 : 0, y(0) - y(m));
+                const cx0 = xs[i] ?? 0;
+                const showLabel = i % labelEvery === 0 || i === weeks.length - 1;
+                return (
+                  <g key={w.week_start}>
+                    <rect
+                      x={cx0 - barW / 2}
+                      y={y(0) - h}
+                      width={barW}
+                      height={h}
+                      rx={Math.min(5, barW / 2)}
+                      fill={`url(#${gradId})`}
+                      opacity={active === null || active === i ? 1 : 0.4}
+                      style={{
+                        transformBox: 'fill-box',
+                        transformOrigin: '50% 100%',
+                        transition: 'opacity 160ms ease-out, transform 420ms var(--ease-out)',
+                      }}
+                    />
+                    {showLabel ? (
+                      <text x={cx0} y={H - pad.b + 16} textAnchor="middle" fontSize={11} fontFamily="var(--font-mono)" fill={active === i ? 'var(--ink)' : 'var(--ink-3)'}>
+                        {fmtDate(w.week_start, { weekday: false })}
+                      </text>
+                    ) : null}
+                  </g>
+                );
+              })}
+              {paceLine ? (
+                <path
+                  className="arc-draw"
+                  d={paceLine}
+                  fill="none"
+                  stroke="var(--cobalt)"
+                  strokeWidth={2.2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeDasharray={`${paceLen} ${paceLen}`}
+                  strokeDashoffset={0}
+                  style={{ ['--len' as string]: paceLen } as CSSProperties}
+                />
+              ) : null}
+              {weeks.map((w, i) =>
+                w.pace !== null ? (
+                  <g key={w.week_start}>
+                    {active === i ? <circle cx={xs[i] ?? 0} cy={py(w.pace)} r={8.5} fill="var(--cobalt)" opacity={0.22} /> : null}
+                    <circle cx={xs[i] ?? 0} cy={py(w.pace)} r={active === i ? 4 : 3.2} fill={active === i ? 'var(--cobalt)' : 'var(--elevated)'} stroke="var(--cobalt)" strokeWidth={2} />
+                  </g>
+                ) : null,
+              )}
+            </>
+          )}
+        </ScrubChart>
+      </div>
     </div>
   );
 }
 
-function Roll({ label, children }: { label: string; children: React.ReactNode }) {
+function Roll({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div>
+    <div className="min-w-0">
       <dt className="eyebrow !text-[10px]">{label}</dt>
-      <dd className="mt-0.5 text-[20px] font-semibold leading-none text-ink">{children}</dd>
+      <dd className="mt-0.5 text-[19px] font-semibold leading-none text-ink sm:text-[20px]">{children}</dd>
     </div>
   );
 }
@@ -407,7 +511,7 @@ function Builder() {
   const hrProblem = (() => {
     const hr = toNumber(avgHr);
     const mx = toNumber(maxHr);
-    return hr !== null && mx !== null && mx < hr ? 'Max heart rate cannot be lower than the average.' : null;
+    return hr !== null && mx !== null && mx < hr ? 'Max HR cannot be below avg HR.' : null;
   })();
 
   const logMany = async (items: CardioInput[], key: 'one' | 'batch') => {
@@ -460,7 +564,7 @@ function Builder() {
 
   return (
     <div className="grid gap-6 lg:grid-cols-12">
-      <div className="lg:col-span-8">
+      <div className="min-w-0 lg:col-span-8">
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <AiPrefill example="Ran 5km in 24:30 avg hr 156" onPlan={prefill} />
         </div>
@@ -468,13 +572,13 @@ function Builder() {
         <div role="radiogroup" aria-label="Activity type" className="flex flex-wrap gap-1.5">
           {TYPES.map((t) => (
             <button key={t} type="button" role="radio" aria-checked={type === t} data-on={type === t} data-tone="accent" className="pill tactile" onClick={() => setType(t)}>
-              <CardioIcon type={t} size={15} live={type === t} /> {ACTIVITY_LABEL[t]}
+              <CardioIcon type={t} size={15} active={type === t} /> {ACTIVITY_LABEL[t]}
             </button>
           ))}
         </div>
 
         <div className="mt-4">
-          <span className="label">Start from a template</span>
+          <span className="label">Templates</span>
           <div className="flex flex-wrap gap-1.5">
             {TEMPLATES.map((t) => (
               <button
@@ -505,23 +609,38 @@ function Builder() {
           </div>
           <ol className="space-y-2">
             {segments.map((s, i) => (
-              <li key={s.id} className="grid grid-cols-[1fr_1fr] gap-2 rounded-xl border border-line p-2 sm:grid-cols-[1fr_84px_84px_70px_70px_60px] sm:border-0 sm:p-0">
-                <input className="input input-sm col-span-2 sm:col-span-1" aria-label={`Segment ${i + 1} label`} value={s.label} maxLength={40} onChange={(e) => patch(s.id, { label: e.target.value })} />
-                <input className="input input-sm input-num" inputMode="decimal" placeholder="min" aria-label={`Segment ${i + 1} minutes`} value={s.minutes ?? ''} onChange={(e) => patch(s.id, { minutes: toNumber(e.target.value) })} />
-                <input className="input input-sm input-num" inputMode="decimal" placeholder="—" aria-label={`Segment ${i + 1} distance`} value={s.distance ?? ''} onChange={(e) => patch(s.id, { distance: toNumber(e.target.value) })} />
-                <select className="input input-sm" aria-label={`Segment ${i + 1} distance unit`} value={s.unit} onChange={(e) => patch(s.id, { unit: e.target.value as SegmentDraft['unit'] })}>
-                  <option value="km">km</option>
-                  <option value="mi">mi</option>
-                  <option value="m">m</option>
-                </select>
-                <select className="input input-sm" aria-label={`Segment ${i + 1} target zone`} value={s.targetZone ?? ''} onChange={(e) => patch(s.id, { targetZone: e.target.value ? Number(e.target.value) : null })}>
-                  <option value="">—</option>
-                  {ZONES.map((z) => (
-                    <option key={z.zone} value={z.zone}>
-                      Z{z.zone}
-                    </option>
-                  ))}
-                </select>
+              <li key={s.id} className="grid grid-cols-2 gap-2 rounded-xl border border-line p-2.5 sm:grid-cols-[1fr_84px_84px_70px_70px_60px] sm:items-center sm:border-0 sm:p-0">
+                <div className="col-span-2 sm:col-span-1">
+                  <span className="mb-0.5 block text-[10px] font-bold uppercase tracking-[0.08em] text-ink-3 sm:hidden">Segment</span>
+                  <input className="input input-sm" aria-label={`Segment ${i + 1} label`} value={s.label} maxLength={40} onChange={(e) => patch(s.id, { label: e.target.value })} />
+                </div>
+                <div>
+                  <span className="mb-0.5 block text-[10px] font-bold uppercase tracking-[0.08em] text-ink-3 sm:hidden">Minutes</span>
+                  <input className="input input-sm input-num" inputMode="decimal" placeholder="min" aria-label={`Segment ${i + 1} minutes`} value={s.minutes ?? ''} onChange={(e) => patch(s.id, { minutes: toNumber(e.target.value) })} />
+                </div>
+                <div>
+                  <span className="mb-0.5 block text-[10px] font-bold uppercase tracking-[0.08em] text-ink-3 sm:hidden">Distance</span>
+                  <input className="input input-sm input-num" inputMode="decimal" placeholder="—" aria-label={`Segment ${i + 1} distance`} value={s.distance ?? ''} onChange={(e) => patch(s.id, { distance: toNumber(e.target.value) })} />
+                </div>
+                <div>
+                  <span className="mb-0.5 block text-[10px] font-bold uppercase tracking-[0.08em] text-ink-3 sm:hidden">Unit</span>
+                  <select className="input input-sm" aria-label={`Segment ${i + 1} distance unit`} value={s.unit} onChange={(e) => patch(s.id, { unit: e.target.value as SegmentDraft['unit'] })}>
+                    <option value="km">km</option>
+                    <option value="mi">mi</option>
+                    <option value="m">m</option>
+                  </select>
+                </div>
+                <div>
+                  <span className="mb-0.5 block text-[10px] font-bold uppercase tracking-[0.08em] text-ink-3 sm:hidden">Zone</span>
+                  <select className="input input-sm" aria-label={`Segment ${i + 1} target zone`} value={s.targetZone ?? ''} onChange={(e) => patch(s.id, { targetZone: e.target.value ? Number(e.target.value) : null })}>
+                    <option value="">—</option>
+                    {ZONES.map((z) => (
+                      <option key={z.zone} value={z.zone}>
+                        Z{z.zone}
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 <span className="col-span-2 flex justify-end gap-1 sm:col-span-1">
                   <button type="button" className="btn btn-quiet btn-icon btn-sm" aria-label={`Duplicate segment ${i + 1}`} onClick={() => setSegments((list) => [...list.slice(0, i + 1), { ...s, id: uuid() }, ...list.slice(i + 1)])}>
                     <CopyPlus size={13} />
@@ -569,42 +688,42 @@ function Builder() {
       </div>
 
       {/* live summary */}
-      <aside className="lg:col-span-4">
+      <aside className="min-w-0 lg:col-span-4">
         <div className="panel sticky top-24 px-5 py-5">
           <p className="eyebrow flex items-center gap-2">
-            <CardioIcon type={type} size={16} live /> {ACTIVITY_LABEL[type]} · live
+            <CardioIcon type={type} size={16} active /> {ACTIVITY_LABEL[type]} · preview
           </p>
-          <p className="kin mt-2 text-[58px] leading-[0.9] text-ink" style={{ fontVariantNumeric: 'tabular-nums' }}>
+          <p className="kin mt-2 text-[54px] leading-[0.9] text-ink sm:text-[58px]" style={{ fontVariantNumeric: 'tabular-nums' }}>
             {fmtClock(Math.round(pace.movingSeconds))}
           </p>
           <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3">
             <Roll label="Distance">
-              <Num value={pace.distanceM > 0 ? pace.distanceM / 1000 : null} decimals={2} unit="km" unknownTip="No segment has a distance yet" />
+              <Num value={pace.distanceM > 0 ? pace.distanceM / 1000 : null} decimals={2} unit="km" unknownTip="No distance set" />
             </Roll>
             <Roll label="Speed">
-              <Num value={pace.kmh} decimals={1} unit="km/h" unknownTip="Needs a distance and a time" />
+              <Num value={pace.kmh} decimals={1} unit="km/h" unknownTip="Needs distance and time" />
             </Roll>
-            <Roll label="Pace / km">{pace.secondsPerKm !== null ? <span className="num">{fmtPace(pace.secondsPerKm)}</span> : <Num value={null} unknownTip="Needs a distance and a time" />}</Roll>
-            <Roll label="Pace / mi">{pace.secondsPerMile !== null ? <span className="num">{fmtPace(pace.secondsPerMile)}</span> : <Num value={null} unknownTip="Needs a distance and a time" />}</Roll>
+            <Roll label="Pace / km">{pace.secondsPerKm !== null ? <span className="num">{fmtPace(pace.secondsPerKm)}</span> : <Num value={null} unknownTip="Needs distance and time" />}</Roll>
+            <Roll label="Pace / mi">{pace.secondsPerMile !== null ? <span className="num">{fmtPace(pace.secondsPerMile)}</span> : <Num value={null} unknownTip="Needs distance and time" />}</Roll>
           </dl>
           {pace.missingSegments > 0 && pace.distanceM > 0 ? (
             <p className="mt-3 text-[11.5px] leading-snug text-attn">
-              <span className="num">{pace.missingSegments}</span> segment{pace.missingSegments === 1 ? ' has' : 's have'} no distance — left unknown, not counted as zero.
+              <span className="num">{pace.missingSegments}</span> segment{pace.missingSegments === 1 ? '' : 's'} without distance — excluded from pace.
             </p>
           ) : null}
           {hrProblem ? <p className="mt-3 text-[12px] text-err">{hrProblem}</p> : null}
           {error ? <InlineError error={error} /> : null}
 
           <button type="button" className="btn btn-primary tactile mt-4 w-full" disabled={!input || busy !== null || hrProblem !== null} onClick={() => input && void logMany([input], 'one')}>
-            {busy === 'one' ? <Loader2 size={15} className="animate-spin" /> : null} Log this {ACTIVITY_LABEL[type]?.toLowerCase()}
+            {busy === 'one' ? <Loader2 size={15} className="animate-spin" /> : null} Log {ACTIVITY_LABEL[type]?.toLowerCase()}
           </button>
           <button type="button" className="btn tactile mt-2 w-full" disabled={!input || busy !== null || hrProblem !== null} onClick={() => input && setBatch((list) => [...list, { id: uuid(), input }])}>
             <Layers size={14} /> Add to batch
           </button>
-          {!input ? <p className="mt-2 text-[11.5px] text-ink-3">Give at least one segment a duration.</p> : null}
+          {!input ? <p className="mt-2 text-[11.5px] text-ink-3">Add a duration to log.</p> : null}
 
           {batch.length > 0 ? (
-            <div className="rise mt-4 border-t border-line pt-3">
+            <div className="animate-enter mt-4 border-t border-line pt-3">
               <p className="eyebrow">
                 Batch · <span className="num">{batch.length}</span>
               </p>
@@ -635,7 +754,7 @@ function Builder() {
 function ActivityList({ data }: { data: CardioOverviewDto }) {
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
-  if (data.activities.length === 0) return <EmptyState title="Nothing in this range">Widen the range above, or log the first one with the builder.</EmptyState>;
+  if (data.activities.length === 0) return <EmptyState title="No activities in this range">Widen the range or log one above.</EmptyState>;
 
   const remove = async (a: CardioOverviewDto['activities'][number]) => {
     setBusy(a.id);
@@ -671,33 +790,40 @@ function ActivityList({ data }: { data: CardioOverviewDto }) {
   return (
     <ul className="divide-y divide-line border-y border-line">
       {data.activities.map((a) => (
-        <li key={a.id} className="flex flex-wrap items-center gap-x-4 gap-y-1.5 py-3">
-          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-surface">
-            <CardioIcon type={a.activity_type} size={21} />
-          </span>
-          <div className="min-w-[150px] flex-1">
-            <p className="text-[14.5px] font-semibold text-ink">
-              {ACTIVITY_LABEL[a.activity_type] ?? a.activity_type} <span className="ml-1 text-[12px] font-normal text-ink-3">{fmtDate(a.local_date)}</span>
-            </p>
-            <p className="mt-0.5 flex flex-wrap items-center gap-1.5">
-              <ChannelBadge channel={a.source_channel === 'agent' ? 'agent' : a.source_channel === 'mcp' ? 'mcp' : 'manual'} />
-              {a.notes ? <span className="max-w-[320px] truncate text-[11.5px] text-ink-3">{a.notes}</span> : null}
-            </p>
+        <li key={a.id} className="flex flex-col gap-3 py-3.5 lg:flex-row lg:items-center lg:gap-4">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-surface">
+              <CardioIcon type={a.activity_type} size={21} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[14.5px] font-semibold text-ink">
+                {ACTIVITY_LABEL[a.activity_type] ?? a.activity_type} <span className="ml-1 text-[12px] font-normal text-ink-3">{fmtDate(a.local_date)}</span>
+              </p>
+              <p className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                <ChannelBadge channel={a.source_channel === 'agent' ? 'agent' : a.source_channel === 'mcp' ? 'mcp' : 'manual'} />
+                {a.notes ? <span className="max-w-[260px] truncate text-[11.5px] text-ink-3">{a.notes}</span> : null}
+              </p>
+            </div>
+            <button type="button" className="btn btn-quiet btn-icon btn-sm shrink-0 lg:hidden" aria-label={`Remove this ${ACTIVITY_LABEL[a.activity_type] ?? 'activity'}`} disabled={busy === a.id} onClick={() => void remove(a)}>
+              {busy === a.id ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
+            </button>
           </div>
-          <Cell label="Distance">
-            <Num value={a.distance_m === null ? null : a.distance_m / 1000} decimals={2} unit="km" unknownTip="No distance recorded for this activity" />
-          </Cell>
-          <Cell label="Time">
-            <span className="num">{fmtClock(a.duration_s)}</span>
-          </Cell>
-          <Cell label="Pace">{a.avg_pace_s_per_km !== null ? <span className="num">{fmtPace(a.avg_pace_s_per_km)}</span> : <Num value={null} unknownTip="Pace needs a distance" />}</Cell>
-          <Cell label="Avg HR">
-            <Num value={a.avg_heart_rate} unknownTip="No heart rate recorded" />
-          </Cell>
-          <Cell label="Energy">
-            <Num value={a.energy_kcal_estimate} estimated unit="kcal" why="Estimated from activity type, duration and bodyweight (MET) — not a measurement" unknownTip="No estimate available" />
-          </Cell>
-          <button type="button" className={cx('btn btn-quiet btn-icon btn-sm shrink-0')} aria-label={`Remove this ${ACTIVITY_LABEL[a.activity_type] ?? 'activity'}`} disabled={busy === a.id} onClick={() => void remove(a)}>
+          <div className="grid grid-cols-3 gap-x-3 gap-y-2 sm:grid-cols-5 lg:w-[400px] lg:shrink-0">
+            <Cell label="Distance">
+              <Num value={a.distance_m === null ? null : a.distance_m / 1000} decimals={2} unit="km" unknownTip="No distance recorded" />
+            </Cell>
+            <Cell label="Time">
+              <span className="num">{fmtClock(a.duration_s)}</span>
+            </Cell>
+            <Cell label="Pace">{a.avg_pace_s_per_km !== null ? <span className="num">{fmtPace(a.avg_pace_s_per_km)}</span> : <Num value={null} unknownTip="Needs distance" />}</Cell>
+            <Cell label="Avg HR">
+              <Num value={a.avg_heart_rate} unknownTip="No HR recorded" />
+            </Cell>
+            <Cell label="Energy">
+              <Num value={a.energy_kcal_estimate} estimated unit="kcal" why="MET estimate from activity, duration and weight" unknownTip="No estimate" />
+            </Cell>
+          </div>
+          <button type="button" className={cx('btn btn-quiet btn-icon btn-sm hidden shrink-0 lg:inline-flex')} aria-label={`Remove this ${ACTIVITY_LABEL[a.activity_type] ?? 'activity'}`} disabled={busy === a.id} onClick={() => void remove(a)}>
             {busy === a.id ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
           </button>
         </li>
@@ -706,11 +832,11 @@ function ActivityList({ data }: { data: CardioOverviewDto }) {
   );
 }
 
-function Cell({ label, children }: { label: string; children: React.ReactNode }) {
+function Cell({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="w-[76px] shrink-0">
+    <div className="min-w-0">
       <p className="text-[9.5px] font-bold uppercase tracking-[0.1em] text-ink-3">{label}</p>
-      <p className="mt-0.5 text-[14px] font-semibold text-ink">{children}</p>
+      <p className="mt-0.5 truncate text-[13.5px] font-semibold text-ink sm:text-[14px]">{children}</p>
     </div>
   );
 }

@@ -75,7 +75,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         else await api.undo(item.undo);
         notifyDataChanged();
         dismiss(item.id);
-        push({ title: 'Undone', detail: 'A compensating revision was recorded — history is kept.', tone: 'ok' });
+        push({ title: 'Reverted.', tone: 'ok' });
       } catch (error) {
         dismiss(item.id);
         push({ title: "Couldn't undo", detail: errorMessage(error), tone: 'err' });
@@ -91,12 +91,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {children}
       <div
         aria-live="polite"
-        className="pointer-events-none fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+84px)] z-[90] flex flex-col items-center gap-2 px-4 md:bottom-7"
+        className="pointer-events-none fixed inset-x-0 top-[calc(env(safe-area-inset-top)+68px)] z-[90] flex flex-col items-center gap-2 px-4 md:bottom-7 md:top-auto"
       >
         {items.map((item) => (
           <div
             key={item.id}
-            className="rise pointer-events-auto flex w-full max-w-[440px] items-center gap-3 rounded-full border border-line bg-ink py-2 pl-4 pr-2 text-bg"
+            role={item.tone === 'err' ? 'alert' : 'status'}
+            className="animate-enter pointer-events-auto flex w-full max-w-[440px] items-center gap-3 rounded-full bg-ink py-1.5 pl-4 pr-1.5 text-bg"
             style={{ boxShadow: 'var(--shadow-sheet)' }}
           >
             {item.tone === 'err' ? (
@@ -113,13 +114,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 type="button"
                 disabled={item.busy}
                 onClick={() => void runUndo(item)}
-                className="inline-flex h-8 items-center gap-1.5 rounded-full bg-bg px-3 text-[12.5px] font-bold text-ink transition-transform active:scale-95 disabled:opacity-60"
+                className="inline-flex h-9 min-w-[36px] shrink-0 items-center gap-1.5 rounded-full bg-bg px-3.5 text-[12.5px] font-semibold text-ink transition-transform active:scale-[0.97] disabled:opacity-60"
               >
                 <Undo2 size={13} aria-hidden />
                 {item.busy ? 'Undoing…' : 'Undo'}
               </button>
             ) : null}
-            <button type="button" onClick={() => dismiss(item.id)} aria-label="Dismiss" className="grid h-8 w-8 place-items-center rounded-full opacity-70 hover:opacity-100">
+            <button type="button" onClick={() => dismiss(item.id)} aria-label="Dismiss" className="grid h-9 min-w-[36px] shrink-0 place-items-center rounded-full opacity-70 transition-opacity hover:opacity-100">
               <X size={14} />
             </button>
           </div>

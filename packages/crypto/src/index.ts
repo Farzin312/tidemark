@@ -12,3 +12,4 @@ export * from './hash';
 export * from './envelope';
 export * from './password';
 export * from './session';
+export * from './oauth-google';

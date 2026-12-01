@@ -24,31 +24,21 @@ const SAMPLE = `breakfast: 80g oats, 250ml milk, 1 banana
 lunch: 180g cooked rice; 150g cooked chicken breast; 10g olive oil
 snack: 200g greek yogurt`;
 
-/** Bulk Add Studio — three ways to log many things in one atomic write. */
+/** Bulk add — three ways to log many things in one atomic write. */
 export function BulkStudio({ open, onClose, date }: { open: boolean; onClose: () => void; date: string }) {
   const [tab, setTab] = useState<Tab>('paste');
   return (
-    <Sheet open={open} onClose={onClose} eyebrow={`Bulk Add Studio · ${fmtDate(date)}`} title="Log a lot, in one go." width={640}>
-      <div role="tablist" aria-label="Bulk add method" className="-mx-1 mb-5 grid grid-cols-3 gap-1 rounded-2xl bg-surface p-1">
+    <Sheet open={open} onClose={onClose} eyebrow={fmtDate(date)} title="Bulk add" width={640}>
+      <div role="tablist" aria-label="Bulk add method" className="seg mb-5 !flex w-full !flex-nowrap">
         {(
           [
-            { id: 'paste', label: 'Smart Paste / Voice', icon: ClipboardPaste },
-            { id: 'cart', label: 'Pantry Cart', icon: ShoppingBasket },
-            { id: 'copy', label: 'Copy & Batch Prep', icon: CopyPlus },
+            { id: 'paste', label: 'Paste', icon: ClipboardPaste },
+            { id: 'cart', label: 'Search', icon: ShoppingBasket },
+            { id: 'copy', label: 'Copy', icon: CopyPlus },
           ] as const
         ).map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            role="tab"
-            aria-selected={tab === t.id}
-            onClick={() => setTab(t.id)}
-            className={cx(
-              'flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-center text-[11.5px] font-bold leading-tight transition-colors sm:flex-row sm:gap-2 sm:text-[12.5px]',
-              tab === t.id ? 'bg-bg text-ink shadow-sm' : 'text-ink-3 hover:text-ink',
-            )}
-          >
-            <t.icon size={15} className={tab === t.id ? 'text-accent-ink' : ''} aria-hidden />
+          <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} data-on={tab === t.id} onClick={() => setTab(t.id)} className="seg-opt min-w-0 flex-1">
+            <t.icon size={15} className={cx('shrink-0', tab === t.id && 'text-accent-ink')} aria-hidden />
             {t.label}
           </button>
         ))}
@@ -74,8 +64,8 @@ function PasteTab({ date }: { date: string }) {
 
   return (
     <div className="space-y-4">
-      <p className="text-[13px] leading-relaxed text-ink-2">
-        Paste or dictate a whole day. One food per line, or split with semicolons and commas. Start a line with <span className="num">lunch:</span> to set its slot. Nothing is written until you commit.
+      <p className="text-[13px] text-ink-3">
+        One item per line, or prefix with <span className="num text-ink-2">lunch:</span>.
       </p>
       <textarea
         className="input num !min-h-[150px] !text-[13px]"
@@ -87,12 +77,12 @@ function PasteTab({ date }: { date: string }) {
       />
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" className="btn btn-primary" onClick={stage} disabled={phrases === 0}>
-          <Wand2 size={15} /> Stage <span className="num">{phrases}</span> item{phrases === 1 ? '' : 's'}
+          <Wand2 size={15} aria-hidden /> Review <span className="num">{phrases}</span> item{phrases === 1 ? '' : 's'}
         </button>
         <VoiceRecorder onTranscript={(t) => setText((prev) => (prev.trim() ? `${prev.trimEnd()}\n${t.text}` : t.text))} label="Dictate" />
         {text === '' ? (
           <button type="button" className="btn btn-quiet btn-sm ml-auto" onClick={() => setText(SAMPLE)}>
-            Use example
+            Example
           </button>
         ) : (
           <button type="button" className="btn btn-quiet btn-sm ml-auto" onClick={() => { setText(''); setStaged(null); }}>
@@ -103,7 +93,7 @@ function PasteTab({ date }: { date: string }) {
       {staged ? (
         staged.rows.length > 0 ? (
           <div className="border-t border-line pt-4">
-            <SectionHead index="→" title="Staging" sub="Check the match, grams and basis for each row. Unmatched rows are resolved by the server on commit." />
+            <SectionHead title="Review" />
             <StagingList
               key={staged.key}
               initialRows={staged.rows}
@@ -114,14 +104,14 @@ function PasteTab({ date }: { date: string }) {
                   await runUndo(ref);
                   notifyDataChanged();
                 } catch (error) {
-                  toast.fail("Couldn't undo that", error);
+                  toast.fail("Couldn't undo", error);
                   throw error;
                 }
               }}
             />
           </div>
         ) : (
-          <p className="rounded-xl border border-dashed border-line-strong px-3 py-3 text-[12.5px] text-ink-3">Couldn&apos;t find a food and quantity in that text. Try “180g cooked rice”.</p>
+          <p className="border-t border-line pt-3 text-[12.5px] text-ink-3">No food and quantity found. Try “180g cooked rice”.</p>
         )
       ) : null}
     </div>
@@ -190,7 +180,7 @@ function CartTab({ date }: { date: string }) {
     try {
       const res = await api.meals.bulk(meals);
       notifyDataChanged();
-      toast.push({ title: `Logged ${ready.length} item${ready.length === 1 ? '' : 's'} in ${meals.length} meal${meals.length === 1 ? '' : 's'}`, detail: 'One atomic write', tone: 'ok', undo: res?.undo ?? null });
+      toast.push({ title: `Logged ${ready.length} item${ready.length === 1 ? '' : 's'} in ${meals.length} meal${meals.length === 1 ? '' : 's'}`, tone: 'ok', undo: res?.undo ?? null });
       setCart([]);
     } catch (cause) {
       setError(cause);
@@ -202,15 +192,18 @@ function CartTab({ date }: { date: string }) {
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="label !mb-0">New items go to</span>
+        <span className="label !mb-0">Add to</span>
         <Segmented size="sm" label="Default slot" value={slot} onChange={setSlot} options={SLOTS.slice(0, 4).map((s) => ({ value: s, label: SLOT_LABEL[s] ?? s }))} />
       </div>
       <FoodSearch onPick={add} picked={picked} actionLabel="Add" />
 
       <div className="border-t border-line pt-4">
         <SectionHead
-          index={String(cart.length).padStart(2, '0')}
-          title="Cart"
+          title={
+            <>
+              Cart · <span className="num">{cart.length}</span>
+            </>
+          }
           aside={
             cart.length > 0 ? (
               <button type="button" className="btn btn-quiet btn-sm" onClick={() => setCart([])}>
@@ -220,20 +213,20 @@ function CartTab({ date }: { date: string }) {
           }
         />
         {cart.length === 0 ? (
-          <p className="rounded-xl border border-dashed border-line-strong px-3 py-4 text-center text-[12.5px] text-ink-3">Search above and tap Add — pick as many as you like, then set amounts here.</p>
+          <p className="py-2 text-[12.5px] text-ink-3">Search and tap Add.</p>
         ) : (
           <ul className="space-y-2.5">
             {computed.map(({ row, grams, macros }) => {
               const basisMismatch = row.prep !== 'unspecified' && row.food.preparation_state !== 'unspecified' && row.prep !== row.food.preparation_state;
               return (
-                <li key={row.id} className="rounded-2xl border border-line px-3 py-3">
+                <li key={row.id} className="rounded-2xl border border-line bg-elevated px-3 py-3">
                   <div className="flex items-start gap-2">
                     <p className="min-w-0 flex-1 text-[13.5px] font-semibold leading-snug text-ink">
                       {row.food.name}
                       {row.food.brand ? <span className="ml-1.5 font-normal text-ink-3">{row.food.brand}</span> : null}
                     </p>
-                    <button type="button" className="btn btn-quiet btn-icon btn-sm -mr-1 -mt-1" aria-label={`Remove ${row.food.name}`} onClick={() => setCart((list) => list.filter((r) => r.id !== row.id))}>
-                      <Trash2 size={14} />
+                    <button type="button" className="btn btn-quiet btn-icon btn-sm -mr-1 -mt-1 shrink-0" aria-label={`Remove ${row.food.name}`} onClick={() => setCart((list) => list.filter((r) => r.id !== row.id))}>
+                      <Trash2 size={14} aria-hidden />
                     </button>
                   </div>
                   <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -244,16 +237,9 @@ function CartTab({ date }: { date: string }) {
                       defaultValue={row.quantity ?? ''}
                       onChange={(e) => patch(row.id, { quantity: toNumber(e.target.value) })}
                     />
-                    <div role="radiogroup" aria-label="Unit" className="inline-flex overflow-hidden rounded-full border border-line-strong">
+                    <div role="radiogroup" aria-label="Unit" className="seg" data-size="sm">
                       {CART_UNITS.map((u) => (
-                        <button
-                          key={u}
-                          type="button"
-                          role="radio"
-                          aria-checked={row.unit === u}
-                          onClick={() => patch(row.id, { unit: u })}
-                          className={cx('num h-[32px] px-2.5 text-[11.5px] font-semibold transition-colors', row.unit === u ? 'bg-ink text-bg' : 'text-ink-3 hover:text-ink')}
-                        >
+                        <button key={u} type="button" role="radio" aria-checked={row.unit === u} data-on={row.unit === u} onClick={() => patch(row.id, { unit: u })} className="seg-opt num">
                           {u}
                         </button>
                       ))}
@@ -286,7 +272,7 @@ function CartTab({ date }: { date: string }) {
                   </p>
                   {basisMismatch ? (
                     <p className="mt-1.5 text-[11.5px] leading-snug text-attn">
-                      This entry is a {row.food.preparation_state} food but you marked the portion {row.prep}. The server will look for the {row.prep} equivalent on commit; the preview above still uses the {row.food.preparation_state} values.
+                      Marked {row.prep}; database entry is {row.food.preparation_state.replace('_', ' ')} (resolved on commit).
                     </p>
                   ) : null}
                 </li>
@@ -297,7 +283,7 @@ function CartTab({ date }: { date: string }) {
       </div>
 
       {cart.length > 0 ? (
-        <div className="sticky bottom-0 -mx-5 border-t border-line bg-elevated px-5 py-3 sm:-mx-7 sm:px-7">
+        <div className="sticky bottom-0 -mx-5 -mb-5 border-t border-line bg-elevated px-5 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 sm:-mx-7 sm:px-7">
           <p className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-[13px] text-ink-2">
             <span className="text-[19px] font-medium tracking-[-0.02em] text-ink">
               <Num value={sum.totals.energy_kcal} unit="kcal" partial={{ known: sum.known.energy_kcal, total: sum.count }} />
@@ -318,7 +304,7 @@ function CartTab({ date }: { date: string }) {
             </div>
           ) : null}
           <button type="button" className="btn btn-primary btn-lg mt-2.5 w-full" disabled={busy || ready.length === 0} onClick={() => void commit()}>
-            {busy ? <Loader2 size={16} className="animate-spin" /> : <Layers size={16} />} Commit All · <span className="num">{ready.length}</span>
+            {busy ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <Layers size={16} aria-hidden />} Log <span className="num">{ready.length}</span> item{ready.length === 1 ? '' : 's'}
           </button>
         </div>
       ) : null}
@@ -341,10 +327,10 @@ function CopyTab({ date }: { date: string }) {
     setBusy(true);
     try {
       const res = await copyDay(from, date, slot === 'all' ? undefined : slot);
-      if (res.meals === 0) toast.push({ title: 'Nothing to copy', detail: `${fmtDate(from)} has no matching meals.`, tone: 'attn' });
+      if (res.meals === 0) toast.push({ title: 'Nothing to copy', detail: `No meals on ${fmtDate(from)}`, tone: 'attn' });
       else {
         notifyDataChanged();
-        toast.push({ title: `Copied ${res.meals} meal${res.meals === 1 ? '' : 's'} · ${res.items} items`, detail: `${fmtDate(from)} → ${fmtDate(date)}`, tone: 'ok', undo: res.undo });
+        toast.push({ title: `Copied ${res.meals} meal${res.meals === 1 ? '' : 's'}`, detail: `${fmtDate(from)} → ${fmtDate(date)}`, tone: 'ok', undo: res.undo });
       }
     } catch (error) {
       toast.fail('Nothing was copied', error);
@@ -356,18 +342,18 @@ function CopyTab({ date }: { date: string }) {
   return (
     <div className="space-y-7">
       <section>
-        <SectionHead index="A" title="Copy a day or a slot" sub="Repeats take a fresh nutrient snapshot at the moment you copy." />
+        <SectionHead title="Copy meals" />
         <div className="flex flex-wrap items-end gap-3">
           <label>
             <span className="label">From</span>
             <input className="input num !w-auto" type="date" value={from} max={addDays(date, 365)} onChange={(e) => (e.target.value ? setFrom(e.target.value) : undefined)} />
           </label>
-          <div className="flex gap-1.5 pb-1">
+          <div className="flex flex-wrap gap-1.5 pb-1">
             <button type="button" className="pill" data-on={from === addDays(date, -1)} onClick={() => setFrom(addDays(date, -1))}>
               Day before
             </button>
             <button type="button" className="pill" data-on={from === addDays(date, -7)} onClick={() => setFrom(addDays(date, -7))}>
-              Same weekday
+              Week before
             </button>
           </div>
         </div>
@@ -382,9 +368,9 @@ function CopyTab({ date }: { date: string }) {
         </div>
         <p className="mt-3 text-[12.5px] text-ink-2">
           {source.error && !source.data ? (
-            <span className="text-attn">Couldn&apos;t read {fmtDate(from)} to preview it.</span>
+            <span className="text-attn">Couldn&apos;t load {fmtDate(from)}.</span>
           ) : source.initial ? (
-            'Reading that day…'
+            'Loading…'
           ) : (
             <>
               <span className="num font-semibold text-ink">{preview.length}</span> meal{preview.length === 1 ? '' : 's'} · <span className="num font-semibold text-ink">{items}</span> item{items === 1 ? '' : 's'} on {fmtDate(from)}
@@ -392,12 +378,12 @@ function CopyTab({ date }: { date: string }) {
           )}
         </p>
         <button type="button" className="btn btn-primary mt-3" disabled={busy || (source.data !== null && preview.length === 0)} onClick={() => void run()}>
-          {busy ? <Loader2 size={15} className="animate-spin" /> : <CopyPlus size={15} />} Copy to {fmtDate(date)}
+          {busy ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <CopyPlus size={15} aria-hidden />} Copy to {fmtDate(date)}
         </button>
       </section>
 
       <section className="border-t border-line pt-5">
-        <SectionHead index="B" title="Batch prep split" sub="One cooked batch → the same slot on several days." />
+        <SectionHead title="Batch prep" />
         <PrepSplit startDate={date} />
       </section>
     </div>

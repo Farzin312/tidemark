@@ -9,7 +9,7 @@ import { parseRoutine } from '../../lib/client/training-math';
 import { Num } from '../ui/Num';
 import { LoadError, Segmented, Skeleton } from '../ui/kit';
 import { useCoach } from './CoachProvider';
-import { Deterministic, Frame } from './InstrumentFrame';
+import { Frame } from './InstrumentFrame';
 
 // ─────────────────────────────────────────────────────────────── Build a finisher
 
@@ -86,7 +86,7 @@ export function Finisher({ seed }: { seed: string }) {
   };
 
   return (
-    <Frame kicker="Strength Coach" title={`A ${minutes}-minute finisher`}>
+    <Frame kicker="Strength" title={`${minutes}-minute finisher`}>
       <div className="space-y-2.5">
         <Segmented size="sm" label="Length" value={minutes} onChange={setMinutes} options={[{ value: '10', label: '10 min' }, { value: '15', label: '15 min' }, { value: '20', label: '20 min' }]} />
         <Segmented size="sm" label="Format" value={style} onChange={setStyle} options={[{ value: 'emom', label: 'EMOM', tip: 'Every minute on the minute' }, { value: 'amrap', label: 'AMRAP', tip: 'As many rounds as possible' }, { value: 'intervals', label: '40 / 20', tip: '40 s work, 20 s rest' }]} />
@@ -97,7 +97,7 @@ export function Finisher({ seed }: { seed: string }) {
           onChange={setFocus}
           options={[
             { value: 'auto', label: 'Auto' },
-            { value: 'full', label: 'Full body' },
+            { value: 'full', label: 'Full' },
             { value: 'upper', label: 'Upper' },
             { value: 'lower', label: 'Lower' },
             { value: 'core', label: 'Core' },
@@ -105,60 +105,49 @@ export function Finisher({ seed }: { seed: string }) {
         />
       </div>
 
-      <p className="mt-3 text-[12.5px] leading-snug text-ink-2">
+      <p className="mt-3 text-[12.5px] text-ink-2">
         {style === 'emom' ? (
           <>
-            One move at the top of each minute, cycling through all four — <span className="num font-semibold text-ink">{rounds}</span> rounds. Rest is whatever is left of the minute.
+            One move per minute · <span className="num font-semibold text-ink">{rounds}</span> rounds
           </>
         ) : style === 'amrap' ? (
           <>
-            Cycle the four moves for <span className="num font-semibold text-ink">{total}</span> minutes. Count rounds; beat it next time.
+            Cycle all four for <span className="num font-semibold text-ink">{total}</span> min
           </>
         ) : (
           <>
-            40 s on, 20 s off per move — <span className="num font-semibold text-ink">{rounds}</span> rounds of the circuit.
+            40 s on, 20 s off · <span className="num font-semibold text-ink">{rounds}</span> rounds
           </>
         )}
+        {focus === 'auto' && least.length > 0 ? (
+          <>
+            {' '}
+            · least trained: <span className="capitalize">{least.join(', ')}</span>
+          </>
+        ) : null}
       </p>
 
       <ol className="mt-3 divide-y divide-line rounded-2xl border border-line">
         {moves.map((m, i) => (
           <li key={m.name} className="flex items-center gap-3 px-3 py-2.5">
-            <span className="idx w-5">{String(i + 1).padStart(2, '0')}</span>
+            <span className="num w-4 shrink-0 text-[11.5px] text-ink-3">{i + 1}</span>
             <span className="min-w-0 flex-1">
-              <span className="block text-[13.5px] font-semibold text-ink">{m.name}</span>
-              <span className="block text-[11px] capitalize text-ink-3">{m.hits.join(' · ')}</span>
+              <span className="block truncate text-[13.5px] font-semibold text-ink">{m.name}</span>
+              <span className="block truncate text-[11px] capitalize text-ink-3">{m.hits.join(' · ')}</span>
             </span>
-            <span className="num text-[15px] font-medium text-ink">{style === 'intervals' ? '40 s' : `× ${m.reps}`}</span>
+            <span className="num shrink-0 text-[14px] font-medium text-ink">{style === 'intervals' ? '40 s' : `× ${m.reps}`}</span>
           </li>
         ))}
       </ol>
 
-      <p className="mt-2.5 text-[11.5px] leading-snug text-ink-3">
-        {focus !== 'auto' ? (
-          'Focus picked by you.'
-        ) : overview.error && !weekly ? (
-          "Your weekly set counts couldn't be read, so this is a balanced default."
-        ) : least.length > 0 ? (
-          <>
-            Auto focus leans on your least-trained groups this week: <span className="capitalize text-ink-2">{least.join(', ')}</span>.
-          </>
-        ) : overview.initial ? (
-          'Reading this week’s sets…'
-        ) : (
-          'No sets logged this week yet, so this is a balanced default.'
-        )}
-      </p>
-
       <div className="mt-3 flex flex-wrap gap-2">
         <button type="button" className="btn btn-primary btn-sm" onClick={stage}>
-          <ListPlus size={14} /> Stage as sets
+          <ListPlus size={14} /> Preview as sets
         </button>
         <button type="button" className="btn btn-sm" onClick={() => setShuffle((n) => n + 1)}>
           <Shuffle size={14} /> Shuffle
         </button>
       </div>
-      <Deterministic />
     </Frame>
   );
 }
@@ -205,7 +194,7 @@ export function WeekRecap({ seed }: { seed: string }) {
   }, [w, mood]);
 
   return (
-    <Frame kicker="Last 7 days" title={mood === 'hype' ? 'The hype reel' : 'The gentle roast'}>
+    <Frame kicker="Last 7 days" title={mood === 'hype' ? 'Hype reel' : 'Gentle roast'}>
       <Segmented
         size="sm"
         label="Mood"
@@ -213,8 +202,8 @@ export function WeekRecap({ seed }: { seed: string }) {
         onChange={setMood}
         tone="accent"
         options={[
-          { value: 'hype', label: 'Hype me' },
-          { value: 'roast', label: 'Roast me' },
+          { value: 'hype', label: 'Hype' },
+          { value: 'roast', label: 'Roast' },
         ]}
       />
       {week.initial ? (
@@ -222,28 +211,25 @@ export function WeekRecap({ seed }: { seed: string }) {
       ) : week.error && !w ? (
         <div className="mt-3">
           <LoadError error={week.error} what="your week" onRetry={week.reload} compact />
-          <p className="mt-2 text-[12.5px] text-ink-3">I can&apos;t hype or roast what I can&apos;t see — and I won&apos;t make numbers up.</p>
         </div>
       ) : w ? (
         <>
           <ul className="mt-3 space-y-2">
             {lines.map((line, i) => (
-              <li key={`${mood}-${i}`} className="rise flex gap-2.5 text-[13.5px] leading-snug text-ink" style={{ animationDelay: `${i * 70}ms` }}>
-                <span className="idx mt-0.5 shrink-0">{String(i + 1).padStart(2, '0')}</span>
-                <span>{line}</span>
+              <li key={`${mood}-${i}`} className="animate-enter flex gap-2.5 text-[13.5px] leading-snug text-ink" style={{ animationDelay: `${i * 60}ms` }}>
+                <span className="mt-[7px] h-1 w-1 shrink-0 rounded-full bg-accent" aria-hidden />
+                <span className="min-w-0">{line}</span>
               </li>
             ))}
           </ul>
-          <dl className="mt-3.5 grid grid-cols-4 gap-2 border-t border-line pt-3 text-center">
+          <dl className="mt-3.5 grid grid-cols-2 gap-x-2 gap-y-3 border-t border-line pt-3 text-center sm:grid-cols-4">
             <Stat label="Sessions" value={<Num value={w.training.sessions_completed} />} />
             <Stat label="Sets" value={<Num value={w.training.total_sets} />} />
             <Stat label="PRs" value={<Num value={w.training.prs.length} />} />
             <Stat label="Days logged" value={<Num value={w.nutrition.days_complete + w.nutrition.days_partial} />} />
           </dl>
-          <p className="mt-2.5 text-[11px] leading-snug text-ink-3">Every line is built from the four numbers above and your weigh-ins. A blank day is unknown, never counted as zero — and none of this is a verdict on you.</p>
         </>
       ) : null}
-      <Deterministic />
     </Frame>
   );
 }

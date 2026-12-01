@@ -13,12 +13,12 @@ import { Delta, Num } from '../ui/Num';
 import { LoadError, Skeleton } from '../ui/kit';
 
 const TDEE_METHOD: Record<string, string> = {
-  cold_start_mifflin: 'Cold start — Mifflin-St Jeor prior, not yet fitted to your data',
-  blended: 'Blended — prior mixed with your intake and trend slope',
-  energy_balance: 'Energy balance — mean intake minus 7,700 kcal × trend slope',
+  cold_start_mifflin: 'Starting estimate (Mifflin-St Jeor)',
+  blended: 'Blend of starting estimate and your data',
+  energy_balance: 'From your intake and weight trend',
 };
 
-/** Body & TDEE Pulse: raw weigh-ins (hollow dots) against the Kalman trend, plus the expenditure estimate. */
+/** Body pulse: raw weigh-ins (hollow dots) against the smoothed trend, plus the expenditure estimate. */
 export function BodyPulse({ body, progress }: { body: TodayDashboardDto['body'] | null; progress: ApiState<ProgressOverviewDto> }) {
   const coach = useCoach();
   const p = progress.data;
@@ -40,22 +40,22 @@ export function BodyPulse({ body, progress }: { body: TodayDashboardDto['body'] 
 
   return (
     <div className="panel px-5 py-5 sm:px-6">
-      <div className="grid gap-5 sm:grid-cols-[1fr_auto] sm:items-start">
+      <div className="grid grid-cols-[1fr_auto] items-start gap-4">
         <div className="min-w-0">
           <p className="eyebrow">Trend weight</p>
-          <p className="mt-1.5 text-[38px] font-medium leading-none tracking-[-0.04em] text-ink">
-            <Num value={trendNow} decimals={1} unit={unit} estimated why="Kalman-filtered trend — the day-to-day noise is taken out. An estimate, not a measurement." unknownTip="No trend yet — it appears after your first weigh-in" />
+          <p className="mt-1.5 text-[32px] font-medium leading-none tracking-[-0.04em] text-ink sm:text-[38px]">
+            <Num value={trendNow} decimals={1} unit={unit} estimated why="Smoothed trend (estimate)" unknownTip="Appears after your first weigh-in" />
           </p>
           <p className="mt-2 text-[12.5px] text-ink-3">
-            Last weigh-in <Num value={latestValue} decimals={1} unit={unit} unknownTip="No weigh-in recorded yet" />
+            Scale <Num value={latestValue} decimals={1} unit={unit} unknownTip="No weigh-in yet" />
             {latestDate ? <span> · {fmtDate(latestDate)}</span> : null}
             <span className="mx-1.5">·</span>
             <Delta value={rate} decimals={2} unit={`${unit}/wk`} />
           </p>
         </div>
-        <div className="sm:text-right">
+        <div className="text-right">
           <p className="eyebrow">Expenditure</p>
-          <p className="mt-1.5 text-[26px] font-medium leading-none tracking-[-0.03em] text-ink">
+          <p className="mt-1.5 text-[22px] sm:text-[26px] font-medium leading-none tracking-[-0.03em] text-ink">
             {progress.initial ? (
               <Skeleton className="inline-block h-7 w-28" />
             ) : (
@@ -64,12 +64,12 @@ export function BodyPulse({ body, progress }: { body: TodayDashboardDto['body'] 
                 unit="kcal"
                 estimated
                 why={tdee ? (TDEE_METHOD[tdee.method] ?? 'Adaptive estimate') : undefined}
-                unknownTip="No expenditure estimate yet — it needs a profile or two weeks of intake and weigh-ins"
+                unknownTip="Needs a profile or two weeks of data"
               />
             )}
           </p>
-          <button type="button" className="btn btn-sm mt-2.5" onClick={askWhy}>
-            <IconSpark size={15} /> Ask Coach why
+          <button type="button" className="btn btn-quiet btn-sm mt-2 max-w-full" onClick={askWhy}>
+            <IconSpark size={15} /> <span className="truncate">Explain</span>
           </button>
         </div>
       </div>
@@ -93,7 +93,7 @@ export function BodyPulse({ body, progress }: { body: TodayDashboardDto['body'] 
                   <>
                     <span className="block text-[10.5px] font-bold uppercase tracking-[0.1em] opacity-70">{series.from ? fmtDate(addDays(series.from, i)) : ''}</span>
                     <span className="num block">
-                      {t !== null ? `trend ~${fmtTrim(t, 1)} ${unit}` : 'no trend yet'} · {r !== null ? `scale ${fmtTrim(r, 1)}` : 'no weigh-in'}
+                      {t !== null ? `~${fmtTrim(t, 1)} ${unit}` : '—'} · {r !== null ? `scale ${fmtTrim(r, 1)}` : 'no weigh-in'}
                     </span>
                   </>
                 );
@@ -101,21 +101,21 @@ export function BodyPulse({ body, progress }: { body: TodayDashboardDto['body'] 
             />
             <div className="mt-2 flex items-center justify-between text-[11px] text-ink-3">
               <span className="num">{series.from ? fmtDate(series.from, { weekday: false }) : ''}</span>
-              <span className="flex items-center gap-4">
-                <span className="flex items-center gap-1.5">
-                  <span className="h-[2px] w-4 rounded bg-accent" aria-hidden /> Kalman trend
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full border border-ink-3" aria-hidden /> Raw scale
-                </span>
-              </span>
               <span className="num">{series.to ? fmtDate(series.to, { weekday: false }) : ''}</span>
             </div>
+            <ul className="mt-2 flex flex-col gap-1 text-[11px] text-ink-3 min-[400px]:flex-row min-[400px]:gap-4">
+              <li className="flex items-center gap-1.5">
+                <span className="h-[2px] w-4 rounded bg-accent" aria-hidden /> Trend
+              </li>
+              <li className="flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full border border-ink-3" aria-hidden /> Scale
+              </li>
+            </ul>
           </>
         )}
       </div>
       <Link href="/progress" className="mt-4 inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-ink-2 hover:text-ink">
-        Full chart &amp; show-your-math <ArrowRight size={13} />
+        Progress &amp; TDEE <ArrowRight size={13} aria-hidden />
       </Link>
     </div>
   );

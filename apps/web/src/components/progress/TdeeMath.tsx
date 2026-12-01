@@ -9,25 +9,23 @@ import { cx, EmptyState, Meter } from '../ui/kit';
 type Tdee = NonNullable<ProgressOverviewDto['tdee']>;
 
 const METHOD: Record<Tdee['method'], { label: string; note: string }> = {
-  cold_start_mifflin: { label: 'Cold start', note: 'Formula only (Mifflin-St Jeor × activity). No energy-balance window has qualified yet.' },
-  blended: { label: 'Blended', note: 'The formula prior, nudged toward what your diary and scale imply.' },
-  energy_balance: { label: 'Energy balance', note: 'Driven by your own intake and weight trend.' },
+  cold_start_mifflin: { label: 'Cold start', note: 'Mifflin-St Jeor × activity factor.' },
+  blended: { label: 'Blended', note: 'Formula prior blended with your diary and scale data.' },
+  energy_balance: { label: 'Energy balance', note: 'Driven by your intake and weight trend.' },
 };
 
-/** Trims the server's long decimals for reading; the numbers themselves are untouched. */
+/** Trims long server decimals for display; underlying numbers are untouched. */
 const tidy = (line: string) => line.replace(/-?\d+\.\d{3,}/g, (m) => String(Number(Number(m).toFixed(2))));
 
 /**
- * "Show your math": mean intake → weight slope × 7700 → candidate → damping → updated estimate.
- * Position on the kcal axis encodes each level (the axis is cropped, so length would mislead); the two thick
- * segments are the adjustments. Every number comes from the server's own estimate — nothing is recomputed here
- * beyond the differences between its published values.
+ * Expenditure readout & step-by-step math ladder.
+ * Stacks label/value over a full-width kcal axis on <sm to prevent column crush on 360px phones.
  */
 export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto['tdee']; weight: ProgressOverviewDto['weight']; warnings: ProgressOverviewDto['warnings'] }) {
   if (!tdee) {
     return (
       <EmptyState title="No expenditure estimate yet">
-        It needs your height, age and sex in Settings for a starting point, then sharpens with reviewed diary days and regular weigh-ins.
+        Add height, age, and sex in Settings for a starting estimate.
       </EmptyState>
     );
   }
@@ -45,10 +43,10 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
   const points = [intake, candidate, before, updated, tdee.ci95_low ?? null, tdee.ci95_high ?? null].filter((v): v is number => v !== null);
   const rawLo = Math.min(...points);
   const rawHi = Math.max(...points);
-  const padK = Math.max(60, (rawHi - rawLo) * 0.12);
+  const padK = Math.max(60, (rawHi - rawLo) * 0.14);
   const lo = Math.floor((rawLo - padK) / 50) * 50;
   const hi = Math.ceil((rawHi + padK) / 50) * 50;
-  const pct = (v: number) => ((v - lo) / (hi - lo)) * 100;
+  const pct = (v: number) => Math.max(2, Math.min(98, ((v - lo) / (hi - lo)) * 100));
 
   const excluded = tdee.excluded_days ?? [];
   const windowDays = tdee.window_days ?? null;
@@ -61,88 +59,82 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
 
   return (
     <div className="grid gap-6 lg:grid-cols-12">
-      <div className="panel px-4 py-5 sm:px-6 lg:col-span-8">
+      <div className="panel min-w-0 px-4 py-5 sm:px-6 lg:col-span-8">
         <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
+          <div className="min-w-0">
             <p className="eyebrow">Estimated daily expenditure</p>
-            <p className="mt-1 text-[44px] font-semibold leading-none text-ink">
-              <Num value={updated} unit="kcal / day" estimated why="A model output from your intake and weight trend — not a measurement" />
+            <p className="mt-1 text-[38px] font-semibold leading-none text-ink sm:text-[44px]">
+              <Num value={updated} unit="kcal/day" estimated why="Adaptive estimate from intake and weight trend" />
             </p>
             {tdee.ci95_low !== undefined && tdee.ci95_high !== undefined ? (
               <p className="num mt-2 text-[12px] text-ink-3">
-                95 % {fmt(tdee.ci95_low)} – {fmt(tdee.ci95_high)} kcal
+                95% {fmt(tdee.ci95_low)} – {fmt(tdee.ci95_high)} kcal
               </p>
             ) : null}
           </div>
-          <span className="chip chip-accent" data-tip={method.note}>
+          <span className="chip chip-accent" data-tip={method.note} data-tip-align="right">
             {method.label}
           </span>
         </div>
 
         {hasLadder && intake !== null && candidate !== null && before !== null ? (
           <div className="mt-6">
-            <div className="relative">
-              {/* axis */}
-              <div className="mb-1 grid grid-cols-[minmax(104px,190px)_1fr_64px] gap-3 text-[10.5px] text-ink-3">
-                <span />
-                <span className="num flex justify-between">
-                  <span>{fmt(lo)}</span>
-                  <span>{fmt(Math.round((lo + hi) / 2))}</span>
-                  <span>{fmt(hi)} kcal</span>
-                </span>
-                <span />
-              </div>
-              <ol className="space-y-0.5">
-                <Row label="Mean intake" sub={windowDays !== null ? `${usable ?? '—'} usable of ${windowDays} diary days` : 'over the window'} value={intake}>
-                  <Dot at={pct(intake)} />
-                </Row>
-                <Row
-                  label="Weight slope × 7700"
-                  sub={slope ? `${signed(slope.value, 2)} ${slope.unit || 'kg/week'} ÷ 7 × 7700 kcal/kg` : 'Stored or released body energy per day'}
-                  value={candidate - intake}
-                  delta
-                >
-                  <Segment from={pct(intake)} to={pct(candidate)} tone="cobalt" />
-                </Row>
-                <Row label="Candidate" sub="What this window alone implies" value={candidate}>
-                  <Dot at={pct(candidate)} tone="cobalt" />
-                </Row>
-                <Row label={windows.length > 1 ? 'Previous estimate' : 'Prior'} sub={windows.length > 1 ? 'Where the estimate stood before this window' : 'Mifflin-St Jeor × activity factor'} value={before}>
-                  <Dot at={pct(before)} />
-                </Row>
-                <Row
-                  label="Damping"
-                  sub={latest?.held ? 'Held — this window did not qualify' : damping !== null ? `Move ${fmt(damping * 100)} % of the way to the candidate` : 'Candidate equals the previous estimate'}
-                  value={updated - before}
-                  delta
-                >
-                  <Segment from={pct(before)} to={pct(updated)} tone="accent" />
-                </Row>
-                <Row label="Updated estimate" sub={latest ? `Window ending ${fmtDate(latest.end_date)}` : undefined} value={updated} strong>
-                  {tdee.ci95_low !== undefined && tdee.ci95_high !== undefined ? <Whisker from={pct(tdee.ci95_low)} to={pct(tdee.ci95_high)} /> : null}
-                  <Dot at={pct(updated)} tone="accent" big />
-                </Row>
-              </ol>
+            {/* axis header: full width on <sm, middle column on sm+ */}
+            <div className="mb-1.5 flex justify-between px-1 text-[10.5px] text-ink-3 sm:grid sm:grid-cols-[minmax(140px,190px)_1fr_68px] sm:gap-3 sm:px-0">
+              <span className="hidden sm:block" />
+              <span className="num flex w-full justify-between">
+                <span>{fmt(lo)}</span>
+                <span>{fmt(Math.round((lo + hi) / 2))}</span>
+                <span>{fmt(hi)} kcal</span>
+              </span>
+              <span className="hidden sm:block" />
             </div>
-            <p className="mt-4 text-[12px] leading-snug text-ink-3">
-              Dots are levels on a cropped kcal axis; thick bars are the two adjustments. Losing weight while eating {fmt(intake)} kcal means you spent more than you ate — that gap is the first bar. Damping keeps one odd
-              fortnight from swinging the estimate.
-            </p>
+            <ol className="space-y-2 sm:space-y-0.5">
+              <Row label="Mean intake" sub={windowDays !== null ? `${usable ?? '—'} of ${windowDays} usable days` : undefined} value={intake}>
+                <Dot at={pct(intake)} />
+              </Row>
+              <Row
+                label="Weight slope × 7700"
+                sub={slope ? `${signed(slope.value, 2)} ${slope.unit || 'kg/wk'}` : 'Stored or released energy/day'}
+                value={candidate - intake}
+                delta
+              >
+                <Segment from={pct(intake)} to={pct(candidate)} tone="cobalt" />
+              </Row>
+              <Row label="Candidate" sub="This window alone" value={candidate}>
+                <Dot at={pct(candidate)} tone="cobalt" />
+              </Row>
+              <Row label={windows.length > 1 ? 'Previous' : 'Prior'} sub={windows.length > 1 ? 'Before this window' : 'Mifflin-St Jeor prior'} value={before}>
+                <Dot at={pct(before)} />
+              </Row>
+              <Row
+                label="Damping"
+                sub={latest?.held ? 'Held' : damping !== null ? `${fmt(damping * 100)}% step` : 'Unchanged'}
+                value={updated - before}
+                delta
+              >
+                <Segment from={pct(before)} to={pct(updated)} tone="accent" />
+              </Row>
+              <Row label="Updated estimate" sub={latest ? `Ending ${fmtDate(latest.end_date, { weekday: false })}` : undefined} value={updated} strong>
+                {tdee.ci95_low !== undefined && tdee.ci95_high !== undefined ? <Whisker from={pct(tdee.ci95_low)} to={pct(tdee.ci95_high)} /> : null}
+                <Dot at={pct(updated)} tone="accent" big />
+              </Row>
+            </ol>
           </div>
         ) : (
           <p className="mt-5 rounded-xl border border-dashed border-line-strong px-4 py-3 text-[13px] leading-snug text-ink-2">
-            {method.note} The step-by-step breakdown appears once a window has enough reviewed diary days and weigh-ins to produce a candidate.
+            {method.note} Step breakdown appears once a window qualifies.
           </p>
         )}
 
         {tdee.math && tdee.math.length > 0 ? (
           <details className="mt-5 border-t border-line pt-3">
-            <summary className="cursor-pointer text-[12.5px] font-semibold text-ink-2">The server&apos;s own working · {tdee.math.length} steps</summary>
+            <summary className="cursor-pointer text-[12.5px] font-semibold text-ink-2">Calculation steps · {tdee.math.length}</summary>
             <ol className="mt-3 space-y-1.5">
               {tdee.math.map((line, i) => (
                 <li key={i} className="flex gap-2.5 text-[12px] leading-snug text-ink-2">
                   <span className="idx shrink-0">{String(i + 1).padStart(2, '0')}</span>
-                  <span className="num break-words">{tidy(line)}</span>
+                  <span className="num min-w-0 break-words">{tidy(line)}</span>
                 </li>
               ))}
             </ol>
@@ -150,24 +142,24 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
         ) : null}
       </div>
 
-      <aside className="space-y-5 lg:col-span-4">
+      <aside className="min-w-0 space-y-4 lg:col-span-4">
         <div className="panel px-5 py-5">
-          <p className="eyebrow">Is there enough data?</p>
+          <p className="eyebrow">Data sufficiency</p>
           <div className="mt-4 space-y-4">
-            <Gauge label="Usable diary days" value={usable} max={windowDays} hint="Reviewed, complete days count in full; partial days count by coverage" />
-            <Gauge label="Days with a weigh-in" value={weighIns} max={windowDays} hint="More readings tighten the slope" />
+            <Gauge label="Usable diary days" value={usable} max={windowDays} />
+            <Gauge label="Days with weigh-in" value={weighIns} max={windowDays} />
           </div>
           <dl className="mt-4 grid grid-cols-2 gap-3 border-t border-line pt-4">
             <div>
               <dt className="text-[10.5px] font-bold uppercase tracking-[0.1em] text-ink-3">Window</dt>
               <dd className="mt-0.5 text-[17px] font-semibold text-ink">
-                <Num value={windowDays} unit="days" unknownTip="No energy-balance window yet" />
+                <Num value={windowDays} unit="d" unknownTip="No energy-balance window yet" />
               </dd>
             </div>
             <div>
-              <dt className="text-[10.5px] font-bold uppercase tracking-[0.1em] text-ink-3">Updates applied</dt>
+              <dt className="text-[10.5px] font-bold uppercase tracking-[0.1em] text-ink-3">Updates</dt>
               <dd className="mt-0.5 text-[17px] font-semibold text-ink">
-                <Num value={tdee.updates_applied ?? null} unknownTip="Not reported by this instance" />
+                <Num value={tdee.updates_applied ?? null} unknownTip="Not reported" />
               </dd>
             </div>
           </dl>
@@ -183,11 +175,14 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
         </div>
 
         {excluded.length > 0 ? (
-          <div className="panel px-5 py-4">
-            <p className="eyebrow">
-              Days left out · <span className="num">{excluded.length}</span>
-            </p>
-            <ul className="mt-2.5 space-y-1.5">
+          <details className="panel px-5 py-4">
+            <summary className="eyebrow cursor-pointer list-none flex items-center justify-between">
+              <span>
+                Excluded days · <span className="num">{excluded.length}</span>
+              </span>
+              <span className="text-[10px] font-medium normal-case tracking-normal text-ink-3">Show</span>
+            </summary>
+            <ul className="mt-3 space-y-1.5 border-t border-line pt-2.5">
               {excluded.map((d, i) => {
                 const date = typeof d.date === 'string' ? d.date : null;
                 const reason = typeof d.reason === 'string' ? d.reason : 'excluded';
@@ -199,22 +194,28 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
                 );
               })}
             </ul>
-            <p className="mt-3 text-[11.5px] leading-snug text-ink-3">Excluded rather than counted as low-calorie days — an unreviewed day is unknown, not zero.</p>
-          </div>
+          </details>
         ) : null}
 
         {windows.length > 1 ? (
-          <div className="panel px-5 py-4">
-            <p className="eyebrow">Window history</p>
-            <ul className="mt-2.5 space-y-1.5">
+          <details className="panel px-5 py-4">
+            <summary className="eyebrow cursor-pointer list-none flex items-center justify-between">
+              <span>
+                Window history · <span className="num">{windows.length}</span>
+              </span>
+              <span className="text-[10px] font-medium normal-case tracking-normal text-ink-3">Show</span>
+            </summary>
+            <ul className="mt-3 space-y-1.5 border-t border-line pt-2.5">
               {[...windows].reverse().map((w) => (
                 <li key={w.end_date} className="flex items-baseline justify-between gap-3 text-[12.5px]">
                   <span className="num text-ink">{fmtDate(w.end_date, { weekday: false })}</span>
-                  <span className="text-right text-ink-3">{w.held ? `held${w.reasons[0] ? ` · ${w.reasons[0]}` : ''}` : <span className="num text-ink-2">{fmt(w.updated_kcal)} kcal</span>}</span>
+                  <span className="text-right text-ink-3">
+                    {w.held ? `held${w.reasons[0] ? ` · ${w.reasons[0]}` : ''}` : <span className="num text-ink-2">{fmt(w.updated_kcal)} kcal</span>}
+                  </span>
                 </li>
               ))}
             </ul>
-          </div>
+          </details>
         ) : null}
       </aside>
     </div>
@@ -223,43 +224,58 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
 
 function Row({ label, sub, value, delta = false, strong = false, children }: { label: string; sub?: string; value: number; delta?: boolean; strong?: boolean; children: ReactNode }) {
   return (
-    <li className={cx('grid grid-cols-[minmax(104px,190px)_1fr_64px] items-center gap-3 rounded-lg py-1.5', strong && 'bg-accent-soft/40')}>
-      <div className="min-w-0 pl-1">
-        <p className={cx('text-[13px] leading-tight', strong ? 'font-bold text-ink' : delta ? 'font-medium text-ink-2' : 'font-semibold text-ink')}>{label}</p>
-        {sub ? <p className="mt-0.5 text-[11px] leading-tight text-ink-3">{sub}</p> : null}
+    <li className={cx('rounded-lg px-2 py-2 sm:grid sm:grid-cols-[minmax(140px,190px)_1fr_68px] sm:items-center sm:gap-3 sm:px-1 sm:py-1.5', strong && 'bg-accent-soft/45')}>
+      <div className="flex items-baseline justify-between gap-2 sm:block sm:min-w-0 sm:pl-1">
+        <div className="min-w-0">
+          <p className={cx('truncate text-[13px] leading-tight', strong ? 'font-bold text-ink' : delta ? 'font-medium text-ink-2' : 'font-semibold text-ink')}>{label}</p>
+          {sub ? <p className="mt-0.5 truncate text-[11px] leading-tight text-ink-3">{sub}</p> : null}
+        </div>
+        <p className={cx('num shrink-0 text-right text-[13.5px] sm:hidden', strong ? 'font-bold text-ink' : delta ? 'text-ink-2' : 'font-semibold text-ink')}>{delta ? signed(value) : fmt(value)}</p>
       </div>
-      <div className="relative h-7">
+      <div className="relative mt-1 h-7 w-full sm:mt-0">
         <span className="absolute inset-x-0 top-1/2 h-px bg-line" aria-hidden />
         {children}
       </div>
-      <p className={cx('num pr-1 text-right text-[13.5px]', strong ? 'font-bold text-ink' : delta ? 'text-ink-2' : 'font-semibold text-ink')}>{delta ? signed(value) : fmt(value)}</p>
+      <p className={cx('num hidden pr-1 text-right text-[13.5px] sm:block', strong ? 'font-bold text-ink' : delta ? 'text-ink-2' : 'font-semibold text-ink')}>{delta ? signed(value) : fmt(value)}</p>
     </li>
   );
 }
 
 function Dot({ at, tone = 'ink', big = false }: { at: number; tone?: 'ink' | 'cobalt' | 'accent'; big?: boolean }) {
   const color = tone === 'accent' ? 'var(--accent)' : tone === 'cobalt' ? 'var(--cobalt)' : 'var(--ink)';
-  const size = big ? 16 : 11;
-  return <span className="pop absolute top-1/2 rounded-full border-2 border-bg" style={{ left: `${at}%`, width: size, height: size, marginLeft: -size / 2, marginTop: -size / 2, background: color }} aria-hidden />;
+  const size = big ? 15 : 10;
+  return (
+    <span
+      className="fade-in absolute top-1/2 rounded-full border-2 border-elevated"
+      style={{ left: `${at}%`, width: size, height: size, marginLeft: -size / 2, marginTop: -size / 2, background: color }}
+      aria-hidden
+    />
+  );
 }
 
 function Segment({ from, to, tone }: { from: number; to: number; tone: 'cobalt' | 'accent' }) {
   const left = Math.min(from, to);
-  const width = Math.max(0.6, Math.abs(to - from));
+  const width = Math.max(0.8, Math.abs(to - from));
   const color = tone === 'accent' ? 'var(--accent)' : 'var(--cobalt)';
   return (
-    <span className="absolute top-1/2 -mt-[5px] flex h-[10px] items-center rounded-full transition-[left,width] duration-500" style={{ left: `${left}%`, width: `${width}%`, background: color, opacity: 0.85 }} aria-hidden>
-      {/* arrowhead on the destination end */}
-      <span className="absolute h-0 w-0 border-y-[7px] border-y-transparent" style={to >= from ? { right: -6, borderLeft: `8px solid ${color}` } : { left: -6, borderRight: `8px solid ${color}` }} />
+    <span
+      className="fade-in absolute top-1/2 -mt-[4px] flex h-[8px] items-center rounded-full"
+      style={{ left: `${left}%`, width: `${width}%`, background: color, opacity: 0.85 }}
+      aria-hidden
+    >
+      <span
+        className="absolute h-0 w-0 border-y-[6px] border-y-transparent"
+        style={to >= from ? { right: -5, borderLeft: `7px solid ${color}` } : { left: -5, borderRight: `7px solid ${color}` }}
+      />
     </span>
   );
 }
 
 function Whisker({ from, to }: { from: number; to: number }) {
-  return <span className="absolute top-1/2 -mt-[9px] h-[18px] rounded-full bg-accent/20" style={{ left: `${Math.min(from, to)}%`, width: `${Math.abs(to - from)}%` }} title="95 % interval" aria-hidden />;
+  return <span className="absolute top-1/2 -mt-[8px] h-[16px] rounded-full bg-accent/20" style={{ left: `${Math.min(from, to)}%`, width: `${Math.abs(to - from)}%` }} title="95% interval" aria-hidden />;
 }
 
-function Gauge({ label, value, max, hint }: { label: string; value: number | null; max: number | null; hint: string }) {
+function Gauge({ label, value, max }: { label: string; value: number | null; max: number | null }) {
   return (
     <div>
       <div className="mb-1.5 flex items-baseline justify-between gap-2">
@@ -270,7 +286,6 @@ function Gauge({ label, value, max, hint }: { label: string; value: number | nul
         </span>
       </div>
       <Meter value={value} max={max} tone="ink" height={5} label={label} />
-      <p className="mt-1 text-[11px] leading-snug text-ink-3">{hint}</p>
     </div>
   );
 }

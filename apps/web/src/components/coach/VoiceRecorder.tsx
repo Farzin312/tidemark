@@ -170,29 +170,23 @@ export function useVoiceRecorder(onTranscript: (t: VoiceTranscript) => void): Vo
             return;
           }
           if (!fallback) {
-            setNotice({ tone: 'err', text: "I didn't catch any words in that recording. Nothing was sent — try again or type instead." });
+            setNotice({ tone: 'err', text: 'No words heard — try again or type.' });
             setPhase('idle');
             return;
           }
         } catch (error) {
           if (!fallback) {
             const code = error instanceof ApiError ? ` [${error.code}]` : '';
-            setNotice({
-              tone: 'err',
-              text: `Server speech-to-text isn't available${code}: ${errorMessage(error)} This browser has no built-in speech recognition to fall back on, so nothing was sent. Type instead.`,
-            });
+            setNotice({ tone: 'err', text: `Speech-to-text unavailable${code}: ${errorMessage(error)}` });
             setPhase('idle');
             return;
           }
-          setNotice({
-            tone: 'info',
-            text: "Server speech-to-text isn't configured on this instance, so this browser's built-in speech recognition was used instead. Check the transcript before sending.",
-          });
+          setNotice({ tone: 'info', text: 'Transcribed by this browser — review before sending.' });
         }
       }
       setPhase('idle');
       if (fallback) onTranscriptRef.current({ text: fallback, confidence: fallbackConfidence, engine: 'browser' });
-      else if (!blob) setNotice({ tone: 'err', text: "No speech was recognised. Nothing was sent — try again or type instead." });
+      else if (!blob) setNotice({ tone: 'err', text: 'No speech recognised — try again or type.' });
     },
     [teardown],
   );
@@ -209,9 +203,9 @@ export function useVoiceRecorder(onTranscript: (t: VoiceTranscript) => void): Vo
       if (startRecognition()) {
         setStartedAt(Date.now());
         setPhase('recording');
-        setNotice({ tone: 'info', text: "This browser can't record audio for the server, so its built-in speech recognition is listening instead." });
+        setNotice({ tone: 'info', text: "Using this browser's speech recognition." });
       } else {
-        setNotice({ tone: 'err', text: 'Voice input is not supported in this browser. Type instead.' });
+        setNotice({ tone: 'err', text: 'Voice input not supported in this browser.' });
       }
       return;
     }
@@ -270,10 +264,10 @@ export function useVoiceRecorder(onTranscript: (t: VoiceTranscript) => void): Vo
           tone: 'err',
           text:
             name === 'NotAllowedError' || name === 'SecurityError'
-              ? 'Microphone is off for this app. Type instead, or allow microphone access in your browser settings.'
+              ? 'Microphone blocked — allow it in browser settings.'
               : name === 'NotFoundError'
-                ? 'No microphone was found on this device. Type instead.'
-                : `The microphone couldn't start (${name || 'unknown error'}). Type instead.`,
+                ? 'No microphone found.'
+                : `Microphone couldn't start (${name || 'unknown error'}).`,
         });
       });
   }, [phase, finish, startRecognition]);
@@ -300,16 +294,25 @@ export function useVoiceRecorder(onTranscript: (t: VoiceTranscript) => void): Vo
   return { phase, levels, startedAt, interim, notice, supported, start, stop, cancel, clearNotice: () => setNotice(null) };
 }
 
-/** Animated 16-bar SVG waveform. */
+/**
+ * 16-bar SVG waveform. Every bar is full height and scaled from the centre line with `transform: scaleY`,
+ * so level changes are composited (no layout). Under `prefers-reduced-motion` the bars hold a calm,
+ * still shape and only the dot beside the label says "recording".
+ */
 export function Waveform({ levels, active, className }: { levels: number[]; active: boolean; className?: string }) {
   const w = 5;
   const gap = 4;
   const height = 36;
   return (
     <svg viewBox={`0 0 ${BARS * (w + gap) - gap} ${height}`} className={className} role="img" aria-label={active ? 'Recording audio level' : 'Audio level idle'}>
-      {levels.slice(0, BARS).map((level, i) => {
-        const h = Math.max(3, (active ? 0.12 + level * 0.88 : 0.1) * height);
-        return <rect key={i} className="vbar" x={i * (w + gap)} y={(height - h) / 2} width={w} height={h} rx={w / 2} fill="currentColor" opacity={0.45 + level * 0.55} />;
+      {levels.slice(0, BARS).map((level, i) => (
+        <g key={i} className="motion-reduce:hidden">
+          <rect className="vbar" x={i * (w + gap)} y={0} width={w} height={height} rx={w / 2} fill="currentColor" opacity={0.45 + level * 0.55} style={{ transform: `scaleY(${active ? 0.12 + level * 0.88 : 0.1})` }} />
+        </g>
+      ))}
+      {Array.from({ length: BARS }, (_, i) => {
+        const h = height * (0.22 + 0.2 * Math.abs(Math.sin(i * 0.9)));
+        return <rect key={`still-${i}`} className="hidden motion-reduce:block" x={i * (w + gap)} y={(height - h) / 2} width={w} height={h} rx={w / 2} fill="currentColor" opacity={0.5} />;
       })}
     </svg>
   );
@@ -320,7 +323,7 @@ export function MicButton({ voice, className }: { voice: VoiceController; classN
   const working = voice.phase === 'requesting' || voice.phase === 'transcribing';
   if (!voice.supported) {
     return (
-      <button type="button" disabled className={cx('btn btn-icon btn-quiet', className)} aria-label="Voice input is not supported in this browser" title="Voice input is not supported in this browser">
+      <button type="button" disabled className={cx('btn btn-icon btn-quiet', className)} aria-label="Voice input not supported in this browser" title="Voice input not supported in this browser">
         <MicOff size={17} />
       </button>
     );
@@ -346,15 +349,16 @@ export function VoicePanel({ voice }: { voice: VoiceController }) {
   return (
     <>
       {voice.phase !== 'idle' ? (
-        <div className="rise mb-2 flex items-center gap-3 rounded-2xl border border-accent/50 bg-accent-soft px-3.5 py-2.5" role="status" aria-live="polite">
-          <Waveform levels={voice.levels} active={voice.phase === 'recording'} className="h-9 w-[132px] shrink-0 text-accent" />
+        <div className="animate-enter mb-2 flex items-center gap-3 rounded-2xl border border-accent/40 bg-accent-soft px-3 py-2" role="status" aria-live="polite">
+          <Waveform levels={voice.levels} active={voice.phase === 'recording'} className="h-8 w-[88px] shrink-0 text-accent sm:w-[120px]" />
           <div className="min-w-0 flex-1">
-            <p className="text-[13px] font-semibold text-ink">
-              {voice.phase === 'requesting' ? 'Asking for the microphone…' : voice.phase === 'transcribing' ? 'Transcribing…' : 'Listening… tap stop to finish'}
+            <p className="flex items-center gap-1.5 truncate text-[13px] font-semibold text-ink">
+              {voice.phase === 'recording' ? <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden /> : null}
+              {voice.phase === 'requesting' ? 'Microphone…' : voice.phase === 'transcribing' ? 'Transcribing…' : 'Listening…'}
             </p>
-            <p className="truncate text-[12px] text-ink-3">{voice.interim || (voice.phase === 'recording' ? 'Say it the way you would write it.' : ' ')}</p>
+            {voice.interim ? <p className="truncate text-[12px] text-ink-3">{voice.interim}</p> : null}
           </div>
-          <span className="num text-[15px] font-semibold text-accent-ink">{fmtClock(elapsed)}</span>
+          <span className="num shrink-0 text-[14px] font-medium text-accent-ink">{fmtClock(elapsed)}</span>
           {voice.phase === 'recording' ? (
             <button type="button" className="btn btn-quiet btn-icon btn-sm" onClick={voice.cancel} aria-label="Discard recording">
               <X size={15} />
@@ -366,12 +370,12 @@ export function VoicePanel({ voice }: { voice: VoiceController }) {
         <div
           role={voice.notice.tone === 'err' ? 'alert' : 'status'}
           className={cx(
-            'mb-2 flex items-start gap-2 rounded-xl border border-dashed px-3 py-2 text-[12.5px] leading-snug',
-            voice.notice.tone === 'err' ? 'border-err/60 text-err' : 'border-line-strong text-ink-2',
+            'mb-2 flex items-center gap-2 rounded-xl border py-1 pl-3 pr-1 text-[12.5px] leading-snug',
+            voice.notice.tone === 'err' ? 'border-err/40 bg-err/5 text-err' : 'border-line bg-surface/60 text-ink-2',
           )}
         >
-          <span className="flex-1">{voice.notice.text}</span>
-          <button type="button" onClick={voice.clearNotice} aria-label="Dismiss" className="opacity-70 hover:opacity-100">
+          <span className="min-w-0 flex-1 break-words">{voice.notice.text}</span>
+          <button type="button" onClick={voice.clearNotice} aria-label="Dismiss" className="grid h-8 w-8 shrink-0 place-items-center rounded-full opacity-70 transition-opacity hover:opacity-100">
             <X size={13} />
           </button>
         </div>

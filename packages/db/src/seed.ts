@@ -1,7 +1,12 @@
 /**
- * Idempotent demo seed.
+ * Idempotent seeds.
  *
- *   npx tsx packages/db/src/seed.ts
+ *   npx tsx packages/db/src/seed.ts                 # demo owner + full demo history (dev / demo instances ONLY)
+ *   npx tsx packages/db/src/seed.ts --catalog-only  # global USDA foods + exercise catalogue, ZERO users (production-safe)
+ *
+ * - `seedCatalog()` and `seedDatabase()` share the same global-catalogue writers, inside one transaction guarded by
+ *   `pg_advisory_xact_lock(72361002)`. On conflict the writers re-read the winning row ids before inserting children,
+ *   so re-runs (or a catalogue that was imported with different ids) stay idempotent.
  *
  * - Every row gets a deterministic UUID (sha256 of a stable name, version-7/variant bits set) and is inserted with
  *   `ON CONFLICT DO NOTHING`, so re-running inserts nothing and never rewrites history (append-only tables stay intact).
@@ -13,7 +18,8 @@
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { hash as argon2Hash, type Algorithm } from '@node-rs/argon2';
-import { createPool, type Pool, type PoolClient } from './client';
+import { createPool, loadRootEnv, resolveDatabaseUrl, type Pool, type PoolClient } from './client';
+import type { Queryable } from './scoped-db';
 import {
   CORE_CODES,
   EXERCISES,
@@ -163,7 +169,181 @@ interface FoodInfo {
   portions: { id: string; label: string; unit: string; qty: number; grams: number }[];
 }
 
-// ─────────────────────────────────────────── main
+
+// ─────────────────────────────────────────── shared global-catalogue writers
+
+const G = (name: string): string => seedUuid(`global:${name}`);
+
+/**
+ * Global USDA SR Legacy foods + sources + current nutrient profile + portions. Existing rows are matched by stable
+ * provenance — `(source_type, external_id, source_version)` for foods/sources, the food's current nutrient profile,
+ * and `(label, unit_key, gram_weight)` for portions — and their actual ids are returned, so children never point at a
+ * deterministic id that lost an `ON CONFLICT DO NOTHING` race to a pre-existing row.
+ */
+async function seedGlobalFoods(c: PoolClient, tally: Tally, fetchedAt: Date): Promise<Map<string, FoodInfo>> {
+  const foods = new Map<string, FoodInfo>();
+  for (const f of USDA_FOODS) {
+    const externalId = `ndb:${f.ndb}`;
+    const prior = await c.query<{ id: string; food_id: string }>(
+      `SELECT id, food_id FROM food_sources WHERE source_type = 'usda_sr_legacy' AND external_id = $1 AND source_version = $2`,
+      [externalId, SR_VERSION],
+    );
+    const foodId = prior.rows[0]?.food_id ?? G(`food:${f.key}`);
+    const sourceId = prior.rows[0]?.id ?? G(`source:${f.key}`);
+    const per100 = coreFromTuple(f.n);
+    const micros = f.micros ?? {};
+    const comp = completeness(per100);
+    await ins(c, tally, 'foods', {
+      id: foodId, kind: 'generic', name: f.name, search_text: normalizeSearch(f.name), preparation_state: f.state,
+      cooking_method: f.cookingMethod ?? null, verification: 'authoritative', primary_source_id: sourceId,
+    });
+    await ins(c, tally, 'food_sources', {
+      id: sourceId, food_id: foodId, source_type: 'usda_sr_legacy', license: 'cc0', external_id: externalId, source_version: SR_VERSION,
+      source_published_at: '2018-04-01', fetched_at: fetchedAt, source_url: 'https://fdc.nal.usda.gov/', attribution_text: SR_ATTRIBUTION,
+      raw_payload: jsonb({ seed: true, ndb: f.ndb, ...(f.caveat ? { caveat: f.caveat } : {}) }),
+    });
+
+    // Preserve whichever nutrient profile is already current for this food.
+    const current = await c.query<{ id: string }>(`SELECT id FROM food_nutrients WHERE food_id = $1 AND is_current`, [foodId]);
+    let nutrientId = current.rows[0]?.id;
+    if (!nutrientId) {
+      nutrientId = G(`nutrients:${f.key}`);
+      await ins(c, tally, 'food_nutrients', {
+        id: nutrientId, food_id: foodId, food_source_id: sourceId, basis: 'per_100g', ...per100, energy_derivation: 'atwater_specific',
+        micronutrients: jsonb(micros), completeness_json: jsonb(comp.json), completeness_core_pct: comp.pct, derivation: 'analytical',
+      });
+    }
+
+    // Match existing global portions on stable attributes; never add a second default.
+    const existing = await c.query<{ id: string; label: string; unit_key: string; gram_weight: string; is_default: boolean }>(
+      `SELECT id, label, unit_key, gram_weight::text, is_default FROM food_portions WHERE food_id = $1 AND user_id IS NULL`,
+      [foodId],
+    );
+    let hasDefault = existing.rows.some((r) => r.is_default);
+    const portions: FoodInfo['portions'] = [];
+    for (const [i, p] of f.portions.entries()) {
+      const match = existing.rows.find((r) => r.label === p.label && r.unit_key === p.unit && Number(r.gram_weight) === p.grams);
+      if (match) {
+        portions.push({ id: match.id, ...p });
+        continue;
+      }
+      const id = G(`portion:${f.key}:${i}`);
+      const makeDefault = i === 0 && !hasDefault;
+      await ins(c, tally, 'food_portions', {
+        id, food_id: foodId, food_source_id: sourceId, label: p.label, unit_key: p.unit, unit_quantity: p.qty, gram_weight: p.grams,
+        preparation_state: f.state, is_default: makeDefault, source: 'usda', sort_order: i,
+      });
+      if (makeDefault) hasDefault = true;
+      portions.push({ id, ...p });
+    }
+    foods.set(f.key, { id: foodId, sourceId, nutrientId, name: f.name, state: f.state, per100, micros, sourceType: 'usda_sr_legacy', license: 'cc0', portions });
+  }
+  return foods;
+}
+
+interface ExerciseRef {
+  id: string;
+  bwf: number | null;
+  mode: string;
+}
+
+/** Global exercise catalogue (matched by global `slug`) and variants (matched by `(exercise_id, global, slug)`). */
+async function seedGlobalExercises(
+  c: PoolClient,
+  tally: Tally,
+): Promise<{ exerciseIds: Map<string, ExerciseRef>; variantIds: Map<string, { id: string; bwf: number | null }> }> {
+  const exerciseIds = new Map<string, ExerciseRef>();
+  for (const e of EXERCISES) {
+    const prior = await c.query<{ id: string }>('SELECT id FROM exercises WHERE user_id IS NULL AND slug = $1', [e.slug]);
+    const id = prior.rows[0]?.id ?? G(`exercise:${e.slug}`);
+    await ins(c, tally, 'exercises', {
+      id, slug: e.slug, name: e.name, aliases: e.aliases ?? [], search_text: normalizeSearch([e.name, ...(e.aliases ?? [])].join(' ')),
+      tracking_type: e.tracking, default_load_mode: e.mode, bodyweight_fraction: e.bwf ?? null, movement_pattern: e.pattern,
+      primary_muscles: e.primary, secondary_muscles: e.secondary ?? [], equipment: e.equipment, is_unilateral: e.unilateral ?? false,
+      source: 'seed', source_license: 'CC0-1.0',
+    });
+    exerciseIds.set(e.slug, { id, bwf: e.bwf ?? null, mode: e.mode });
+  }
+  const variantIds = new Map<string, { id: string; bwf: number | null }>();
+  for (const v of VARIANTS) {
+    const ex = exerciseIds.get(v.exercise);
+    if (!ex) throw new Error(`seed: unknown exercise ${v.exercise}`);
+    const prior = await c.query<{ id: string }>('SELECT id FROM exercise_variants WHERE exercise_id = $1 AND user_id IS NULL AND slug = $2', [ex.id, v.slug]);
+    const id = prior.rows[0]?.id ?? G(`variant:${v.exercise}:${v.slug}`);
+    await ins(c, tally, 'exercise_variants', {
+      id, exercise_id: ex.id, slug: v.slug, name: v.name, grip: v.grip ?? null, stance: v.stance ?? null, angle_degrees: v.angle ?? null,
+      equipment_override: v.equipment ?? null, load_mode_override: v.mode ?? null, bodyweight_fraction_override: v.bwf ?? null,
+      attributes_json: jsonb(v.attrs ?? {}),
+    });
+    variantIds.set(`${v.exercise}:${v.slug}`, { id, bwf: v.bwf ?? null });
+  }
+  return { exerciseIds, variantIds };
+}
+
+// ─────────────────────────────────────────── catalogue-only seed (production-safe: zero users)
+
+export const CATALOG_TABLES = ['foods', 'food_sources', 'food_nutrients', 'food_portions', 'exercises', 'exercise_variants'] as const;
+export type CatalogTable = (typeof CATALOG_TABLES)[number];
+
+export interface CatalogCounts {
+  users: number;
+  global_foods: number;
+  global_food_sources: number;
+  global_food_nutrients: number;
+  global_food_portions: number;
+  global_exercises: number;
+  global_exercise_variants: number;
+}
+
+export interface CatalogSeedResult {
+  /** Rows inserted by this run per catalogue table (all zeros on a re-run). */
+  inserted: Record<CatalogTable, number>;
+  /** Committed global catalogue totals (counted inside the seeding transaction). */
+  counts: CatalogCounts;
+}
+
+export async function catalogCounts(db: Queryable): Promise<CatalogCounts> {
+  const { rows } = await db.query<CatalogCounts>(
+    `SELECT
+       (SELECT count(*)::int FROM users) AS users,
+       (SELECT count(*)::int FROM foods WHERE user_id IS NULL) AS global_foods,
+       (SELECT count(*)::int FROM food_sources WHERE user_id IS NULL) AS global_food_sources,
+       (SELECT count(*)::int FROM food_nutrients n JOIN foods f ON f.id = n.food_id WHERE f.user_id IS NULL) AS global_food_nutrients,
+       (SELECT count(*)::int FROM food_portions WHERE user_id IS NULL) AS global_food_portions,
+       (SELECT count(*)::int FROM exercises WHERE user_id IS NULL) AS global_exercises,
+       (SELECT count(*)::int FROM exercise_variants WHERE user_id IS NULL) AS global_exercise_variants`,
+  );
+  return rows[0]!;
+}
+
+/**
+ * Seed ONLY the instance-global catalogue: USDA SR Legacy foods (CC0) and the exercise/variant catalogue. Creates zero
+ * users, so it is safe for staging/production. One client, one transaction, `pg_advisory_xact_lock(72361002)` (shared
+ * with the demo seed) so concurrent runs serialize and converge.
+ */
+export async function seedCatalog(pool: Pool, opts: { log?: (m: string) => void; fetchedAt?: Date } = {}): Promise<CatalogSeedResult> {
+  const log = opts.log ?? (() => {});
+  const tally: Tally = { inserted: {} };
+  const c = await pool.connect();
+  try {
+    await c.query('BEGIN');
+    await c.query('SELECT pg_advisory_xact_lock(72361002)');
+    const foods = await seedGlobalFoods(c, tally, opts.fetchedAt ?? new Date());
+    const { exerciseIds, variantIds } = await seedGlobalExercises(c, tally);
+    const counts = await catalogCounts(c);
+    await c.query('COMMIT');
+    log(`catalog committed: ${foods.size} USDA foods, ${exerciseIds.size} exercises, ${variantIds.size} variants`);
+    const inserted = Object.fromEntries(CATALOG_TABLES.map((t) => [t, tally.inserted[t] ?? 0])) as Record<CatalogTable, number>;
+    return { inserted, counts };
+  } catch (err) {
+    await c.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    c.release();
+  }
+}
+
+// ─────────────────────────────────────────── main (demo seed)
 
 export interface SeedResult {
   userId: string;
@@ -173,7 +353,8 @@ export interface SeedResult {
   counts: SeedCounts;
 }
 
-export async function seedDatabase(pool: Pool, opts: { log?: (m: string) => void; today?: string } = {}): Promise<SeedResult> {
+export async function seedDatabase(pool: Pool, opts: { log?: (m: string) => void; today?: string; allowProductionSeed?: boolean } = {}): Promise<SeedResult> {
+  if (!opts.allowProductionSeed) assertDemoSeedAllowed(pool);
   const log = opts.log ?? (() => {});
   const tally: Tally = { inserted: {} };
   const c = await pool.connect();
@@ -199,7 +380,6 @@ export async function seedDatabase(pool: Pool, opts: { log?: (m: string) => void
     }
     await c.query(`SELECT set_config('cadence.user_id', $1, true)`, [userId]);
     const U = (name: string): string => seedUuid(`${userId}:${name}`);
-    const G = (name: string): string => seedUuid(`global:${name}`);
 
     // ── anchor date
     const anchorRow = await c.query<{ value_json: string }>(
@@ -237,42 +417,8 @@ export async function seedDatabase(pool: Pool, opts: { log?: (m: string) => void
       source_channel: 'setup_wizard', details_json: jsonb({ document: 'privacy-policy', locale: 'en-US' }), created_at: at(-21, '08:00'),
     });
 
-    // ── global USDA foods
-    const foods = new Map<string, FoodInfo>();
-    for (const f of USDA_FOODS) {
-      const externalId = `ndb:${f.ndb}`;
-      const prior = await c.query<{ id: string; food_id: string }>(
-        `SELECT id, food_id FROM food_sources WHERE source_type = 'usda_sr_legacy' AND external_id = $1 AND source_version = $2`,
-        [externalId, SR_VERSION],
-      );
-      const foodId = prior.rows[0]?.food_id ?? G(`food:${f.key}`);
-      const sourceId = prior.rows[0]?.id ?? G(`source:${f.key}`);
-      const nutrientId = G(`nutrients:${f.key}`);
-      const per100 = coreFromTuple(f.n);
-      const micros = f.micros ?? {};
-      const comp = completeness(per100);
-      await ins(c, tally, 'foods', {
-        id: foodId, kind: 'generic', name: f.name, search_text: normalizeSearch(f.name), preparation_state: f.state,
-        cooking_method: f.cookingMethod ?? null, verification: 'authoritative', primary_source_id: sourceId,
-      });
-      await ins(c, tally, 'food_sources', {
-        id: sourceId, food_id: foodId, source_type: 'usda_sr_legacy', license: 'cc0', external_id: externalId, source_version: SR_VERSION,
-        source_published_at: '2018-04-01', fetched_at: at(-21, '08:00'), source_url: 'https://fdc.nal.usda.gov/', attribution_text: SR_ATTRIBUTION,
-        raw_payload: jsonb({ seed: true, ndb: f.ndb, ...(f.caveat ? { caveat: f.caveat } : {}) }),
-      });
-      await ins(c, tally, 'food_nutrients', {
-        id: nutrientId, food_id: foodId, food_source_id: sourceId, basis: 'per_100g', ...per100, energy_derivation: 'atwater_specific',
-        micronutrients: jsonb(micros), completeness_json: jsonb(comp.json), completeness_core_pct: comp.pct, derivation: 'analytical',
-      });
-      const portions = f.portions.map((p, i) => ({ id: G(`portion:${f.key}:${i}`), ...p }));
-      for (const [i, p] of portions.entries()) {
-        await ins(c, tally, 'food_portions', {
-          id: p.id, food_id: foodId, food_source_id: sourceId, label: p.label, unit_key: p.unit, unit_quantity: p.qty, gram_weight: p.grams,
-          preparation_state: f.state, is_default: i === 0, source: 'usda', sort_order: i,
-        });
-      }
-      foods.set(f.key, { id: foodId, sourceId, nutrientId, name: f.name, state: f.state, per100, micros, sourceType: 'usda_sr_legacy', license: 'cc0', portions });
-    }
+    // ── global USDA foods (shared catalogue writer)
+    const foods = await seedGlobalFoods(c, tally, at(-21, '08:00'));
 
     // ── user label foods
     for (const f of LABEL_FOODS) {
@@ -400,32 +546,8 @@ export async function seedDatabase(pool: Pool, opts: { log?: (m: string) => void
       });
     }
 
-    // ── exercises & variants (global seed catalogue)
-    const exerciseIds = new Map<string, { id: string; bwf: number | null; mode: string }>();
-    for (const e of EXERCISES) {
-      const prior = await c.query<{ id: string }>('SELECT id FROM exercises WHERE user_id IS NULL AND slug = $1', [e.slug]);
-      const id = prior.rows[0]?.id ?? G(`exercise:${e.slug}`);
-      await ins(c, tally, 'exercises', {
-        id, slug: e.slug, name: e.name, aliases: e.aliases ?? [], search_text: normalizeSearch([e.name, ...(e.aliases ?? [])].join(' ')),
-        tracking_type: e.tracking, default_load_mode: e.mode, bodyweight_fraction: e.bwf ?? null, movement_pattern: e.pattern,
-        primary_muscles: e.primary, secondary_muscles: e.secondary ?? [], equipment: e.equipment, is_unilateral: e.unilateral ?? false,
-        source: 'seed', source_license: 'CC0-1.0',
-      });
-      exerciseIds.set(e.slug, { id, bwf: e.bwf ?? null, mode: e.mode });
-    }
-    const variantIds = new Map<string, { id: string; bwf: number | null }>();
-    for (const v of VARIANTS) {
-      const ex = exerciseIds.get(v.exercise);
-      if (!ex) throw new Error(`seed: unknown exercise ${v.exercise}`);
-      const prior = await c.query<{ id: string }>('SELECT id FROM exercise_variants WHERE exercise_id = $1 AND user_id IS NULL AND slug = $2', [ex.id, v.slug]);
-      const id = prior.rows[0]?.id ?? G(`variant:${v.exercise}:${v.slug}`);
-      await ins(c, tally, 'exercise_variants', {
-        id, exercise_id: ex.id, slug: v.slug, name: v.name, grip: v.grip ?? null, stance: v.stance ?? null, angle_degrees: v.angle ?? null,
-        equipment_override: v.equipment ?? null, load_mode_override: v.mode ?? null, bodyweight_fraction_override: v.bwf ?? null,
-        attributes_json: jsonb(v.attrs ?? {}),
-      });
-      variantIds.set(`${v.exercise}:${v.slug}`, { id, bwf: v.bwf ?? null });
-    }
+    // ── exercises & variants (shared global catalogue writer)
+    const { exerciseIds, variantIds } = await seedGlobalExercises(c, tally);
 
     // ── body weight (21 days, 3 skipped, sodium spike) + girths
     const SKIPPED = new Set([-16, -9, -4]);
@@ -678,10 +800,10 @@ export async function seedDatabase(pool: Pool, opts: { log?: (m: string) => void
       });
     }
 
+    // Count with the SAME client inside the transaction (a pool of size 1 would otherwise stall on re-entry).
+    const counts = await seedCounts(c, userId);
     await c.query('COMMIT');
     log(`seed committed (${mealCount} new meals)`);
-
-    const counts = await seedCounts(pool, userId);
     return { userId, anchorDate: D, createdUser, inserted: tally.inserted, counts };
   } catch (err) {
     await c.query('ROLLBACK').catch(() => {});
@@ -827,8 +949,8 @@ export const SEED_COUNT_KEYS = [
 ] as const;
 export type SeedCounts = Record<(typeof SEED_COUNT_KEYS)[number], number>;
 
-export async function seedCounts(pool: Pool, userId: string): Promise<SeedCounts> {
-  const { rows } = await pool.query<SeedCounts>(
+export async function seedCounts(db: Queryable, userId: string): Promise<SeedCounts> {
+  const { rows } = await db.query<SeedCounts>(
     `SELECT
        (SELECT count(*)::int FROM users WHERE id = $1) AS users,
        (SELECT count(*)::int FROM foods WHERE user_id IS NULL) AS global_foods,
@@ -868,9 +990,43 @@ export async function seedCounts(pool: Pool, userId: string): Promise<SeedCounts
   return rows[0]!;
 }
 
+/**
+ * The demo seed creates an owner with a PUBLISHED password. Refuse it for production tiers and managed (hosted)
+ * databases unless explicitly forced with CADENCE_ALLOW_DEMO_SEED=true (e.g. a dedicated hosted demo instance).
+ */
+function assertDemoSeedAllowed(pool?: Pool): void {
+  if (process.env.CADENCE_ALLOW_DEMO_SEED === 'true') return;
+  loadRootEnv();
+  const env = (process.env.CADENCE_ENV ?? '').trim().toLowerCase();
+  const prodTier = env === 'production' || env === 'prod' || (!env && (process.env.VERCEL_ENV === 'production' || process.env.NODE_ENV === 'production'));
+  let host = '';
+  const connStr = (pool as { options?: { connectionString?: string } } | undefined)?.options?.connectionString;
+  try {
+    host = new URL(connStr || resolveDatabaseUrl()).hostname;
+  } catch {
+    /* createPool reports a missing/invalid URL */
+  }
+  const managed = /(^|\.)(supabase\.(co|com)|neon\.tech)$/i.test(host);
+  if (prodTier || managed) {
+    throw new Error(
+      `Refusing to run the DEMO seed against ${prodTier ? 'a production environment' : `a managed database (${host})`}: it creates an owner with a published password. ` +
+        'Use `npm run db:seed:catalog` for hosted instances, or set CADENCE_ALLOW_DEMO_SEED=true for a dedicated demo database.',
+    );
+  }
+}
+
 async function main(): Promise<void> {
+  loadRootEnv();
+  if (!process.argv.includes('--catalog-only')) assertDemoSeedAllowed();
   const pool = createPool({ max: 2, applicationName: 'cadence-seed' });
   try {
+    if (process.argv.includes('--catalog-only')) {
+      const res = await seedCatalog(pool, { log: (m) => console.log(m) });
+      const inserted = Object.values(res.inserted).reduce((a, b) => a + b, 0);
+      console.log(`catalog-only seed (no users created), rows inserted this run: ${inserted}`);
+      console.table(res.counts);
+      return;
+    }
     const res = await seedDatabase(pool, { log: (m) => console.log(m) });
     const inserted = Object.values(res.inserted).reduce((a, b) => a + b, 0);
     console.log(`demo user ${DEMO_EMAIL} (${res.createdUser ? 'created' : 'already present'}), anchor ${res.anchorDate}, rows inserted this run: ${inserted}`);

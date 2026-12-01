@@ -25,16 +25,16 @@ const NAV: { id: string; label: string; adminOnly?: boolean }[] = [
   { id: 'apps', label: 'Connected apps' },
   { id: 'export', label: 'Export' },
   { id: 'offline', label: 'Offline outbox' },
-  { id: 'account', label: 'Account & security' },
-  { id: 'invites', label: 'Multi-user & invites', adminOnly: true },
+  { id: 'account', label: 'Account' },
+  { id: 'invites', label: 'Invites', adminOnly: true },
   { id: 'about', label: 'About' },
 ];
 
 const ACTIVITY: { value: NonNullable<Profile['activity_level']>; label: string; tip: string }[] = [
   { value: 'sedentary', label: 'Sedentary', tip: 'Desk job, little deliberate exercise' },
-  { value: 'light', label: 'Light', tip: 'Light exercise 1–3 days a week' },
-  { value: 'moderate', label: 'Moderate', tip: 'Moderate exercise 3–5 days a week' },
-  { value: 'active', label: 'Active', tip: 'Hard exercise 6–7 days a week' },
+  { value: 'light', label: 'Light', tip: 'Light exercise 1–3 days/wk' },
+  { value: 'moderate', label: 'Moderate', tip: 'Moderate exercise 3–5 days/wk' },
+  { value: 'active', label: 'Active', tip: 'Hard exercise 6–7 days/wk' },
   { value: 'very_active', label: 'Very active', tip: 'Physical job plus training' },
 ];
 
@@ -46,14 +46,16 @@ const COACH_MODES: { value: ServerCoachMode; label: string }[] = [
   { value: 'meal_prep', label: 'Meal prep' },
 ];
 
+const DAY_BOUNDARIES = [0, 60, 120, 180, 240, 300] as const;
+
 export default function SettingsPage() {
   const toast = useToast();
   const session = useSession();
   const settings = useApi('settings', (signal) => api.settings.get(signal));
   const data = settings.data;
   const [saving, setSaving] = useState<string | null>(null);
+  const [activeNav, setActiveNav] = useState('profile');
 
-  /** One place for every autosaved control: patch, adopt the server's answer, confirm quietly. */
   const save = async (key: string, patch: SettingsPatch, label: string) => {
     setSaving(key);
     try {
@@ -82,7 +84,6 @@ export default function SettingsPage() {
             Make it <span className="display-italic">yours</span>.
           </>
         }
-        lede="Your profile and units, how Tidemark looks, which model powers the Coach, which apps may connect, and where your data goes."
       />
 
       {settings.initial ? (
@@ -93,59 +94,73 @@ export default function SettingsPage() {
       ) : !data ? (
         <LoadError error={settings.error} what="your settings" onRetry={settings.reload} />
       ) : (
-        <div className="grid gap-10 lg:grid-cols-[190px_1fr]">
-          <nav aria-label="Settings sections" className="no-scrollbar -mx-4 flex gap-1.5 overflow-x-auto px-4 lg:sticky lg:top-24 lg:mx-0 lg:block lg:self-start lg:space-y-0.5 lg:overflow-visible lg:px-0">
-            {nav.map((n) => (
-              <a key={n.id} href={`#${n.id}`} className="shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-[13px] font-medium text-ink-2 transition-colors hover:bg-surface hover:text-ink lg:block">
-                {n.label}
-              </a>
-            ))}
+        <div className="grid gap-8 lg:grid-cols-[190px_1fr] lg:gap-10">
+          <nav
+            aria-label="Settings sections"
+            className="no-scrollbar sticky top-[56px] z-20 -mx-4 flex gap-1.5 overflow-x-auto border-b border-line bg-bg/92 px-4 py-2 backdrop-blur-md lg:top-24 lg:mx-0 lg:block lg:self-start lg:space-y-0.5 lg:overflow-visible lg:border-0 lg:bg-transparent lg:px-0 lg:py-0 lg:backdrop-blur-none"
+          >
+            {nav.map((n) => {
+              const on = activeNav === n.id;
+              return (
+                <a
+                  key={n.id}
+                  href={`#${n.id}`}
+                  onClick={() => setActiveNav(n.id)}
+                  className={cx(
+                    'shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors lg:block',
+                    on ? 'bg-surface text-ink' : 'text-ink-2 hover:bg-surface/60 hover:text-ink',
+                  )}
+                >
+                  {n.label}
+                </a>
+              );
+            })}
           </nav>
 
           <div className="min-w-0 space-y-12">
-            <Section id="profile" index="01" title="Profile" sub="Used for greetings, day boundaries and the starting point of your expenditure estimate.">
+            <Section id="profile" index="01" title="Profile">
               <ProfileForm key={data.account.user_id} profile={data.profile} busy={saving === 'profile'} onSave={(patch) => save('profile', patch, 'Profile saved')} />
             </Section>
 
-            <Section id="units" index="02" title="Units" sub="Changes apply everywhere at once. Stored values are never converted or rounded — only how they are shown.">
+            <Section id="units" index="02" title="Units">
               <UnitsPanel profile={data.profile} saving={saving} onSave={(key, profile, label) => void save(key, { profile }, label)} />
             </Section>
 
-            <Section id="appearance" index="03" title="Appearance" sub="Two ways to lay out the same data, in light or dark. Saved on this device, so each screen can differ.">
+            <Section id="appearance" index="03" title="Appearance">
               <AppearancePanel onMirror={(ui) => void api.settings.patch({ ui }).catch(() => undefined)} />
             </Section>
 
-            <Section id="coach" index="04" title="Coach" sub="How the Coach starts and how much it may do without asking.">
+            <Section id="coach" index="04" title="Coach">
               <CoachPanel preferences={data.preferences} saving={saving} onSave={(key, patch, label) => void save(key, patch, label)} />
             </Section>
 
-            <Section id="models" index="05" title="AI models" sub="Bring your own model. Keys are write-only: stored encrypted on your server, never sent back to a browser.">
+            <Section id="models" index="05" title="AI models">
               <ModelsPanel />
             </Section>
 
-            <Section id="apps" index="06" title="Connected apps" sub="Let an MCP-capable assistant read and log for you — with scopes you approve and can revoke.">
+            <Section id="apps" index="06" title="Connected apps">
               <McpPanel publicUrl={data.instance.public_url || (typeof window !== 'undefined' ? window.location.origin : '')} />
             </Section>
 
-            <Section id="export" index="07" title="Export" sub="Take everything with you, any time.">
+            <Section id="export" index="07" title="Export">
               <ExportPanel />
             </Section>
 
-            <Section id="offline" index="08" title="Offline outbox" sub="Changes made without a connection wait on this device until they can be sent.">
+            <Section id="offline" index="08" title="Offline outbox">
               <OutboxInspector />
             </Section>
 
             <Section id="account" index="09" title="Account & security">
-              <AccountSecurity account={data.account} isDemo={session.user?.is_demo === true} />
+              <AccountSecurity account={data.account} username={session.user?.username ?? null} isDemo={session.user?.is_demo === true} />
             </Section>
 
             {isAdmin ? (
-              <Section id="invites" index="10" title="Multi-user & invites" sub="Invite family or friends to their own private account on this instance.">
+              <Section id="invites" index="10" title="Multi-user & invites">
                 <InvitesPanel instance={data.instance} />
               </Section>
             ) : null}
 
-            <Section id="about" index={isAdmin ? '11' : '10'} title="About this instance">
+            <Section id="about" index={isAdmin ? '11' : '10'} title="About">
               <AboutPanel data={data} />
             </Section>
           </div>
@@ -157,7 +172,7 @@ export default function SettingsPage() {
 
 function Section({ id, index, title, sub, children }: { id: string; index: string; title: string; sub?: string; children: ReactNode }) {
   return (
-    <section id={id} aria-label={title} className="scroll-mt-24">
+    <section id={id} aria-label={title} className="scroll-mt-32 lg:scroll-mt-24">
       <SectionHead index={index} title={title} sub={sub} />
       {children}
     </section>
@@ -193,7 +208,7 @@ function ProfileForm({ profile, busy, onSave }: { profile: Profile; busy: boolea
     setError(null);
     if (birthBad || heightBad) return;
     if (timezone.trim() === '') {
-      setError('A time zone is required — it decides where each day begins and ends.');
+      setError('Time zone is required.');
       return;
     }
     await onSave({
@@ -205,7 +220,7 @@ function ProfileForm({ profile, busy, onSave }: { profile: Profile; busy: boolea
 
   return (
     <form
-      className="panel px-5 py-5"
+      className="panel px-4 py-5 sm:px-5"
       onSubmit={(e) => {
         e.preventDefault();
         void submit();
@@ -213,27 +228,27 @@ function ProfileForm({ profile, busy, onSave }: { profile: Profile; busy: boolea
     >
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Display name">
-          <input className="input" maxLength={80} autoComplete="nickname" value={name} onChange={(e) => setName(e.target.value)} placeholder="What should Tidemark call you?" />
+          <input className="input" maxLength={80} autoComplete="nickname" value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" />
         </Field>
-        <Field label="Time zone" hint={deviceZone && deviceZone !== timezone ? undefined : 'Decides where each diary day begins and ends.'}>
-          <input className="input num text-[13.5px]" spellCheck={false} value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="Europe/London" />
+        <Field label="Time zone">
+          <input className="input num text-[13.5px]" spellCheck={false} value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="America/New_York" />
           {deviceZone && deviceZone !== timezone ? (
             <button type="button" className="mt-1 text-[11.5px] font-semibold text-accent-ink underline-offset-2 hover:underline" onClick={() => setTimezone(deviceZone)}>
-              Use this device&apos;s: {deviceZone}
+              Use device: {deviceZone}
             </button>
           ) : null}
         </Field>
-        <Field label="Birth year" hint={birthBad ? <span className="text-err">A year between 1900 and {year}.</span> : 'Only the year is stored.'}>
+        <Field label="Birth year" hint={birthBad ? <span className="text-err">1900–{year}.</span> : undefined}>
           <input className="input input-num" inputMode="numeric" placeholder="—" aria-invalid={birthBad} value={birth} onChange={(e) => setBirth(e.target.value)} />
         </Field>
-        <Field label="Height · cm" hint={heightBad ? <span className="text-err">Between 50 and 272 cm.</span> : undefined}>
+        <Field label="Height (cm)" hint={heightBad ? <span className="text-err">50–272 cm.</span> : undefined}>
           <input className="input input-num" inputMode="decimal" placeholder="—" aria-invalid={heightBad} value={height} onChange={(e) => setHeight(e.target.value)} />
         </Field>
       </div>
 
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
         <div>
-          <span className="label">Sex used in the energy equation</span>
+          <span className="label">Sex (energy equation)</span>
           <Segmented
             label="Sex used in the energy equation"
             value={sex ?? 'unset'}
@@ -244,12 +259,26 @@ function ProfileForm({ profile, busy, onSave }: { profile: Profile; busy: boolea
               { value: 'unset', label: 'Not set' },
             ]}
           />
-          <p className="mt-1.5 text-[11.5px] leading-snug text-ink-3">Mifflin-St Jeor has two published forms. This picks one — it is not an identity field, and it is used nowhere else.</p>
+          <p className="mt-1.5 text-[11.5px] leading-snug text-ink-3">Used only for the Mifflin-St Jeor starting estimate.</p>
         </div>
         <div>
-          <span className="label">Activity outside training</span>
-          <Segmented label="Activity level" value={activity} onChange={setActivity} options={ACTIVITY} />
-          <p className="mt-1.5 text-[11.5px] leading-snug text-ink-3">Only the starting guess. Your diary and scale take over as data arrives.</p>
+          <span className="label">Baseline activity</span>
+          <select
+            className="input input-sm sm:hidden"
+            aria-label="Activity level"
+            value={activity ?? 'moderate'}
+            onChange={(e) => setActivity(e.target.value as Profile['activity_level'])}
+          >
+            {ACTIVITY.map((a) => (
+              <option key={a.value} value={a.value}>
+                {a.label}
+              </option>
+            ))}
+          </select>
+          <div className="hidden sm:block">
+            <Segmented label="Activity level" size="sm" value={activity} onChange={setActivity} options={ACTIVITY} />
+          </div>
+          <p className="mt-1.5 text-[11.5px] leading-snug text-ink-3">Starting prior until diary and scale data take over.</p>
         </div>
       </div>
 
@@ -271,11 +300,11 @@ function UnitsPanel({ profile, saving, onSave }: { profile: Profile; saving: str
     s === 'metric' ? { unit_system: s, body_weight_unit: 'kg', load_unit: 'kg', length_unit: 'cm', distance_unit: 'km' } : { unit_system: s, body_weight_unit: 'lb', load_unit: 'lb', length_unit: 'in', distance_unit: 'mi' };
 
   return (
-    <div className="panel px-5 py-5">
+    <div className="panel px-4 py-5 sm:px-5">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
         <div>
-          <p className="text-[14px] font-semibold text-ink">Switch everything</p>
-          <p className="text-[12px] text-ink-3">Sets all four below in one tap; fine-tune any of them after.</p>
+          <p className="text-[14px] font-semibold text-ink">System preset</p>
+          <p className="text-[12px] text-ink-3">Applies across supported views.</p>
         </div>
         <Segmented
           label="Unit system"
@@ -292,10 +321,10 @@ function UnitsPanel({ profile, saving, onSave }: { profile: Profile; saving: str
         <UnitRow label="Body weight">
           <Segmented label="Body weight unit" size="sm" value={profile.body_weight_unit} onChange={(v) => onSave('unit_bw', { body_weight_unit: v }, 'Body weight unit saved')} options={[{ value: 'kg', label: 'kg' }, { value: 'lb', label: 'lb' }, { value: 'st', label: 'st' }]} />
         </UnitRow>
-        <UnitRow label="Barbell & plate loads" hint="Lift in pounds while weighing in kilograms, if that's your gym.">
+        <UnitRow label="Barbell & plate loads">
           <Segmented label="Load unit" size="sm" value={profile.load_unit} onChange={(v) => onSave('unit_load', { load_unit: v }, 'Load unit saved')} options={[{ value: 'kg', label: 'kg' }, { value: 'lb', label: 'lb' }]} />
         </UnitRow>
-        <UnitRow label="Lengths & circumferences">
+        <UnitRow label="Lengths">
           <Segmented label="Length unit" size="sm" value={profile.length_unit} onChange={(v) => onSave('unit_len', { length_unit: v }, 'Length unit saved')} options={[{ value: 'cm', label: 'cm' }, { value: 'in', label: 'in' }]} />
         </UnitRow>
         <UnitRow label="Distance & pace">
@@ -311,23 +340,36 @@ function UnitsPanel({ profile, saving, onSave }: { profile: Profile; saving: str
             value={String(profile.week_start)}
             onChange={(v) => onSave('unit_week', { week_start: Number(v) }, 'Week start saved')}
             options={[
-              { value: '1', label: 'Monday' },
-              { value: '6', label: 'Saturday' },
-              { value: '7', label: 'Sunday' },
+              { value: '1', label: 'Mon' },
+              { value: '6', label: 'Sat' },
+              { value: '7', label: 'Sun' },
             ]}
           />
         </UnitRow>
-        <UnitRow label="A day ends at" hint="A late snack before this time still counts toward the day before.">
-          <Segmented
-            label="Day boundary"
-            size="sm"
+        <UnitRow label="Day ends at" hint="Late logs before this time count toward the previous day.">
+          <select
+            className="input input-sm !w-[132px] sm:hidden"
+            aria-label="Day boundary"
             value={String(profile.day_boundary_minutes)}
-            onChange={(v) => onSave('unit_day', { day_boundary_minutes: Number(v) }, 'Day boundary saved')}
-            options={[0, 60, 120, 180, 240, 300].map((m) => ({ value: String(m), label: m === 0 ? 'Midnight' : `${m / 60}:00 am` }))}
-          />
+            onChange={(e) => onSave('unit_day', { day_boundary_minutes: Number(e.target.value) }, 'Day boundary saved')}
+          >
+            {DAY_BOUNDARIES.map((m) => (
+              <option key={m} value={String(m)}>
+                {m === 0 ? 'Midnight' : `${m / 60}:00 am`}
+              </option>
+            ))}
+          </select>
+          <div className="hidden sm:block">
+            <Segmented
+              label="Day boundary"
+              size="sm"
+              value={String(profile.day_boundary_minutes)}
+              onChange={(v) => onSave('unit_day', { day_boundary_minutes: Number(v) }, 'Day boundary saved')}
+              options={DAY_BOUNDARIES.map((m) => ({ value: String(m), label: m === 0 ? 'Midnight' : `${m / 60}am` }))}
+            />
+          </div>
         </UnitRow>
       </dl>
-      <p className="mt-3 text-[11.5px] leading-snug text-ink-3">Some screens are still catching up with these preferences and may show kilograms and kilometres regardless.</p>
     </div>
   );
 }
@@ -339,7 +381,7 @@ function UnitRow({ label, hint, children }: { label: string; hint?: string; chil
         <span className="block text-[13.5px] font-medium text-ink">{label}</span>
         {hint ? <span className="block text-[11.5px] text-ink-3">{hint}</span> : null}
       </dt>
-      <dd>{children}</dd>
+      <dd className="shrink-0">{children}</dd>
     </div>
   );
 }
@@ -358,17 +400,17 @@ function AppearancePanel({ onMirror }: { onMirror: (ui: { shell?: Shell; theme?:
   };
 
   return (
-    <div className="panel px-5 py-5">
-      <span className="label">Layout</span>
+    <div className="panel px-4 py-5 sm:px-5">
+      <span className="label">Today layout</span>
       <div role="radiogroup" aria-label="Layout shell" className="grid gap-3 sm:grid-cols-2">
-        <ShellCard on={prefs.shell === 'atelier'} name="Atelier" blurb="An editorial dashboard: rings, cards and charts arranged by topic." onPick={() => pickShell('atelier')}>
+        <ShellCard on={prefs.shell === 'atelier'} name="Atelier" blurb="Dashboard of dials, cards, and charts." onPick={() => pickShell('atelier')}>
           <rect x={6} y={6} width={50} height={22} rx={4} fill="currentColor" opacity={0.75} />
           <rect x={60} y={6} width={34} height={22} rx={4} fill="currentColor" opacity={0.3} />
           <rect x={6} y={32} width={27} height={22} rx={4} fill="currentColor" opacity={0.3} />
           <rect x={37} y={32} width={27} height={22} rx={4} fill="currentColor" opacity={0.3} />
           <rect x={68} y={32} width={26} height={22} rx={4} fill="currentColor" opacity={0.5} />
         </ShellCard>
-        <ShellCard on={prefs.shell === 'chronicle'} name="Chronicle" blurb="One chronological stream of the day, with a NOW line and what's next." onPick={() => pickShell('chronicle')}>
+        <ShellCard on={prefs.shell === 'chronicle'} name="Chronicle" blurb="Vertical day stream with a NOW horizon." onPick={() => pickShell('chronicle')}>
           <line x1={18} y1={4} x2={18} y2={56} stroke="currentColor" strokeWidth={1.5} opacity={0.35} />
           {[8, 21, 34, 47].map((y, i) => (
             <g key={y}>
@@ -378,13 +420,9 @@ function AppearancePanel({ onMirror }: { onMirror: (ui: { shell?: Shell; theme?:
           ))}
         </ShellCard>
       </div>
-      <p className="mt-2 text-[11.5px] leading-snug text-ink-3">A third mode — the high-contrast Kinetic HUD — switches on by itself while a workout is live on Training.</p>
 
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
-        <div>
-          <p className="text-[13.5px] font-medium text-ink">Theme</p>
-          <p className="text-[11.5px] text-ink-3">Follows your system the first time, then remembers your choice here.</p>
-        </div>
+        <p className="text-[13.5px] font-medium text-ink">Theme</p>
         <Segmented
           label="Theme"
           value={prefs.theme}
@@ -396,32 +434,35 @@ function AppearancePanel({ onMirror }: { onMirror: (ui: { shell?: Shell; theme?:
         />
       </div>
 
-      <div className="mt-5 border-t border-line pt-4">
-        <p className="eyebrow mb-2.5">Keyboard</p>
-        <dl className="grid gap-x-8 gap-y-2 sm:grid-cols-2">
+      <details className="mt-5 hidden border-t border-line pt-4 sm:block">
+        <summary className="eyebrow cursor-pointer list-none flex items-center justify-between">
+          <span>Keyboard shortcuts</span>
+          <span className="text-[11px] font-medium normal-case tracking-normal text-ink-3">Show</span>
+        </summary>
+        <dl className="mt-3 grid gap-x-8 gap-y-2 sm:grid-cols-2">
           <Shortcut keys={['⌘', 'K']} alt="Ctrl K">
-            Open the Coach from anywhere
+            Open Coach
           </Shortcut>
-          <Shortcut keys={['Enter']}>Log now, in any Quick-Log bar</Shortcut>
-          <Shortcut keys={['Shift', 'Enter']}>Stage and review before logging</Shortcut>
-          <Shortcut keys={['Esc']}>Close a sheet, the Coach or a chart readout</Shortcut>
-          <Shortcut keys={['←', '→']}>Step through a focused chart, point by point</Shortcut>
-          <Shortcut keys={['Space']}>Select a muscle or add a plate when focused</Shortcut>
+          <Shortcut keys={['Enter']}>Log from Quick-Log bar</Shortcut>
+          <Shortcut keys={['Shift', 'Enter']}>Stage before logging</Shortcut>
+          <Shortcut keys={['Esc']}>Close sheet or readout</Shortcut>
+          <Shortcut keys={['←', '→']}>Scrub focused chart</Shortcut>
+          <Shortcut keys={['Space']}>Select muscle or plate</Shortcut>
         </dl>
-      </div>
+      </details>
     </div>
   );
 }
 
 function ShellCard({ on, name, blurb, onPick, children }: { on: boolean; name: string; blurb: string; onPick: () => void; children: ReactNode }) {
   return (
-    <button type="button" role="radio" aria-checked={on} onClick={onPick} className={cx('tactile flex items-center gap-4 rounded-2xl border px-4 py-3.5 text-left transition-colors', on ? 'border-accent bg-accent-soft/40' : 'border-line hover:border-line-strong')}>
-      <svg viewBox="0 0 100 60" className={cx('h-[60px] w-[100px] shrink-0 rounded-lg bg-surface', on ? 'text-accent' : 'text-ink-3')} aria-hidden>
+    <button type="button" role="radio" aria-checked={on} onClick={onPick} className={cx('tactile flex items-center gap-3.5 rounded-2xl border px-3.5 py-3 text-left transition-colors', on ? 'border-accent bg-accent-soft/40' : 'border-line hover:border-line-strong')}>
+      <svg viewBox="0 0 100 60" className={cx('h-[54px] w-[90px] shrink-0 rounded-lg bg-surface', on ? 'text-accent' : 'text-ink-3')} aria-hidden>
         {children}
       </svg>
       <span className="min-w-0">
-        <span className="flex items-center gap-2 text-[15px] font-semibold text-ink">
-          {name} {on ? <span className="chip chip-accent">in use</span> : null}
+        <span className="flex items-center gap-2 text-[14.5px] font-semibold text-ink">
+          {name} {on ? <span className="chip chip-accent">active</span> : null}
         </span>
         <span className="mt-0.5 block text-[12px] leading-snug text-ink-3">{blurb}</span>
       </span>
@@ -453,32 +494,54 @@ function CoachPanel({ preferences, saving, onSave }: { preferences: SettingsDto[
   const waterBad = water !== null && water.trim() !== '' && (waterN === null || !Number.isInteger(waterN) || waterN < 500 || waterN > 10000);
 
   return (
-    <div className="panel px-5 py-5">
+    <div className="panel px-4 py-5 sm:px-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p className="text-[13.5px] font-medium text-ink">Opens in</p>
-          <p className="text-[11.5px] text-ink-3">The mode the Coach starts in. Each page&apos;s Quick-Log bar still picks its own.</p>
+        <p className="text-[13.5px] font-medium text-ink">Default mode</p>
+        <select
+          className="input input-sm !w-[160px] sm:hidden"
+          aria-label="Default Coach mode"
+          value={mode}
+          onChange={(e) => onSave('coach_mode', { preferences: { 'coach.default_mode': e.target.value as ServerCoachMode } }, 'Default Coach mode saved')}
+        >
+          {COACH_MODES.map((m) => (
+            <option key={m.value} value={m.value}>
+              {m.label}
+            </option>
+          ))}
+        </select>
+        <div className="hidden sm:block">
+          <Segmented label="Default Coach mode" size="sm" value={mode} onChange={(v) => onSave('coach_mode', { preferences: { 'coach.default_mode': v } }, 'Default Coach mode saved')} options={COACH_MODES} />
         </div>
-        <Segmented label="Default Coach mode" size="sm" value={mode} onChange={(v) => onSave('coach_mode', { preferences: { 'coach.default_mode': v } }, 'Default Coach mode saved')} options={COACH_MODES} />
       </div>
 
-      <label className="mt-4 flex cursor-pointer items-start justify-between gap-4 border-t border-line pt-4">
-        <span>
-          <span className="block text-[13.5px] font-medium text-ink">Log routine entries without asking first</span>
-          <span className="mt-0.5 block max-w-[62ch] text-[12px] leading-snug text-ink-3">
-            When on, a connected model may save low-risk entries — a meal, a set, a weigh-in — straight away, each with a receipt and Undo. Higher-risk changes — goals, deletions, anything it had to guess at — always wait for your confirmation, whatever this says.
-          </span>
-        </span>
-        <input
-          type="checkbox"
+      <div className="mt-4 flex items-center justify-between gap-4 border-t border-line pt-4">
+        <div className="min-w-0">
+          <p id="auto-log-label" className="text-[13.5px] font-medium text-ink">
+            Log routine entries
+          </p>
+          <p id="auto-log-desc" className="mt-0.5 max-w-[54ch] text-[12px] leading-snug text-ink-3">
+            Auto-log meals, sets, and weigh-ins with Undo. Goals and deletions always ask.
+          </p>
+        </div>
+        <button
+          type="button"
           role="switch"
           aria-checked={auto}
-          className="mt-1 h-5 w-5 shrink-0 accent-[var(--accent)]"
-          checked={auto}
+          aria-labelledby="auto-log-label"
+          aria-describedby="auto-log-desc"
           disabled={saving === 'coach_auto'}
-          onChange={(e) => onSave('coach_auto', { preferences: { 'agent.auto_execute_tier1': e.target.checked } }, e.target.checked ? 'Coach may log routine entries directly' : 'Coach will ask before logging')}
-        />
-      </label>
+          onClick={() => onSave('coach_auto', { preferences: { 'agent.auto_execute_tier1': !auto } }, !auto ? 'Auto-log enabled' : 'Coach will ask first')}
+          className={cx(
+            'relative inline-flex h-[26px] w-[44px] shrink-0 items-center rounded-full border transition-colors duration-200 ease-out focus-visible:outline-none disabled:opacity-50',
+            auto ? 'border-accent bg-accent' : 'border-line-strong bg-sunken',
+          )}
+        >
+          <span
+            className="pointer-events-none block h-[20px] w-[20px] rounded-full bg-elevated shadow-sm transition-transform duration-200 ease-out"
+            style={{ transform: auto ? 'translateX(20px)' : 'translateX(2px)' }}
+          />
+        </button>
+      </div>
 
       <form
         className="mt-4 flex flex-wrap items-end justify-between gap-3 border-t border-line pt-4"
@@ -492,7 +555,7 @@ function CoachPanel({ preferences, saving, onSave }: { preferences: SettingsDto[
       >
         <div>
           <p className="text-[13.5px] font-medium text-ink">Daily water target</p>
-          <p className="text-[11.5px] text-ink-3">{waterBad ? <span className="text-err">A whole number between 500 and 10 000 ml.</span> : 'Fills the vessel on Today. Leave unset for no target.'}</p>
+          {waterBad ? <p className="text-[11.5px] text-err">Enter 500–10,000 ml.</p> : null}
         </div>
         <span className="flex items-center gap-1.5">
           <input className="input input-sm input-num !w-[92px]" inputMode="numeric" placeholder="—" aria-label="Daily water target in millilitres" aria-invalid={waterBad} value={water ?? (storedTarget !== null ? String(storedTarget) : '')} onChange={(e) => setWater(e.target.value)} />
@@ -511,7 +574,7 @@ function CoachPanel({ preferences, saving, onSave }: { preferences: SettingsDto[
 function AboutPanel({ data }: { data: SettingsDto }) {
   const i = data.instance;
   return (
-    <div className="panel px-5 py-5">
+    <div className="panel px-4 py-5 sm:px-5">
       <dl className="divide-y divide-line">
         <Row label="Product">
           Tidemark <span className="num text-ink-3">{i.version}</span>
@@ -520,12 +583,12 @@ function AboutPanel({ data }: { data: SettingsDto }) {
         <Row label="Public URL">
           <span className="num break-all">{i.public_url || '—'}</span>
         </Row>
-        <Row label="USDA FoodData Central">{i.usda_api_configured ? 'API key configured' : 'Using the bundled dataset only'}</Row>
-        <Row label="Open Food Facts lookups">{i.off_enabled ? 'On — barcodes may be looked up online' : 'Off'}</Row>
+        <Row label="USDA FoodData Central">{i.usda_api_configured ? 'API key configured' : 'Bundled dataset'}</Row>
+        <Row label="Open Food Facts">{i.off_enabled ? 'On' : 'Off'}</Row>
       </dl>
       {data.consents.length > 0 ? (
         <div className="mt-4 border-t border-line pt-4">
-          <p className="eyebrow mb-2">Your consents</p>
+          <p className="eyebrow mb-2">Consents</p>
           <ul className="space-y-1.5">
             {data.consents.map((c) => (
               <li key={`${c.consent_type}:${c.subject_id ?? ''}`} className="flex flex-wrap items-baseline justify-between gap-x-4 text-[12.5px]">
@@ -539,7 +602,6 @@ function AboutPanel({ data }: { data: SettingsDto }) {
           </ul>
         </div>
       ) : null}
-      <p className="mt-4 text-[11.5px] leading-snug text-ink-3">Open source and self-hosted. Nothing here is medical advice; estimates are marked with ~ and unknowns with — everywhere in the app.</p>
     </div>
   );
 }

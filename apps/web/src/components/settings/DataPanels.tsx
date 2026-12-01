@@ -12,13 +12,12 @@ import { cx, Field } from '../ui/kit';
 // ─────────────────────────────────────────────────────────────── export
 
 const KINDS: { kind: ExportKind; label: string; note: string }[] = [
-  { kind: 'meals', label: 'Meals', note: 'Every item with grams and nutrients; unknowns stay blank' },
-  { kind: 'workouts', label: 'Workouts', note: 'One row per set: load, reps, RIR, e1RM' },
-  { kind: 'body', label: 'Body', note: 'Weigh-ins and measurements, canonical units' },
-  { kind: 'cardio', label: 'Cardio', note: 'Activities with distance, time, heart rate' },
+  { kind: 'meals', label: 'Meals', note: 'Items, grams & nutrients' },
+  { kind: 'workouts', label: 'Workouts', note: 'Sets, loads, RIR & e1RM' },
+  { kind: 'body', label: 'Body', note: 'Weigh-ins & measurements' },
+  { kind: 'cardio', label: 'Cardio', note: 'Distance, duration & HR' },
 ];
 
-/** Plain download links — the browser fetches them with your session cookie; nothing is assembled on this device. */
 export function ExportPanel() {
   const today = localDate();
   const [from, setFrom] = useState('');
@@ -27,24 +26,26 @@ export function ExportPanel() {
   const bad = from !== '' && to !== '' && from > to;
 
   return (
-    <div className="panel px-5 py-5">
-      <div className="flex flex-wrap items-end gap-3">
-        <Field label="From · optional">
-          <input className="input input-sm num !w-[160px]" type="date" max={to || today} value={from} onChange={(e) => setFrom(e.target.value)} />
-        </Field>
-        <Field label="To · optional">
-          <input className="input input-sm num !w-[160px]" type="date" min={from || undefined} max={today} value={to} onChange={(e) => setTo(e.target.value)} />
-        </Field>
-        <div className="flex flex-wrap gap-1.5 pb-0.5">
+    <div className="panel px-4 py-5 sm:px-5">
+      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
+        <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2 sm:flex sm:items-end">
+          <Field label="From · optional">
+            <input className="input input-sm num w-full sm:!w-[160px]" type="date" max={to || today} value={from} onChange={(e) => setFrom(e.target.value)} />
+          </Field>
+          <Field label="To · optional">
+            <input className="input input-sm num w-full sm:!w-[160px]" type="date" min={from || undefined} max={today} value={to} onChange={(e) => setTo(e.target.value)} />
+          </Field>
+        </div>
+        <div className="flex flex-wrap gap-1.5 sm:pb-0.5">
           {[
-            ['Last 30 days', 29],
-            ['Last 90 days', 89],
+            ['30d', 29],
+            ['90d', 89],
             ['This year', -1],
           ].map(([label, days]) => (
             <button
               key={label}
               type="button"
-              className="pill !min-h-[28px] !text-[11.5px]"
+              className="pill !min-h-[32px] !text-[11.5px]"
               onClick={() => {
                 setFrom(days === -1 ? `${today.slice(0, 4)}-01-01` : addDays(today, -Number(days)));
                 setTo(today);
@@ -56,13 +57,13 @@ export function ExportPanel() {
           {from || to ? (
             <button
               type="button"
-              className="pill !min-h-[28px] !text-[11.5px]"
+              className="pill !min-h-[32px] !text-[11.5px]"
               onClick={() => {
                 setFrom('');
                 setTo('');
               }}
             >
-              Everything
+              All
             </button>
           ) : null}
         </div>
@@ -74,7 +75,7 @@ export function ExportPanel() {
           <li key={k.kind} className="flex items-center justify-between gap-3 rounded-xl border border-line px-4 py-3">
             <span className="min-w-0">
               <span className="block text-[14px] font-semibold text-ink">{k.label} · CSV</span>
-              <span className="block text-[11.5px] leading-snug text-ink-3">{k.note}</span>
+              <span className="block text-[11.5px] text-ink-3">{k.note}</span>
             </span>
             <a className={cx('btn btn-sm tactile shrink-0', bad && 'pointer-events-none opacity-50')} href={api.exportUrl.csv(k.kind, range)} download aria-disabled={bad}>
               <Download size={13} /> CSV
@@ -85,21 +86,19 @@ export function ExportPanel() {
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-surface px-4 py-3.5">
         <span className="min-w-0">
-          <span className="block text-[14px] font-semibold text-ink">Everything · JSON</span>
-          <span className="block max-w-[58ch] text-[12px] leading-snug text-ink-2">One file: meals with their nutrient snapshots, workouts, body measurements, cardio, goals, recipes, custom foods, profile and preferences. Model keys and passwords are not part of it.</span>
+          <span className="block text-[14px] font-semibold text-ink">Full backup · JSON</span>
+          <span className="block max-w-[54ch] text-[12px] leading-snug text-ink-2">Complete backup (meals, workouts, body, cardio, goals, recipes). Keys and passwords excluded.</span>
         </span>
         <a className={cx('btn btn-ink tactile shrink-0', bad && 'pointer-events-none opacity-50')} href={api.exportUrl.json(range)} download aria-disabled={bad}>
           <Download size={14} /> Download JSON
         </a>
       </div>
-      <p className="mt-3 text-[11.5px] leading-snug text-ink-3">It&apos;s your data on your server. Unknown values are exported as blanks, never as zeros. Open Food Facts items are kept in their own section of the JSON with their licence notice.</p>
     </div>
   );
 }
 
 // ─────────────────────────────────────────────────────────────── offline outbox
 
-/** What is waiting on this device to be sent, with manual sync, per-entry removal and a raw download. */
 export function OutboxInspector() {
   const toast = useToast();
   const state = useOutbox();
@@ -113,8 +112,8 @@ export function OutboxInspector() {
       const res = await outbox.replay();
       if (res.sent > 0) notifyDataChanged();
       toast.push({
-        title: res.sent > 0 ? `${res.sent} queued change${res.sent === 1 ? '' : 's'} sent` : res.remaining > 0 ? 'Nothing could be sent yet' : 'Already in sync',
-        detail: [res.failed > 0 ? `${res.failed} rejected by the server` : null, res.remaining > 0 ? `${res.remaining} still waiting` : null].filter(Boolean).join(' · ') || undefined,
+        title: res.sent > 0 ? `${res.sent} queued change${res.sent === 1 ? '' : 's'} sent` : res.remaining > 0 ? 'Nothing sent yet' : 'In sync',
+        detail: [res.failed > 0 ? `${res.failed} rejected` : null, res.remaining > 0 ? `${res.remaining} waiting` : null].filter(Boolean).join(' · ') || undefined,
         tone: res.failed > 0 ? 'attn' : 'ok',
       });
     } catch (error) {
@@ -134,7 +133,7 @@ export function OutboxInspector() {
   };
 
   return (
-    <div className="panel px-5 py-5">
+    <div className="panel px-4 py-5 sm:px-5">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <span className={cx('chip', online ? 'chip-ok' : 'chip-attn')}>
           {online ? null : <WifiOff size={11} aria-hidden />} {online ? 'Online' : 'Offline'}
@@ -147,7 +146,7 @@ export function OutboxInspector() {
               · <span className="num">{failed}</span> rejected
             </span>
           ) : null}
-          <span className="text-ink-3"> · {state.last_synced_at ? `last synced ${fmtRelative(new Date(state.last_synced_at).toISOString())}` : 'not synced in this session'}</span>
+          {state.last_synced_at ? <span className="text-ink-3"> · synced {fmtRelative(new Date(state.last_synced_at).toISOString())}</span> : null}
         </p>
         <span className="ml-auto flex flex-wrap gap-1.5">
           <button type="button" className="btn btn-sm tactile" disabled={busy || state.syncing || state.entries.length === 0 || !online} onClick={() => void sync()}>
@@ -160,9 +159,9 @@ export function OutboxInspector() {
       </div>
 
       {!state.supported ? (
-        <p className="mt-3 text-[12.5px] leading-snug text-attn">This browser has no IndexedDB, so nothing can be queued offline here. Writes need a connection.</p>
+        <p className="mt-3 text-[12.5px] text-attn">IndexedDB unavailable — offline queuing disabled.</p>
       ) : state.entries.length === 0 ? (
-        <p className="mt-3 text-[12.5px] leading-snug text-ink-3">Nothing is queued. When you log a meal, sets, a measurement or water without a connection, it is kept here and sent — once, in order — when you&apos;re back online.</p>
+        <p className="mt-3 text-[12.5px] text-ink-3">Queue empty — offline changes appear here.</p>
       ) : (
         <ul className="mt-3 divide-y divide-line border-y border-line">
           {state.entries.map((e) => (
@@ -180,7 +179,7 @@ export function OutboxInspector() {
                 type="button"
                 className="btn btn-quiet btn-icon btn-sm"
                 aria-label={`Discard queued change: ${e.label}`}
-                title="Discard — this change will never be sent"
+                title="Discard"
                 onClick={() => void outbox.remove(e.id).then(() => toast.push({ title: 'Queued change discarded', detail: e.label, tone: 'attn' }))}
               >
                 <Trash2 size={13} />
@@ -189,9 +188,7 @@ export function OutboxInspector() {
           ))}
         </ul>
       )}
-      <p className="num mt-3 text-[11px] text-ink-3">
-        IndexedDB · {OUTBOX_DB} · each change carries an idempotency key, so a retry can never double-log
-      </p>
+      <p className="num mt-3 text-[11px] text-ink-3">IndexedDB · {OUTBOX_DB}</p>
     </div>
   );
 }
