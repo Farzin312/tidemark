@@ -5,7 +5,7 @@
  */
 import { z } from 'zod/v4';
 import {
-  LOAD_MODES, SET_TYPES, PlannedExercise, ProgramDriftPolicy, ProgramScheduleMode, TemplateDayInput,
+  CustomExerciseInput, CustomExercisePatchInput, ExerciseVariantInput, LOAD_MODES, SET_TYPES, PlannedExercise, ProgramDriftPolicy, ProgramScheduleMode, TemplateDayInput,
   type ExerciseSetDto, type LoadMode, type NextPlannedSessionDto, type PlannedExerciseDto,
   type TrainingOverviewDto, type UndoRef, type WorkoutSessionDto, type WorkoutTemplateDto,
 } from '@cadence/contracts';
@@ -20,6 +20,8 @@ import { normalizeFoodText } from './food-core';
 
 const Uuid = z.uuid();
 const InstantS = z.iso.datetime({ offset: true });
+
+export { CustomExerciseInput, CustomExercisePatchInput, ExerciseVariantInput };
 
 export const WorkoutStartInput = z
   .object({
@@ -144,6 +146,7 @@ const EXERCISE_SYNONYMS: readonly [RegExp, string][] = [
   [/\bkb\b/g, 'kettlebell'],
   [/\bohp\b/g, 'overhead press'],
   [/\brdl\b/g, 'romanian deadlift'],
+  [/\bsldl\b/g, 'stiff legged deadlift'],
   [/\bpullups?\b/g, 'pull up'],
   [/\bchinups?\b/g, 'chin up'],
   [/\bpushups?\b/g, 'push up'],
@@ -156,22 +159,63 @@ export function normalizeExerciseText(text: string): string {
   return t.replace(/\s+/g, ' ').trim();
 }
 
+const EXERCISE_MODIFIER_CONFLICTS: readonly [RegExp, RegExp][] = [
+  [/\b(?:stiff|straight leg(?:ged)?)\b/, /\b(?:romanian|conventional|sumo)\b/],
+  [/\bsumo\b/, /\b(?:conventional|romanian)\b/],
+  [/\bfront\b/, /\b(?:back|hack|goblet|sissy)\b/],
+  [/\bsissy\b/, /\b(?:back|goblet|hack|split)\b/],
+  [/\bincline\b/, /\bdecline\b/],
+  [/\bseated\b/, /\b(?:lying|standing)\b/],
+];
+
+export function hasExerciseModifierConflict(queryNorm: string, candidateText: string): boolean {
+  const candidate = normalizeExerciseText(candidateText);
+  const reverse = /\breverse\b/;
+  if (reverse.test(queryNorm) !== reverse.test(candidate)) return true;
+  return EXERCISE_MODIFIER_CONFLICTS.some(([a, b]) =>
+    (a.test(queryNorm) && b.test(candidate)) || (b.test(queryNorm) && a.test(candidate)),
+  );
+}
+
+type ExerciseMatch = { match_type: 'exact' | 'alias' | 'partial'; match_reason: string };
+type ScoredExercise = ExerciseRecord & { score: number; exact: boolean };
+
+function exerciseMatch(row: ScoredExercise, q: string): ExerciseMatch {
+  if (row.exact) return { match_type: 'exact', match_reason: 'Exercise name matches the query' };
+  const alias = row.aliases.find((value) => normalizeExerciseText(value) === q);
+  if (alias !== undefined) return { match_type: 'alias', match_reason: `Matched alias "${alias}"` };
+  return { match_type: 'partial', match_reason: q ? 'Similar exercise name or alias' : 'Matches catalog filters' };
+}
+
+const MATCH_PRIORITY = { exact: 0, alias: 1, partial: 2 } as const;
+
+async function exerciseCandidates(tx: UserTx, q: string, text: string, pattern?: string, equipment?: string) {
+  const { rows } = await tx.query<ScoredExercise>(
+    `SELECT ${EX_COLS},
+            CASE WHEN $2 = '' THEN 1 ELSE GREATEST(
+              similarity(e.search_text, $2), word_similarity($2, e.search_text),
+              COALESCE((SELECT max(word_similarity($2, lower(a))) FROM unnest(e.aliases) a), 0)
+            ) END::float8 AS score,
+            (lower(e.name) = lower($3) OR e.search_text = $2) AS exact
+       FROM exercises e
+      WHERE (e.user_id IS NULL OR e.user_id = $1) AND e.archived_at IS NULL
+        AND ($4::text IS NULL OR e.movement_pattern = $4)
+        AND ($5::text IS NULL OR $5 = ANY(e.equipment))
+      ORDER BY score DESC, CASE WHEN $2 <> '' THEN length(e.name) END, e.name, e.user_id NULLS LAST, e.id`,
+    [tx.userId, q, text.trim(), pattern ?? null, equipment ?? null],
+  );
+  return rows.map((row) => ({ row, ...exerciseMatch(row, q) }))
+    .sort((a, b) => MATCH_PRIORITY[a.match_type] - MATCH_PRIORITY[b.match_type]);
+}
+
 export async function resolveExercise(tx: UserTx, text: string): Promise<ExerciseRecord | null> {
   const q = normalizeExerciseText(text);
   if (!q) return null;
-  const { rows } = await tx.query<ExerciseRecord & { score: number; exact: boolean }>(
-    `SELECT ${EX_COLS},
-            GREATEST(similarity(e.search_text, $2), word_similarity($2, e.search_text),
-                     COALESCE((SELECT max(similarity(lower(a), $2)) FROM unnest(e.aliases) a), 0))::float8 AS score,
-            (lower(e.name) = lower($3) OR e.search_text = $2 OR $2 = ANY(SELECT lower(a) FROM unnest(e.aliases) a)) AS exact
-       FROM exercises e
-      WHERE (e.user_id IS NULL OR e.user_id = $1) AND e.archived_at IS NULL
-      ORDER BY exact DESC, score DESC, length(e.name) ASC
-      LIMIT 1`,
-    [tx.userId, q, text.trim()],
-  );
-  const best = rows[0];
-  return best && (best.exact || best.score >= 0.3) ? best : null;
+  const candidates = await exerciseCandidates(tx, q, text);
+  return candidates.find(({ row, match_type }) =>
+    match_type !== 'partial' ||
+    (row.score >= 0.72 && !hasExerciseModifierConflict(q, `${row.name} ${row.aliases.join(' ')}`)),
+  )?.row ?? null;
 }
 
 export async function loadExercises(tx: UserTx, ids: readonly string[]): Promise<Map<string, ExerciseRecord>> {
@@ -190,29 +234,29 @@ export const ExerciseSearchQuery = z.object({
   limit: z.coerce.number().int().min(1).max(50).default(20),
 });
 
-const ExerciseTag = z.string().trim().min(1).max(40);
-export const CustomExerciseInput = z.strictObject({
-  name: z.string().trim().min(1).max(120),
-  primary_muscle: ExerciseTag,
-  equipment: z.union([ExerciseTag, z.array(ExerciseTag).max(12)]).default([]),
-  movement_pattern: z.enum([
-    'squat', 'hinge', 'lunge', 'horizontal_push', 'vertical_push', 'horizontal_pull', 'vertical_pull',
-    'carry', 'core', 'isolation', 'cardio', 'mobility', 'other',
-  ]).default('other'),
-  load_mode: z.enum(LOAD_MODES).default('external'),
-});
+type ExerciseInput = z.infer<typeof CustomExerciseInput>;
+type ExercisePatch = z.infer<typeof CustomExercisePatchInput>;
 
-export async function createCustomExercise(tx: UserTx, ctx: ActorContext, input: z.infer<typeof CustomExerciseInput>) {
-  const search = normalizeExerciseText(input.name);
-  const stem = search.replace(/[^a-z0-9]+/g, '-').slice(0, 46).replace(/^-+|-+$/g, '') || 'exercise';
-  const token = uuidv7().replaceAll('-', '');
-  const equipment = (Array.isArray(input.equipment) ? input.equipment : [input.equipment]).map((value) => value.toLowerCase());
+function exerciseSlug(name: string): string {
+  const stem = normalizeExerciseText(name).replaceAll(' ', '-').slice(0, 46).replace(/-+$/, '') || 'exercise';
+  return `${stem}-${uuidv7().replaceAll('-', '')}`;
+}
+
+function exerciseTags(value: string | readonly string[]): string[] {
+  return [...new Set((typeof value === 'string' ? [value] : value).map((tag) => tag.toLowerCase()))];
+}
+
+export async function createCustomExercise(tx: UserTx, ctx: ActorContext, input: ExerciseInput) {
   const { rows } = await tx.query<ExerciseRecord>(
-    `INSERT INTO exercises AS e (user_id, slug, name, search_text, tracking_type, default_load_mode, movement_pattern, primary_muscles, equipment, source)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'user') RETURNING ${EX_COLS}`,
-    [tx.userId, `${stem}-${token}`, input.name, search || input.name.toLowerCase(),
-      input.load_mode === 'bodyweight_only' ? 'reps_only' : 'load_reps', input.load_mode,
-      input.movement_pattern, [input.primary_muscle.toLowerCase()], [...new Set(equipment)]],
+    `INSERT INTO exercises AS e
+       (user_id, slug, name, search_text, tracking_type, default_load_mode, movement_pattern, primary_muscles, equipment,
+        aliases, secondary_muscles, bodyweight_fraction, instructions, is_unilateral, source)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'user') RETURNING ${EX_COLS}`,
+    [tx.userId, exerciseSlug(input.name), input.name, normalizeExerciseText(input.name) || input.name.toLowerCase(),
+      input.tracking_type ?? (input.load_mode === 'bodyweight_only' ? 'reps_only' : 'load_reps'), input.load_mode,
+      input.movement_pattern, exerciseTags(input.primary_muscle), exerciseTags(input.equipment),
+      input.aliases ?? [], exerciseTags(input.secondary_muscles ?? []), input.bodyweight_fraction ?? null,
+      input.instructions ?? null, input.is_unilateral ?? false],
   );
   const exercise = rows[0]!;
   await audit(tx, ctx, { action: 'exercise.create', entityType: 'exercise', entityId: exercise.id });
@@ -222,19 +266,94 @@ export async function createCustomExercise(tx: UserTx, ctx: ActorContext, input:
   } };
 }
 
-export async function searchExercises(tx: UserTx, query: z.infer<typeof ExerciseSearchQuery>) {
-  const q = query.q ? normalizeExerciseText(query.q) : '';
-  const { rows } = await tx.query<ExerciseRecord & { score: number }>(
-    `SELECT ${EX_COLS}, CASE WHEN $2 = '' THEN 1 ELSE GREATEST(similarity(e.search_text, $2), word_similarity($2, e.search_text)) END::float8 AS score
-       FROM exercises e
-      WHERE (e.user_id IS NULL OR e.user_id = $1) AND e.archived_at IS NULL
-        AND ($2 = '' OR e.search_text ILIKE '%' || $2 || '%' OR word_similarity($2, e.search_text) > 0.35
-             OR EXISTS (SELECT 1 FROM unnest(e.aliases) a WHERE lower(a) ILIKE '%' || $2 || '%'))
-        AND ($3::text IS NULL OR e.movement_pattern = $3) AND ($4::text IS NULL OR $4 = ANY(e.equipment))
-      ORDER BY score DESC, e.name LIMIT $5`,
-    [tx.userId, q, query.movement_pattern ?? null, query.equipment ?? null, query.limit],
+interface VariantRow {
+  id: string;
+  exercise_id: string;
+  name: string;
+  slug: string;
+  grip: string | null;
+  stance: string | null;
+  angle_degrees: number | null;
+  equipment_override: string[] | null;
+  load_mode_override: LoadMode | null;
+  bodyweight_fraction_override: string | null;
+}
+
+const VARIANT_COLS = 'id, exercise_id, name, slug, grip, stance, angle_degrees, equipment_override, load_mode_override, bodyweight_fraction_override';
+
+function variantDto(row: VariantRow) {
+  return { ...row, variant_id: row.id, bodyweight_fraction_override: toNum(row.bodyweight_fraction_override) };
+}
+
+export async function getExercise(tx: UserTx, exerciseId: string) {
+  const { rows } = await tx.query<ExerciseRecord & { user_id: string | null; instructions: string | null; is_unilateral: boolean }>(
+    `SELECT ${EX_COLS}, e.user_id, e.instructions, e.is_unilateral FROM exercises e
+      WHERE e.id = $1 AND (e.user_id IS NULL OR e.user_id = $2) AND e.archived_at IS NULL`,
+    [exerciseId, tx.userId],
   );
-  const ids = rows.map((r) => r.id);
+  const row = rows[0];
+  if (!row) throw Errors.notFound('Exercise');
+  const variants = await tx.query<VariantRow>(
+    `SELECT ${VARIANT_COLS} FROM exercise_variants WHERE exercise_id = $1 AND (user_id IS NULL OR user_id = $2)
+      AND archived_at IS NULL ORDER BY name, id`, [exerciseId, tx.userId],
+  );
+  const { user_id, ...exercise } = row;
+  return {
+    ...exercise, exercise_id: row.id, is_owned_by_user: user_id === tx.userId,
+    bodyweight_fraction: toNum(row.bodyweight_fraction), variants: variants.rows.map(variantDto),
+  };
+}
+
+export async function updateCustomExercise(tx: UserTx, ctx: ActorContext, exerciseId: string, patch: ExercisePatch) {
+  const values: Record<string, unknown> = {
+    name: patch.name,
+    search_text: patch.name === undefined ? undefined : normalizeExerciseText(patch.name) || patch.name.toLowerCase(),
+    primary_muscles: patch.primary_muscle === undefined ? undefined : exerciseTags(patch.primary_muscle),
+    secondary_muscles: patch.secondary_muscles === undefined ? undefined : exerciseTags(patch.secondary_muscles),
+    equipment: patch.equipment === undefined ? undefined : exerciseTags(patch.equipment),
+    movement_pattern: patch.movement_pattern,
+    default_load_mode: patch.load_mode,
+    tracking_type: patch.tracking_type,
+    bodyweight_fraction: patch.bodyweight_fraction,
+    aliases: patch.aliases,
+    instructions: patch.instructions,
+    is_unilateral: patch.is_unilateral,
+  };
+  const entries = Object.entries(values).filter(([, value]) => value !== undefined);
+  if (!entries.length) throw Errors.validation('Nothing to update');
+  const updated = await tx.query(
+    `UPDATE exercises SET ${entries.map(([column], i) => `${column} = $${i + 3}`).join(', ')}
+      WHERE id = $1 AND user_id = $2 AND archived_at IS NULL`,
+    [exerciseId, tx.userId, ...entries.map(([, value]) => value)],
+  );
+  if (!updated.rowCount) throw Errors.notFound('Custom exercise');
+  await audit(tx, ctx, { action: 'exercise.update', entityType: 'exercise', entityId: exerciseId });
+  return getExercise(tx, exerciseId);
+}
+
+export async function createExerciseVariant(tx: UserTx, ctx: ActorContext, exerciseId: string, input: z.infer<typeof ExerciseVariantInput>) {
+  await getExercise(tx, exerciseId);
+  const { rows } = await tx.query<VariantRow>(
+    `INSERT INTO exercise_variants
+       (exercise_id, user_id, slug, name, grip, stance, angle_degrees, equipment_override, load_mode_override, bodyweight_fraction_override)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING ${VARIANT_COLS}`,
+    [exerciseId, tx.userId, exerciseSlug(input.name), input.name, input.grip ?? null, input.stance ?? null,
+      input.angle_degrees ?? null, input.equipment_override ? exerciseTags(input.equipment_override) : null,
+      input.load_mode_override ?? null, input.bodyweight_fraction_override ?? null],
+  );
+  const variant = variantDto(rows[0]!);
+  await audit(tx, ctx, { action: 'exercise_variant.create', entityType: 'exercise_variant', entityId: variant.id, metadata: { exercise_id: exerciseId } });
+  return { variant };
+}
+
+export async function searchExercises(tx: UserTx, query: z.infer<typeof ExerciseSearchQuery>) {
+  const q = normalizeExerciseText(query.q ?? '');
+  const candidates = await exerciseCandidates(tx, q, query.q ?? '', query.movement_pattern, query.equipment);
+  const rows = candidates.filter(({ row, match_type }) =>
+    !q || (match_type !== 'partial' || row.score > 0.35) &&
+      !hasExerciseModifierConflict(q, `${row.name} ${row.aliases.join(' ')}`),
+  ).slice(0, query.limit);
+  const ids = rows.map(({ row }) => row.id);
   const variants = ids.length
     ? await tx.query<{ id: string; exercise_id: string; name: string; load_mode_override: LoadMode | null }>(
         `SELECT id, exercise_id, name, load_mode_override FROM exercise_variants WHERE exercise_id = ANY($1::uuid[]) AND (user_id IS NULL OR user_id = $2) AND archived_at IS NULL`,
@@ -251,7 +370,7 @@ export async function searchExercises(tx: UserTx, query: z.infer<typeof Exercise
       )
     : { rows: [] };
   const lastBy = new Map(last.rows.map((l) => [l.exercise_id, l]));
-  return rows.map((r) => {
+  return rows.map(({ row: r, match_type, match_reason }) => {
     const l = lastBy.get(r.id);
     return {
       exercise_id: r.id,
@@ -261,6 +380,10 @@ export async function searchExercises(tx: UserTx, query: z.infer<typeof Exercise
       default_load_mode: r.default_load_mode,
       bodyweight_fraction: toNum(r.bodyweight_fraction),
       primary_muscles: r.primary_muscles,
+      secondary_muscles: r.secondary_muscles,
+      movement_pattern: r.movement_pattern,
+      match_type,
+      match_reason,
       equipment: r.equipment,
       last_performed: l ? { local_date: l.local_date, effective_load_kg: l.effective_load_kg === null ? null : round(Number(l.effective_load_kg), 2), reps: l.reps } : null,
       variants: variants.rows
@@ -425,6 +548,39 @@ export async function getSession(tx: UserTx, id: string): Promise<WorkoutSession
       pr_count: completed.filter((r) => r.pr_flags.length > 0).length,
     },
   };
+}
+
+export async function exerciseHistory(tx: UserTx, query: { exercise_id?: string; exercise_name?: string; limit?: number }) {
+  const exercise = query.exercise_id
+    ? (await loadExercises(tx, [query.exercise_id])).get(query.exercise_id)
+    : await resolveExercise(tx, query.exercise_name ?? '');
+  if (!exercise) throw Errors.notFound('Exercise');
+  const { rows } = await tx.query<SetRow & { local_date: string; session_title: string | null }>(
+    `SELECT s.*, w.local_date, w.title AS session_title
+       FROM exercise_sets s JOIN workout_sessions w ON w.id = s.session_id AND w.user_id = s.user_id
+      WHERE s.user_id = $1 AND s.exercise_id = $2 AND s.is_completed AND w.status <> 'deleted'
+      ORDER BY s.completed_at DESC NULLS LAST, w.started_at DESC NULLS LAST, s.set_index, s.id LIMIT $3`,
+    [tx.userId, exercise.id, query.limit ?? 25],
+  );
+  return {
+    exercise_id: exercise.id,
+    exercise_name: exercise.name,
+    sets: rows.map((row) => ({ ...toSetDto(row), session_id: row.session_id, session_title: row.session_title, local_date: row.local_date, variant_id: row.variant_id })),
+  };
+}
+
+export async function getActiveWorkout(tx: UserTx): Promise<WorkoutSessionDto | null> {
+  const { rows } = await tx.query<{ id: string }>(
+    `SELECT id FROM workout_sessions WHERE user_id = $1 AND status = 'in_progress' ORDER BY started_at DESC LIMIT 1`,
+    [tx.userId],
+  );
+  return rows[0] ? getSession(tx, rows[0].id) : null;
+}
+
+export function listWorkoutSessions(tx: UserTx, query: { date_from?: string; date_to?: string; status?: string; limit: number }) {
+  return sessionSummaries(tx, `($2::date IS NULL OR w.local_date >= $2)
+    AND ($3::date IS NULL OR w.local_date <= $3) AND ($4::text IS NULL OR w.status = $4)`,
+  [query.date_from ?? null, query.date_to ?? null, query.status ?? null], query.limit);
 }
 
 export async function previousSets(tx: UserTx, exerciseIds: string[]) {
@@ -1135,6 +1291,8 @@ async function resolvePlanned(tx: UserTx, ctx: ActorContext, list: PlanExerciseI
       rest_s: p.rest_s ?? null,
       superset_group: p.superset_group ?? null,
       notes: p.notes ?? null,
+      ...(p.tempo !== undefined ? { tempo: p.tempo } : {}),
+      ...(p.alternatives !== undefined ? { alternatives: p.alternatives } : {}),
       load_mode: p.load_mode ?? ex.default_load_mode,
     });
   }
@@ -1197,6 +1355,20 @@ export async function createTemplate(tx: UserTx, ctx: ActorContext, now: Date, i
   await writeDays(tx, ctx, id, input.days);
   await audit(tx, ctx, { action: 'workout_template.create', entityType: 'workout_template', entityId: id, metadata: { name: input.name, days: input.days.length } });
   return getTemplate(tx, id);
+}
+
+export async function duplicateTemplate(tx: UserTx, ctx: ActorContext, now: Date, templateId: string, input: { name?: string; activate?: boolean }) {
+  const template = await getTemplate(tx, templateId);
+  return createTemplate(tx, ctx, now, TemplateInput.parse({
+    name: input.name ?? `${template.name.slice(0, 113)} (copy)`,
+    description: template.description,
+    schedule_mode: template.schedule_mode,
+    cycle_span_days: template.cycle_span_days,
+    drift_policy: template.drift_policy,
+    catch_up_window_days: template.catch_up_window_days,
+    activate: input.activate ?? false,
+    days: template.days,
+  }));
 }
 
 export async function saveWorkoutTemplate(tx: UserTx, ctx: ActorContext, now: Date, sessionId: string, input: z.infer<typeof SaveWorkoutTemplateInput>) {

@@ -1,9 +1,7 @@
 /**
- * MCP tool catalogue (04 §5): 20 tools, scopes, base tiers and annotations, with `$defs` inlined so
- * every published input schema is self-contained. Kept 1:1 with `docs/04-mcp-and-agent-contracts.md`;
- * once `@cadence/contracts` lands, `@cadence/app` may pass the generated catalogue instead
- * (`createCadenceMcpServer({ catalog })`).
+ * Scoped MCP tool descriptors. Catalog management and workout-query schemas come from contracts.
  */
+import { DEFAULT_POLICY_FACTS, getToolDescriptors, requiredScopesFor, TOOLS, type ToolDef, type ToolName } from '@cadence/contracts';
 import type { McpScope } from '../oauth/types';
 
 export const TOOL_CATALOG_VERSION = '1.0.0';
@@ -79,6 +77,26 @@ const all = (...s: McpScope[]) => (): ScopeRequirement => ({ allOf: s });
 const tier = (t: 0 | 1 | 2 | 3) => () => t;
 const rec = (a: unknown): Record<string, unknown> => (typeof a === 'object' && a !== null ? (a as Record<string, unknown>) : {});
 
+function contractTool(name: ToolName): McpToolDescriptor {
+  const descriptor = getToolDescriptors()[name];
+  const definition: ToolDef = TOOLS[name];
+  return {
+    name,
+    title: descriptor.title,
+    description: descriptor.description,
+    inputSchema: descriptor.inputSchema as McpToolDescriptor['inputSchema'],
+    annotations: {
+      title: descriptor.title,
+      readOnlyHint: descriptor.annotations.readOnlyHint ?? false,
+      destructiveHint: descriptor.annotations.destructiveHint ?? false,
+      idempotentHint: descriptor.annotations.idempotentHint ?? false,
+      openWorldHint: descriptor.annotations.openWorldHint ?? false,
+    },
+    requiredScopes: (args) => requiredScopesFor(name, rec(args)),
+    baseTier: (args) => definition.baseTier(rec(args), { channel: 'mcp' }, DEFAULT_POLICY_FACTS),
+  };
+}
+
 // ─────────────────────────────────────────── catalogue
 
 export const CADENCE_TOOL_CATALOG: readonly McpToolDescriptor[] = [
@@ -137,6 +155,7 @@ export const CADENCE_TOOL_CATALOG: readonly McpToolDescriptor[] = [
           items: obj(
             {
               food_id: Uuid,
+              recipe_id: Uuid,
               text: {
                 type: 'string',
                 minLength: 1,
@@ -148,7 +167,6 @@ export const CADENCE_TOOL_CATALOG: readonly McpToolDescriptor[] = [
               preparation_state: { ...PrepState, description: 'Only if the user stated it.' },
             },
             ['quantity', 'unit'],
-            { oneOf: [{ required: ['food_id'] }, { required: ['text'] }] },
           ),
         },
       },
@@ -569,65 +587,11 @@ export const CADENCE_TOOL_CATALOG: readonly McpToolDescriptor[] = [
     requiredScopes: all('training:read'),
     baseTier: tier(0),
   },
-  {
-    name: 'training_program_manage',
-    title: 'Manage workout programs',
-    description: 'List or inspect workout routines and starter presets. Install, create, edit, activate, advance or archive a routine. Archiving requires confirmation.',
-    inputSchema: obj({
-      action: { enum: ['list', 'get', 'install_preset', 'create', 'update', 'activate', 'advance', 'archive'] },
-      template_id: Uuid,
-      preset_id: { type: 'string', minLength: 1, maxLength: 60 },
-      include_presets: { type: 'boolean', default: true },
-      name: { type: 'string', minLength: 1, maxLength: 120 },
-      description: { type: ['string', 'null'], maxLength: 2000 },
-      schedule_mode: { enum: ['rotating_cycle', 'weekly_fixed', 'unscheduled'] },
-      cycle_span_days: { type: 'integer', minimum: 1, maximum: 56 },
-      drift_policy: { enum: ['sequence_preserving', 'calendar_locked', 'catch_up_window'] },
-      catch_up_window_days: { type: ['integer', 'null'], minimum: 1, maximum: 7 },
-      activate: { type: 'boolean' },
-      advance_direction: { enum: ['next', 'previous'] },
-      set_next_cycle_position: { type: 'integer', minimum: 1, maximum: 28 },
-      days: {
-        type: 'array', minItems: 1, maxItems: 28,
-        items: obj({
-          name: { type: 'string', minLength: 1, maxLength: 80 },
-          focus: { type: ['string', 'null'], maxLength: 120 },
-          day_offset: { type: ['integer', 'null'], minimum: 0, maximum: 55 },
-          estimated_duration_min: { type: ['integer', 'null'], minimum: 1, maximum: 600 },
-          planned_exercises: {
-            type: 'array', maxItems: 30,
-            items: obj({
-              exercise_id: Uuid,
-              exercise_slug: { type: 'string', maxLength: 80 },
-              exercise_name: { type: 'string', minLength: 1, maxLength: 120 },
-              variant_id: { type: ['string', 'null'], format: 'uuid' },
-              sets: { type: 'integer', minimum: 1, maximum: 20, default: 3 },
-              reps: { type: ['integer', 'null'], minimum: 1, maximum: 100 },
-              reps_min: { type: ['integer', 'null'], minimum: 1, maximum: 100 },
-              reps_max: { type: ['integer', 'null'], minimum: 1, maximum: 100 },
-              duration_s: { type: ['integer', 'null'], minimum: 1, maximum: 7200 },
-              target_rir: { type: ['number', 'null'], minimum: 0, maximum: 10 },
-              rest_s: { type: ['integer', 'null'], minimum: 10, maximum: 600 },
-              superset_group: { type: ['string', 'null'], maxLength: 16 },
-              notes: { type: ['string', 'null'], maxLength: 300 },
-              load_mode: LoadMode,
-            }),
-          },
-        }, ['name', 'planned_exercises']),
-      },
-      confirm_token: ConfirmToken,
-      idempotency_key: IdempotencyKey,
-    }, ['action']),
-    annotations: ann(false, true, true, false),
-    requiredScopes: (a) => {
-      const { action } = rec(a);
-      return { allOf: action === 'list' || action === 'get' ? ['training:read'] : ['training:write'] };
-    },
-    baseTier: (a) => {
-      const { action } = rec(a);
-      return action === 'list' || action === 'get' ? 0 : action === 'archive' ? 2 : 1;
-    },
-  },
+  contractTool('training_program_manage'),
+  contractTool('foods_manage'),
+  contractTool('recipes_manage'),
+  contractTool('exercises_manage'),
+  contractTool('workouts_query'),
 ];
 
 export const CADENCE_TOOL_NAMES = CADENCE_TOOL_CATALOG.map((t) => t.name);

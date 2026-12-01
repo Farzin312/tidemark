@@ -4,6 +4,7 @@ import { ArrowRight, Check, CopyPlus, Loader2, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
 import type { MealEntryDto, MealItemDto, MealReviseChange, UndoRef } from '@cadence/contracts';
 import { api, notifyDataChanged, type FoodSearchResult } from '../../lib/client/api';
+import { ESTIMATED_TIP, isEstimatedItem } from '../../lib/client/foods';
 import { fmt, fmtTime, SLOT_LABEL, toNumber } from '../../lib/client/format';
 import { mealsFromEntries } from '../../lib/client/repeat';
 import { macrosFor, type MacroLine } from '../../lib/client/staging';
@@ -171,6 +172,7 @@ function ItemRow({
   const scaled = (v: number | null) => (v === null || ratio === null ? null : v * ratio);
   const prep = item.preparation_state === 'cooked' || item.preparation_state === 'raw' ? item.preparation_state : null;
   const rowBusy = busy === item.id;
+  const estimated = isEstimatedItem(item);
 
   const save = async () => {
     if (!dirty || grams === null) {
@@ -197,9 +199,16 @@ function ItemRow({
     <li className="py-3 pl-4 pr-2 sm:pl-5 sm:pr-3">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[14px] font-medium text-ink">
-            {item.food_name}
-            {item.brand ? <span className="ml-1.5 text-[12.5px] font-normal text-ink-3">{item.brand}</span> : null}
+          <p className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate text-[14px] font-medium text-ink">
+              {item.food_name}
+              {item.brand ? <span className="ml-1.5 text-[12.5px] font-normal text-ink-3">{item.brand}</span> : null}
+            </span>
+            {estimated ? (
+              <span className="chip chip-attn !h-[18px] shrink-0 !px-1.5 !text-[10px]" data-tip={ESTIMATED_TIP} tabIndex={0} aria-label={`Estimated. ${ESTIMATED_TIP}`}>
+                <span aria-hidden>~</span> Est.
+              </span>
+            ) : null}
           </p>
           <p className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[12px] text-ink-3">
             <span>

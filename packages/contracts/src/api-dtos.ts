@@ -316,6 +316,7 @@ export const FoodDetailDto = z.strictObject({
   cooking_method: z.string().nullable(),
   barcode_gtin: z.string().nullable(),
   verification: Verification,
+  is_estimated: z.boolean().optional(),
   is_owned_by_user: z.boolean(),
   recipe_id: Uuid.nullable(),
   basis: z.enum(['per_100g', 'per_100ml']),

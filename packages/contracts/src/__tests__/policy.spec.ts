@@ -66,6 +66,10 @@ const VALID: Record<ToolName, unknown> = {
   cardio_log: { op: 'log', activity_type: 'run', duration_s: 1920, distance: { value: 6.4, unit: 'km' }, idempotency_key: IDEM },
   cardio_query: { date_from: '2026-11-01' },
   training_program_manage: { action: 'list' },
+  foods_manage: { action: 'create', name: 'Toast', nutrients: { energy_kcal: 250 }, is_estimated: true },
+  recipes_manage: { action: 'create', name: 'Breakfast', ingredients: [{ food_id: U1, quantity: 80 }], alias: 'weekday toast' },
+  exercises_manage: { action: 'add_variant', exercise_id: U1, name: 'Wide grip', grip: 'pronated' },
+  workouts_query: { action: 'exercise_history', exercise_name: 'Reverse Nordic Curl' },
 };
 
 /** One invalid input per tool (violates a documented rule). */
@@ -100,13 +104,17 @@ const INVALID: Record<ToolName, unknown> = {
   cardio_log: { op: 'log', activity_type: 'run', duration_s: 600, avg_heart_rate: 170, max_heart_rate: 150, idempotency_key: IDEM },
   cardio_query: { limit: 0 },
   training_program_manage: { action: 'archive', template_id: U1, confirm_token: CF },
+  foods_manage: { action: 'create', name: 'Toast', basis: 'per_serving', nutrients: { energy_kcal: 80 } },
+  recipes_manage: { action: 'update', recipe_id: U1 },
+  exercises_manage: { action: 'update', exercise_id: U1, grip: 'pronated' },
+  workouts_query: { action: 'exercise_history', exercise_id: U1, exercise_name: 'Reverse Nordic Curl' },
 };
 
 describe('tool catalogue', () => {
-  it('has exactly the 20 documented tools', () => {
-    expect(TOOL_NAMES).toHaveLength(20);
+  it('has exactly the 24 documented tools', () => {
+    expect(TOOL_NAMES).toHaveLength(24);
     expect(Object.keys(TOOLS).sort()).toEqual([...TOOL_NAMES].sort());
-    expect(listToolDescriptors()).toHaveLength(20);
+    expect(listToolDescriptors()).toHaveLength(24);
   });
 
   it('defines exactly 9 scopes and 20 error codes', () => {
@@ -143,6 +151,41 @@ describe('tool catalogue', () => {
     expect(d.foods_search.inputSchema.oneOf).toEqual([{ required: ['query'] }, { required: ['barcode'] }]);
     expect(d.workout_start.inputSchema.oneOf).toHaveLength(3);
     expect(d.body_metrics_log.inputSchema.oneOf).toHaveLength(3);
+  });
+
+  it('uses server-side conditional validation for management actions and meal recipe references', () => {
+    const descriptors = getToolDescriptors();
+    for (const name of ['foods_manage', 'recipes_manage', 'exercises_manage', 'workouts_query'] as const) {
+      expect(JSON.stringify(descriptors[name].inputSchema)).not.toContain('"oneOf"');
+    }
+    const fromRecipe = { recipe_id: U1, quantity: 1, unit: 'serving' };
+    expect(parseToolInput('meals_preview_log', { items: [fromRecipe] }).success).toBe(true);
+    expect(parseToolInput('meals_preview_log', { items: [{ ...fromRecipe, food_id: U2 }] }).success).toBe(false);
+    expect(parseToolInput('training_program_manage', { action: 'duplicate', template_id: U1 }).success).toBe(true);
+  });
+
+  it('resolves management scopes and risk tiers per action', () => {
+    const cases = [
+      ['foods_manage', 'recent', 'nutrition:read', 0],
+      ['foods_manage', 'list_custom', 'nutrition:read', 0],
+      ['foods_manage', 'create', 'nutrition:write', 1],
+      ['foods_manage', 'update', 'nutrition:write', 2],
+      ['foods_manage', 'archive', 'nutrition:write', 2],
+      ['recipes_manage', 'list', 'nutrition:read', 0],
+      ['recipes_manage', 'get', 'nutrition:read', 0],
+      ['recipes_manage', 'create', 'nutrition:write', 1],
+      ['recipes_manage', 'update', 'nutrition:write', 1],
+      ['recipes_manage', 'archive', 'nutrition:write', 2],
+      ['exercises_manage', 'get', 'training:read', 0],
+      ['exercises_manage', 'create', 'training:write', 1],
+      ['exercises_manage', 'add_variant', 'training:write', 1],
+      ['exercises_manage', 'update', 'training:write', 2],
+      ['workouts_query', 'exercise_history', 'training:read', 0],
+    ] as const;
+    for (const [name, action, scope, tier] of cases) {
+      expect(requiredScopesFor(name, { action }).allOf).toEqual([scope]);
+      expect(effectiveTier(TOOLS[name] as never, { action } as never, { channel: 'mcp' }, DEFAULT_POLICY_FACTS)).toBe(tier);
+    }
   });
 
   it('outputs validate both success and error envelopes', () => {

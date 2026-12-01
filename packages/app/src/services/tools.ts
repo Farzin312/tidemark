@@ -1,5 +1,5 @@
 /**
- * The 20-tool executor shared by the in-app agent (ToolDispatcherPort) and MCP (McpToolExecutorPort).
+ * The 24-tool executor shared by the in-app agent (ToolDispatcherPort) and MCP (McpToolExecutorPort).
  *
  * Policy (04 §4): every call is validated with the contracts zod schema, then the effective tier decides:
  *   Tier 0/1 → execute now · Tier 2 → before/after preview + confirm token (two-call protocol on MCP, confirm card in-app)
@@ -7,6 +7,11 @@
  * Every call is recorded in `tool_invocations`; writes are idempotent via `sync_idempotency_keys`.
  */
 import {
+  CustomExerciseInput,
+  CustomFoodInput,
+  ExerciseFields,
+  ExerciseVariantInput,
+  RecipeInput,
   effectiveTier,
   isToolName,
   parseToolInput,
@@ -47,8 +52,8 @@ import { getSettings } from './activity-settings-export';
 import { coachingProfileContext } from './coach-profile';
 import { getStreaks } from './streaks';
 import { deleteCardio, getCardioOverview, logCardio } from './cardio';
-import { aggregateTotals, loadMealEntries, normalizeFoodText } from './food-core';
-import { foodDetail, searchFoods } from './foods';
+import { aggregateTotals, loadMealEntries, sourceRefFromSnapshot } from './food-core';
+import { archiveCustomFood, createCustomFood, foodDetail, listCustomFoods, listFoodAliases, recentFoods, searchFoods, updateCustomFood, upsertFoodAlias } from './foods';
 import { createGoal, getGoalOverview } from './goals';
 import {
   createMealFromPrepared,
@@ -63,10 +68,12 @@ import {
 } from './nutrition';
 import { getProgressOverview, loadWeighIns, logMeasurement, voidMeasurement, weightTrends, computeTdee } from './progress';
 import { installProgramPreset, listProgramPresets } from './programs';
+import { archiveRecipe, createRecipe, getRecipe, listRecipes, updateRecipe } from './recipes';
 import {
-  archiveTemplate, createTemplate, deleteSets, finishWorkout, getActiveProgram, getSession, getTemplate,
-  getTrainingOverview, listTemplates, lockWorkoutTemplates, logSets, nextPlanned, searchExercises, startWorkout,
-  TemplateInput, updateTemplate, withTemplateUndo,
+  archiveTemplate, createCustomExercise, createExerciseVariant, createTemplate, deleteSets, duplicateTemplate,
+  exerciseHistory, finishWorkout, getActiveProgram, getActiveWorkout, getExercise, getSession, getTemplate, getTrainingOverview,
+  listTemplates, listWorkoutSessions, lockWorkoutTemplates, logSets, nextPlanned, searchExercises, startWorkout,
+  TemplateInput, updateCustomExercise, updateTemplate, withTemplateUndo,
 } from './training';
 
 export type ToolChannel = 'agent' | 'mcp';
@@ -140,6 +147,10 @@ export async function runTool(deps: AppDeps, ctx: ActorContext, name: string, ra
   }
   const input = parsed.data as Record<string, unknown>;
   const now = deps.now();
+  const { allOf, anyOf } = requiredScopesFor(name, input);
+  if (allOf.some((scope) => !scopeAllows(opts, scope)) || (anyOf.length > 0 && !anyOf.some((scope) => scopeAllows(opts, scope)))) {
+    return failure(new AppError('INSUFFICIENT_SCOPE', 'This action requires additional scopes', 403));
+  }
   try {
     if (name === 'foods_search') {
       const i = input as ToolInput<'foods_search'>;
@@ -222,7 +233,8 @@ async function dispatchInTx(deps: AppDeps, tx: UserTx, ctx: ActorContext, now: D
     return { ok: true, status: 'committed', tier, data: out.data, invocationId: pending.id, untrusted: isUntrusted(out.data) };
   }
 
-  const disposition = name === 'training_program_manage' && tier === 2 && opts.mode !== 'propose' ? 'confirm' : opts.mode
+  const managementTool = name === 'training_program_manage' || name === 'foods_manage' || name === 'recipes_manage' || name === 'exercises_manage';
+  const disposition = managementTool && tier === 2 && opts.mode !== 'propose' ? 'confirm' : opts.mode
     ? opts.mode === 'preview'
       ? 'confirm'
       : opts.mode === 'propose'
@@ -257,8 +269,8 @@ async function dispatchInTx(deps: AppDeps, tx: UserTx, ctx: ActorContext, now: D
       riskTier: tier,
       status: 'awaiting_confirmation',
       input: core,
-      // The audit input has a size cap. Preserve a large plan here so an in-app approval can replay it.
-      output: name === 'training_program_manage' && toolInvocationInputTooLarge(JSON.stringify(core))
+      // Preserve oversized management arguments so an in-app approval can replay them.
+      output: managementTool && opts.channel === 'agent' && toolInvocationInputTooLarge(JSON.stringify(core))
         ? { ...preview, confirm_args: core }
         : preview,
       previewTokenHash: tokenHash(confirmToken),
@@ -345,7 +357,7 @@ export async function decideInvocation(
     return { tool_invocation_id: inv.id, tool_name: inv.tool_name, status: 'rejected', result: null };
   }
   if (!isToolName(inv.tool_name)) throw Errors.internal('Unknown stored tool');
-  const storedArgs = inv.tool_name === 'training_program_manage' && inv.input_json.truncated === true
+  const storedArgs = inv.input_json.truncated === true
     ? inv.output_json?.confirm_args as Record<string, unknown> | undefined
     : inv.input_json;
   const reparsed = parseToolInput(inv.tool_name, { ...storedArgs, ...(TOOLS[inv.tool_name].isWrite ? { idempotency_key: `confirm-${inv.id.replace(/-/g, '')}` } : {}) });
@@ -383,6 +395,8 @@ async function applyProgramMutation(tx: UserTx, ctx: ActorContext, now: Date, i:
         drift_policy: i.drift_policy, catch_up_window_days: i.catch_up_window_days, activate: i.activate,
       }));
     }
+    case 'duplicate':
+      return duplicateTemplate(tx, ctx, now, templateId, { name: i.name, activate: i.activate });
     case 'update':
       return updateTemplate(tx, ctx, templateId, {
         name: i.name, description: i.description, schedule_mode: i.schedule_mode, cycle_span_days: i.cycle_span_days,
@@ -437,6 +451,24 @@ async function previewTool(deps: AppDeps, tx: UserTx, ctx: ActorContext, now: Da
         },
       };
     }
+    case 'foods_manage': {
+      const i = input as ToolInput<'foods_manage'>;
+      const before = i.food_id ? await foodDetail(tx, i.food_id) : null;
+      const { data } = await dryRun(tx, () => commitTool(deps, tx, ctx, now, name, input, opts, null));
+      return { action: i.action, diff: { before, after: data.food ?? { food_id: i.food_id, archived: data.archived } } };
+    }
+    case 'recipes_manage': {
+      const i = input as ToolInput<'recipes_manage'>;
+      const before = i.recipe_id ? await getRecipe(tx, i.recipe_id) : null;
+      const { data } = await dryRun(tx, () => commitTool(deps, tx, ctx, now, name, input, opts, null));
+      return { action: i.action, diff: { before, after: data.recipe ?? { recipe_id: i.recipe_id, archived: data.archived } } };
+    }
+    case 'exercises_manage': {
+      const i = input as ToolInput<'exercises_manage'>;
+      const before = i.exercise_id ? await getExercise(tx, i.exercise_id) : null;
+      const { data } = await dryRun(tx, () => commitTool(deps, tx, ctx, now, name, input, opts, null));
+      return { action: i.action, diff: { before, after: data.exercise ?? data.variant } };
+    }
     case 'meals_revise': {
       const i = input as ToolInput<'meals_revise'>;
       if (i.changes.some((c) => c.op === 'delete_entry')) {
@@ -490,6 +522,66 @@ async function commitTool(
   switch (name) {
     case 'foods_search':
       throw Errors.internal('foods_search runs outside the transaction');
+
+    case 'foods_manage': {
+      const { action, food_id, limit, idempotency_key: _key, confirm_token: _token, ...fields } = input as ToolInput<'foods_manage'>;
+      if (action === 'recent' || action === 'list_custom') {
+        const result = action === 'recent' ? await recentFoods(tx, limit) : await listCustomFoods(tx, limit);
+        return { data: { action, ...result } };
+      }
+      return once(async () => {
+        const food = action === 'create' ? await createCustomFood(tx, ctx, CustomFoodInput.parse(fields))
+          : action === 'update' ? await updateCustomFood(tx, ctx, food_id!, fields)
+          : await archiveCustomFood(tx, ctx, food_id!);
+        return {
+          data: { action, status: 'committed', food_id: food.id, ...('archived' in food ? { archived: true } : { food }) },
+          affected: [{ type: 'food', id: food.id }],
+        };
+      });
+    }
+
+    case 'recipes_manage': {
+      const { action, recipe_id, expected_version, idempotency_key: _key, confirm_token: _token, ...fields } = input as ToolInput<'recipes_manage'>;
+      if (action === 'list') return { data: { action, recipes: await listRecipes(tx) } };
+      if (action === 'get') return { data: { action, recipe: await getRecipe(tx, recipe_id!) } };
+      return once(async () => {
+        const recipe = action === 'create' ? await createRecipe(tx, ctx, RecipeInput.parse(fields))
+          : action === 'update' ? await updateRecipe(tx, ctx, recipe_id!, { ...fields, expected_version })
+          : await archiveRecipe(tx, ctx, recipe_id!);
+        return {
+          data: { action, status: 'committed', recipe_id: recipe.id, ...('archived' in recipe ? { archived: true } : { recipe }) },
+          affected: [{ type: 'recipe', id: recipe.id }],
+        };
+      });
+    }
+
+    case 'exercises_manage': {
+      const { action, exercise_id, idempotency_key: _key, confirm_token: _token, ...fields } = input as ToolInput<'exercises_manage'>;
+      if (action === 'get') return { data: { action, exercise: await getExercise(tx, exercise_id!) } };
+      return once(async () => {
+        if (action === 'add_variant') {
+          const { variant } = await createExerciseVariant(tx, ctx, exercise_id!, ExerciseVariantInput.strip().parse(fields));
+          return { data: { action, status: 'committed', exercise_id, variant }, affected: [{ type: 'exercise_variant', id: variant.id }] };
+        }
+        const patch = ExerciseFields.partial().strip().parse(fields);
+        const exercise = action === 'create'
+          ? await getExercise(tx, (await createCustomExercise(tx, ctx, CustomExerciseInput.parse(patch))).exercise.id)
+          : await updateCustomExercise(tx, ctx, exercise_id!, patch);
+        return {
+          data: { action, status: 'committed', exercise_id: exercise.id, exercise },
+          affected: [{ type: 'exercise', id: exercise.id }],
+        };
+      });
+    }
+
+    case 'workouts_query': {
+      const i = input as ToolInput<'workouts_query'>;
+      const { action } = i;
+      if (action === 'list') return { data: { action, sessions: await listWorkoutSessions(tx, i) } };
+      if (action === 'get') return { data: { action, session: await getSession(tx, i.session_id!) } };
+      if (action === 'active') return { data: { action, session: await getActiveWorkout(tx) } };
+      return { data: { action, ...await exerciseHistory(tx, i) } };
+    }
 
     case 'training_program_manage': {
       const i = input as ToolInput<'training_program_manage'>;
@@ -549,10 +641,7 @@ async function commitTool(
 
     case 'meals_preview_log': {
       const i = input as ToolInput<'meals_preview_log'>;
-      const prepared = await prepareSpecs(
-        tx,
-        i.items.map((it) => ({ food_id: it.food_id, text: it.text, quantity: it.quantity, unit: it.unit, preparation_state: it.preparation_state })),
-      );
+      const prepared = await prepareSpecs(tx, i.items);
       const profile = await getProfileInfo(tx);
       const when = await resolveWhen(tx, profile, now, { logged_date: i.logged_date, logged_at: i.logged_at, meal_slot: i.meal_slot });
       const byIndex = new Map(prepared.unresolved.map((u) => [u.item_index, u]));
@@ -567,6 +656,7 @@ async function commitTool(
           };
         }
         const it = prepared.items[p++]!;
+        const source = sourceRefFromSnapshot(it.snapshot);
         return {
           item_index: idx,
           resolution: 'resolved' as const,
@@ -580,6 +670,7 @@ async function commitTool(
           confidence: it.confidence ?? 1,
           assumptions: it.assumptions,
           nutrients: totalsOf([it]),
+          ...(source ? { source } : {}),
         };
       });
       const warnings: Warning[] = [];
@@ -623,7 +714,7 @@ async function commitTool(
           const pick = picks.get(idx);
           return pick
             ? { food_id: pick, quantity: it.quantity, unit: it.unit, preparation_state: it.preparation_state }
-            : { food_id: it.food_id, text: it.text, quantity: it.quantity, unit: it.unit, preparation_state: it.preparation_state };
+            : it;
         });
         const prepared = await prepareSpecs(tx, specs);
         if (prepared.unresolved.length) {
@@ -1004,15 +1095,14 @@ async function commitTool(
         };
       }
       if (i.action === 'list_aliases') {
-        const r = await tx.query<{ alias_text: string; food_id: string; name: string; default_grams: string | null; default_preparation_state: string | null }>(
-          `SELECT a.alias_text, a.food_id, f.name, a.default_grams, a.default_preparation_state FROM user_food_aliases a JOIN foods f ON f.id = a.food_id
-            WHERE a.user_id = $1 ORDER BY a.use_count DESC, a.alias_text LIMIT 200`,
-          [tx.userId],
-        );
+        const aliases = await listFoodAliases(tx);
         return {
           data: {
             status: 'ok',
-            aliases: r.rows.map((a) => ({ alias: a.alias_text, food_id: a.food_id, food_name: a.name, default_grams: toNum(a.default_grams), preparation_state: a.default_preparation_state as never })),
+            aliases: aliases.slice(0, 200).map((a) => ({
+              alias: a.alias_text, food_id: a.food_id, food_name: a.food_name,
+              default_grams: a.default_grams, preparation_state: a.default_preparation_state,
+            })),
           },
         };
       }
@@ -1031,15 +1121,9 @@ async function commitTool(
       }
       // propose_alias (agent: Tier 1 after an explicit "remember that…"; MCP proposals are approved via decideInvocation)
       return once(async () => {
-        const norm = normalizeFoodText(i.alias!);
-        await tx.query(
-          `INSERT INTO user_food_aliases (user_id, alias_text, alias_normalized, food_id, default_grams, default_preparation_state, origin, confirmed_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, now())
-           ON CONFLICT (user_id, alias_normalized) DO UPDATE SET food_id = EXCLUDED.food_id, default_grams = EXCLUDED.default_grams,
-             default_preparation_state = EXCLUDED.default_preparation_state, confirmed_at = now()`,
-          [tx.userId, i.alias, norm, i.food_id, i.default_grams ?? null, i.default_preparation_state ?? null, ctx.channel === 'mcp' ? 'mcp_confirmed' : ctx.channel === 'agent' ? 'agent_confirmed' : 'manual'],
-        );
-        await audit(tx, ctx, { action: 'food_alias.confirm', entityType: 'food', entityId: i.food_id ?? null, metadata: { alias: i.alias } });
+        await upsertFoodAlias(tx, ctx, {
+          alias: i.alias!, food_id: i.food_id!, default_grams: i.default_grams, default_preparation_state: i.default_preparation_state,
+        });
         return { data: { status: 'committed', aliases: [{ alias: i.alias!, food_id: i.food_id!, default_grams: i.default_grams ?? null, preparation_state: i.default_preparation_state ?? null }] } };
       });
     }

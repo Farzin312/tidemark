@@ -309,14 +309,49 @@ export interface HydrationUpdateInput {
   target_ml?: number;
 }
 
+/**
+ * Custom food. Two accepted shapes: the original per-100 g form (`per_100g` + `serving.gram_weight`), or the
+ * basis form (`basis` + `nutrients` + `serving.grams`) used by quick estimates, where the server scales a
+ * per-serving entry to 100 g. In both, `null` = unknown — never coerced to 0.
+ */
 export interface CustomFoodInput {
   name: string;
   brand?: string;
   barcode_gtin?: string;
+  barcode?: string | null;
   preparation_state: PrepState;
   /** null = unknown; never coerced to 0. */
-  per_100g: Record<string, number | null>;
-  serving?: { label: string; gram_weight: number };
+  per_100g?: Record<string, number | null>;
+  basis?: 'per_100g' | 'per_serving';
+  /** Values on `basis`; null = unknown. */
+  nutrients?: Record<string, number | null>;
+  serving?: { label: string; gram_weight?: number; grams?: number; unit_key?: string };
+  /** A guess rather than a label or lab value; stored as `verification: 'unverified'`. */
+  is_estimated?: boolean;
+  source_note?: string;
+  /** Shortcut phrase saved with the food so the next log matches it at once. */
+  alias?: string;
+}
+
+/** A saved shortcut phrase ("my coffee") pointing at a food or recipe, with an optional default weight. */
+export interface FoodAliasDto {
+  id: string;
+  alias_text: string;
+  food_id: string;
+  food_name: string;
+  food_kind: 'generic' | 'branded' | 'recipe' | 'user_custom';
+  recipe_id: string | null;
+  default_grams: number | null;
+  default_preparation_state: PrepState | null;
+  use_count: number;
+  last_used_at: string | null;
+}
+
+export interface FoodAliasInput {
+  alias: string;
+  food_id: string;
+  default_grams?: number | null;
+  default_preparation_state?: PrepState | null;
 }
 
 export interface RecipeInput {
@@ -1124,8 +1159,17 @@ export const api = {
     ) => asList<FoodSearchResult>(await request<unknown>('GET', '/foods', { query: params, signal })),
     /** Foods this user logged most recently, newest first. */
     recent: async (limit = 20, signal?: AbortSignal) => asList<FoodSearchResult>(await request<unknown>('GET', '/foods/recent', { query: { limit }, signal })),
-    get: (id: string) => request<FoodDetailDto>('GET', `/foods/${id}`),
+    get: (id: string) => request<FoodDetailDto>('GET', `/foods/${encodeURIComponent(id)}`),
     create: (food: CustomFoodInput) => request<FoodDetailDto>('POST', '/foods', { body: food }),
+    /** Edit one of this user's custom foods. */
+    update: (id: string, patch: Partial<CustomFoodInput>) => request<FoodDetailDto>('PATCH', `/foods/${encodeURIComponent(id)}`, { body: patch }),
+    /** Soft-archive one of this user's custom foods; logged meals keep their values. */
+    archive: (id: string) => request<{ archived: true; food_id: string }>('DELETE', `/foods/${encodeURIComponent(id)}`),
+    aliases: {
+      list: async (signal?: AbortSignal) => asList<FoodAliasDto>(await request<unknown>('GET', '/foods/aliases', { signal }), 'aliases'),
+      upsert: (input: FoodAliasInput) => request<{ alias: FoodAliasDto }>('POST', '/foods/aliases', { body: input }),
+      remove: (id: string) => request<{ deleted: boolean; id: string }>('DELETE', `/foods/aliases/${encodeURIComponent(id)}`),
+    },
   },
 
   recipes: {

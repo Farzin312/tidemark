@@ -236,7 +236,7 @@ export async function prepareSpecs(
     );
     for (const r of rows) if (r.food_id) recipeFood.set(r.id, r.food_id);
   }
-  const foods = await loadFoods(tx, [...directIds, ...recipeFood.values()]);
+  const foods = await loadFoods(tx, [...directIds, ...recipeFood.values()], false);
   for (const [index, spec] of specs.entries()) {
     let food: FoodRecord | undefined;
     let method: ResolutionMethod = 'manual_pick';
@@ -270,7 +270,7 @@ export async function prepareSpecs(
       food = resolved.food;
       method = resolved.method;
       confidence = resolved.confidence;
-      if (resolved.aliasDefaultGrams !== null && ['serving', 'portion', 'x', 'usual', ''].includes(unit.toLowerCase())) {
+      if (resolved.method === 'user_alias' && resolved.aliasDefaultGrams !== null && ['serving', 'default', 'portion', 'x', 'usual', ''].includes(unit.toLowerCase())) {
         quantity = round(spec.quantity * resolved.aliasDefaultGrams, 2);
         unit = 'g';
         assumptions.push(`Used your saved portion for "${spec.text}" (${resolved.aliasDefaultGrams} g)`);
@@ -288,10 +288,6 @@ export async function prepareSpecs(
     const prepared = prepareFromFood(food, portions, quantity, unit, method, confidence);
     prepared.quantity = spec.quantity;
     prepared.unit = spec.unit;
-    if (unit === 'g' && spec.unit !== 'g') {
-      prepared.quantity = spec.quantity;
-      prepared.unit = spec.unit;
-    }
     prepared.assumptions.push(...assumptions);
     items.push(prepared);
   }

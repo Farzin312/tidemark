@@ -4,6 +4,7 @@
  * food detail (FoodDetailDto) and custom-food creation.
  */
 import { z } from 'zod/v4';
+import { CustomFoodInput, CustomFoodPatchInput, FoodAliasInput } from '@cadence/contracts';
 import type { FoodDetailDto, FoodPortionDto, FoodSearchResult as FoodSearchResultS, PrepState, Warning } from '@cadence/contracts';
 import { energyCrossCheck, NUTRIENT_REGISTRY, type NutrientCode } from '@cadence/domain';
 import type { SystemTx, UserTx } from '@cadence/db';
@@ -24,6 +25,8 @@ import {
   sourceRefFromFood,
   type CoreCode,
   type FoodRecord,
+  type MicroValue,
+  type Per100,
 } from './food-core';
 
 type FoodSearchResultT = z.infer<typeof FoodSearchResultS>;
@@ -120,14 +123,20 @@ export interface ResolvedText {
 export async function resolveFoodText(tx: UserTx, text: string, prepState?: PrepState | null): Promise<ResolvedText | null> {
   const normalized = normalizeFoodText(text);
   if (!normalized) return null;
-  const alias = await tx.query<{ food_id: string; default_grams: string | null; id: string }>(
-    `SELECT id, food_id, default_grams FROM user_food_aliases WHERE user_id = $1 AND alias_normalized = $2`,
+  const alias = await tx.query<{ food_id: string; default_grams: string | null; default_preparation_state: PrepState | null; id: string }>(
+    `SELECT a.id, a.food_id, a.default_grams, a.default_preparation_state
+       FROM user_food_aliases a JOIN foods f ON f.id = a.food_id AND f.archived_at IS NULL
+      WHERE a.user_id = $1 AND a.alias_normalized = $2 AND (f.user_id IS NULL OR f.user_id = $1)`,
     [tx.userId, normalized],
   );
   const a = alias.rows[0];
   if (a) {
-    const food = (await loadFoods(tx, [a.food_id])).get(a.food_id);
-    if (food) {
+    const target = (await loadFoods(tx, [a.food_id], false)).get(a.food_id);
+    if (target) {
+      const state = prepState ?? a.default_preparation_state;
+      const food = state && state !== target.preparationState && target.kind !== 'recipe'
+        ? (await findStateSibling(tx, target, state)) ?? target
+        : target;
       await tx.query(`UPDATE user_food_aliases SET use_count = use_count + 1, last_used_at = now() WHERE id = $1 AND user_id = $2`, [a.id, tx.userId]);
       return { food, method: 'user_alias', confidence: 0.98, aliasDefaultGrams: a.default_grams === null ? null : Number(a.default_grams), candidates: [{ food, score: 1 }], ambiguous: false };
     }
@@ -179,6 +188,7 @@ function toSearchHit(food: FoodRecord, score: number, method: FoodSearchResultT[
     kind: food.kind,
     preparation_state: food.preparationState as PrepState,
     verification: food.verification as FoodSearchResultT['verification'],
+    ...(food.kind === 'user_custom' ? { is_estimated: food.derivation === 'imputed' } : {}),
     source: sourceRefFromFood(food),
     per_100g: {
       energy_kcal: food.per100.energy_kcal,
@@ -231,7 +241,7 @@ async function searchLocal(tx: UserTx, q: FoodSearchQuery): Promise<FoodSearchHi
     `SELECT food_id, alias_text FROM user_food_aliases WHERE user_id = $1 AND (alias_normalized = $2 OR alias_normalized % $2) ORDER BY similarity(alias_normalized, $2) DESC LIMIT 3`,
     [tx.userId, normalizeFoodText(text)],
   );
-  const aliasFoods = await loadFoods(tx, alias.rows.map((r) => r.food_id));
+  const aliasFoods = await loadFoods(tx, alias.rows.map((r) => r.food_id), false);
   const ranked = await rankFoods(tx, text, { limit: q.limit, prepState: q.preparation_state ?? detectPrepState(text), ...(q.sources ? { sources: q.sources } : {}) });
   const portions = await loadPortions(tx, [...aliasFoods.keys(), ...ranked.map((r) => r.food.id)]);
   const defaultOf = (id: string) => {
@@ -368,7 +378,7 @@ export async function foodDetail(tx: UserTx, foodId: string): Promise<FoodDetail
   const food = await loadFood(tx, foodId);
   const portions = (await loadPortions(tx, [foodId])).get(foodId) ?? [];
   const lineage = await tx.query<{ source_type: FoodRecord['source']['sourceType']; external_id: string | null; license: 'cc0' | 'odbl' | 'user'; source_version: string; fetched_at: Date; attribution_text: string }>(
-    `SELECT source_type, external_id, license, source_version, fetched_at, attribution_text FROM food_sources WHERE food_id = $1 AND (user_id IS NULL OR user_id = $2) ORDER BY fetched_at DESC`,
+    `SELECT source_type, external_id, license, source_version, fetched_at, attribution_text FROM food_sources WHERE food_id = $1 AND (user_id IS NULL OR user_id = $2) ORDER BY fetched_at DESC, id DESC`,
     [foodId, tx.userId],
   );
   const aliases = await tx.query<{ id: string; alias_text: string; default_grams: string | null }>(
@@ -413,6 +423,7 @@ export async function foodDetail(tx: UserTx, foodId: string): Promise<FoodDetail
     cooking_method: food.cookingMethod,
     barcode_gtin: food.barcode,
     verification: food.verification as FoodDetailDto['verification'],
+    ...(food.kind === 'user_custom' ? { is_estimated: food.derivation === 'imputed' } : {}),
     is_owned_by_user: food.userId === tx.userId,
     recipe_id: recipe,
     basis: food.basis,
@@ -449,78 +460,209 @@ export async function foodDetail(tx: UserTx, foodId: string): Promise<FoodDetail
 
 // ─────────────────────────────────────────── custom foods
 
-const NullableNutrient = z.number().min(0).max(100000).nullable().optional();
-
-export const CustomFoodInput = z.object({
-  name: z.string().trim().min(1).max(300),
-  brand: z.string().trim().max(200).nullable().optional(),
-  preparation_state: z.enum(['raw', 'cooked', 'dry', 'as_packaged', 'prepared', 'unspecified']).default('unspecified'),
-  barcode: z.string().regex(/^[0-9]{8,14}$/).nullable().optional(),
-  basis: z.enum(['per_100g', 'per_serving']).default('per_100g'),
-  serving: z
-    .object({ label: z.string().trim().min(1).max(120), unit_key: z.string().regex(/^[a-z_]{1,32}$/).default('serving'), grams: z.number().gt(0).max(10000) })
-    .optional(),
-  nutrients: z.object(Object.fromEntries(CORE_CODES.map((c) => [c, NullableNutrient])) as Record<CoreCode, typeof NullableNutrient>),
-  micronutrients: z.record(z.string().regex(/^[a-z][a-z0-9_]{1,40}$/), z.object({ amount: z.number().min(0).nullable(), unit: z.enum(['g', 'mg', 'ug', 'µg']) })).optional(),
-  alias: z.string().trim().min(1).max(120).optional(),
-});
+export { CustomFoodInput, CustomFoodPatchInput, FoodAliasInput };
 export type CustomFoodInput = z.infer<typeof CustomFoodInput>;
+type CustomFoodPatch = z.infer<typeof CustomFoodPatchInput>;
+type FoodAliasInput = z.infer<typeof FoodAliasInput>;
 
-export async function createCustomFood(tx: UserTx, ctx: ActorContext, input: CustomFoodInput): Promise<FoodDetailDto> {
-  if (input.basis === 'per_serving' && !input.serving) throw Errors.validation('serving.grams is required when basis = per_serving', 'serving');
-  const factor = input.basis === 'per_serving' ? 100 / input.serving!.grams : 1;
-  const per100: Record<string, number | null> = {};
-  for (const c of CORE_CODES) {
-    const v = input.nutrients[c];
-    per100[c] = v === null || v === undefined ? null : round(v * factor, 4);
+const USER_ATTRIBUTION = 'Entered by the user';
+const ESTIMATED_ATTRIBUTION = 'Estimated entry (unverified)';
+const ESTIMATED_NOTE_PREFIX = 'Estimated entry — ';
+const USER_NOTE_PREFIX = 'Entered by the user — ';
+
+function customFoodNote(food: FoodRecord): string | null {
+  const prefix = food.derivation === 'imputed' ? ESTIMATED_NOTE_PREFIX : USER_NOTE_PREFIX;
+  return food.source.attribution.startsWith(prefix) ? food.source.attribution.slice(prefix.length) : null;
+}
+
+async function writeCustomFoodProfile(tx: UserTx, foodId: string, input: CustomFoodPatch, current?: FoodRecord) {
+  if (input.basis === 'per_serving' && !input.serving) {
+    throw Errors.validation('serving.grams is required when basis = per_serving', 'serving');
   }
-  const missing = CORE_CODES.filter((c) => per100[c] === null);
+  const factor = input.basis === 'per_serving' ? 100 / input.serving!.grams : 1;
+  const per100 = {} as Per100;
+  for (const code of CORE_CODES) {
+    const value = input.nutrients?.[code];
+    per100[code] = value === undefined ? current?.per100[code] ?? null : value === null ? null : round(value * factor, 4);
+  }
+  const estimated = input.is_estimated ?? (current?.derivation === 'imputed');
+  const sourceNote = input.source_note === undefined && current ? customFoodNote(current) : input.source_note;
+  const attribution = estimated
+    ? sourceNote ? ESTIMATED_NOTE_PREFIX + sourceNote : ESTIMATED_ATTRIBUTION
+    : sourceNote ? USER_NOTE_PREFIX + sourceNote : USER_ATTRIBUTION;
+  const micros: Record<string, MicroValue> = {};
+  for (const [code, micro] of Object.entries(input.micronutrients ?? {})) {
+    micros[code] = { amount: micro.amount === null ? null : round(micro.amount * factor, 4), unit: micro.unit === 'µg' ? 'ug' : micro.unit };
+  }
+  const micronutrients = Object.fromEntries(Object.entries({ ...current?.micros, ...micros }).map(([code, micro]) => [
+    code, { ...micro, state: micro.amount === null ? 'unknown' : estimated ? 'estimated' : 'known' },
+  ]));
+  const missing = CORE_CODES.filter((code) => per100[code] === null);
   const coreKnown = CORE_CODES.length - missing.length;
   const pct = round((coreKnown / CORE_CODES.length) * 100, 2);
-  const micros: Record<string, { amount: number | null; unit: string }> = {};
-  for (const [k, m] of Object.entries(input.micronutrients ?? {})) micros[k] = { amount: m.amount === null ? null : round(m.amount * factor, 4), unit: m.unit === 'µg' ? 'ug' : m.unit };
-  const foodId = uuidv7();
   const sourceId = uuidv7();
   await tx.query(
-    `INSERT INTO foods (id, user_id, kind, name, brand_name, search_text, preparation_state, barcode_gtin, verification, primary_source_id)
-     VALUES ($1, $2, 'user_custom', $3, $4, $5, $6, $7, 'user', $8)`,
-    [foodId, tx.userId, input.name, input.brand ?? null, normalizeFoodText(`${input.name} ${input.brand ?? ''}`), input.preparation_state, input.barcode ?? null, sourceId],
-  );
-  await tx.query(
     `INSERT INTO food_sources (id, food_id, user_id, source_type, license, source_version, fetched_at, attribution_text)
-     VALUES ($1, $2, $3, 'user_entry', 'user', 'user@v1', now(), 'Entered by the user')`,
-    [sourceId, foodId, tx.userId],
+     VALUES ($1, $2, $3, 'user_entry', 'user', 'user@v1', now(), $4)`,
+    [sourceId, foodId, tx.userId, attribution],
   );
+  if (current) {
+    await tx.query('UPDATE food_nutrients SET is_current = false WHERE food_id = $1 AND is_current', [foodId]);
+    await tx.query("UPDATE food_sources SET status = 'superseded' WHERE id = $1 AND user_id = $2", [current.source.sourceId, tx.userId]);
+  }
   await tx.query(
-    `INSERT INTO food_nutrients (food_id, food_source_id, basis, ${CORE_CODES.join(', ')}, energy_derivation, micronutrients, completeness_json, completeness_core_pct, derivation)
-     VALUES ($1, $2, 'per_100g', ${CORE_CODES.map((_, i) => `$${i + 3}`).join(', ')}, $${CORE_CODES.length + 3}, $${CORE_CODES.length + 4}::jsonb, $${CORE_CODES.length + 5}::jsonb, $${CORE_CODES.length + 6}, 'user')`,
+    `INSERT INTO food_nutrients
+       (food_id, food_source_id, basis, energy_derivation, micronutrients, completeness_json,
+        completeness_core_pct, derivation, estimated_core_codes, ${CORE_CODES.join(', ')})
+     VALUES ($1, $2, 'per_100g', $3, $4::jsonb, $5::jsonb, $6, $7, $8, ${CORE_CODES.map((_, i) => `$${i + 9}`).join(', ')})`,
     [
-      foodId,
-      sourceId,
-      ...CORE_CODES.map((c) => per100[c]),
-      per100.energy_kcal === null ? null : 'label',
-      JSON.stringify(micros),
+      foodId, sourceId, per100.energy_kcal === null ? null : estimated ? 'calculated' : 'label',
+      JSON.stringify(micronutrients),
       JSON.stringify({ core_known: coreKnown, core_total: CORE_CODES.length, core_pct: pct, missing }),
-      pct,
+      pct, estimated ? 'imputed' : 'user', estimated ? CORE_CODES.filter((code) => per100[code] !== null) : [],
+      ...CORE_CODES.map((code) => per100[code]),
     ],
   );
-  if (input.serving) {
-    await tx.query(
-      `INSERT INTO food_portions (food_id, food_source_id, user_id, label, unit_key, unit_quantity, gram_weight, preparation_state, is_default, source, sort_order)
-       VALUES ($1, $2, $3, $4, $5, 1, $6, $7, false, 'user', 0)`,
-      [foodId, sourceId, tx.userId, input.serving.label, input.serving.unit_key, input.serving.grams, input.preparation_state],
-    );
-  }
+  return { sourceId, verification: estimated ? 'unverified' : 'user' };
+}
+
+export async function writeUserFoodServing(tx: UserTx, foodId: string, sourceId: string, serving: NonNullable<CustomFoodInput['serving']>, state: PrepState) {
+  await tx.query(
+    `INSERT INTO food_portions
+       (food_id, food_source_id, user_id, label, unit_key, unit_quantity, gram_weight, preparation_state, is_default, source, sort_order)
+     VALUES ($1, $2, $3, $4, $5, 1, $6, $7, true, 'user', 0)`,
+    [foodId, sourceId, tx.userId, serving.label, serving.unit_key, serving.grams, state],
+  );
+}
+
+export async function createCustomFood(tx: UserTx, ctx: ActorContext, input: CustomFoodInput): Promise<FoodDetailDto> {
+  const foodId = uuidv7();
+  await tx.query(
+    `INSERT INTO foods (id, user_id, kind, name, brand_name, search_text, preparation_state, barcode_gtin)
+     VALUES ($1, $2, 'user_custom', $3, $4, $5, $6, $7)`,
+    [foodId, tx.userId, input.name, input.brand ?? null, normalizeFoodText(`${input.name} ${input.brand ?? ''}`), input.preparation_state, input.barcode ?? null],
+  );
+  const { sourceId, verification } = await writeCustomFoodProfile(tx, foodId, input);
+  await tx.query('UPDATE foods SET verification = $3, primary_source_id = $4 WHERE id = $1 AND user_id = $2', [foodId, tx.userId, verification, sourceId]);
+  if (input.serving) await writeUserFoodServing(tx, foodId, sourceId, input.serving, input.preparation_state);
   if (input.alias) {
-    await tx.query(
-      `INSERT INTO user_food_aliases (user_id, alias_text, alias_normalized, food_id, default_grams, default_preparation_state, origin, confirmed_at)
-       VALUES ($1, $2, $3, $4, $5, $6, 'manual', now())
-       ON CONFLICT (user_id, alias_normalized) DO UPDATE SET food_id = EXCLUDED.food_id, default_grams = EXCLUDED.default_grams`,
-      [tx.userId, input.alias, normalizeFoodText(input.alias), foodId, input.serving?.grams ?? null, input.preparation_state],
-    );
+    await upsertFoodAlias(tx, ctx, { alias: input.alias, food_id: foodId, default_grams: input.serving?.grams, default_preparation_state: input.preparation_state });
   }
   await audit(tx, ctx, { action: 'food.created', entityType: 'food', entityId: foodId, metadata: { name: input.name } });
   return foodDetail(tx, foodId);
+}
+
+export async function listCustomFoods(tx: UserTx, limit = 50): Promise<FoodSearchResponse> {
+  const { rows } = await tx.query<{ id: string }>(
+    `SELECT id FROM foods WHERE user_id = $1 AND kind = 'user_custom' AND archived_at IS NULL ORDER BY updated_at DESC, id DESC LIMIT $2`,
+    [tx.userId, limit],
+  );
+  const ids = rows.map((row) => row.id);
+  const foods = await loadFoods(tx, ids, false);
+  const portions = await loadPortions(tx, ids);
+  const results = ids.flatMap((id) => {
+    const food = foods.get(id);
+    if (!food) return [];
+    const serving = portions.get(id)?.find((portion) => portion.isDefault);
+    return [toSearchHit(food, 1, 'recent', tx.userId, serving ? { label: serving.label, grams: serving.gramWeight } : null)];
+  });
+  return { results, warnings: [], offline: false };
+}
+
+export async function updateCustomFood(tx: UserTx, ctx: ActorContext, foodId: string, patch: CustomFoodPatch): Promise<FoodDetailDto> {
+  const owned = await tx.query(
+    `SELECT id FROM foods WHERE id = $1 AND user_id = $2 AND kind = 'user_custom' AND archived_at IS NULL FOR UPDATE`,
+    [foodId, tx.userId],
+  );
+  if (!owned.rowCount) throw Errors.notFound('Custom food');
+  const current = await loadFood(tx, foodId);
+  const portions = (await loadPortions(tx, [foodId])).get(foodId) ?? [];
+  const existingServing = portions.find((portion) => portion.isDefault) ?? portions[0];
+  const serving = patch.serving ?? (existingServing && {
+    label: existingServing.label, unit_key: existingServing.unitKey, grams: existingServing.gramWeight,
+  });
+  const name = patch.name ?? current.name;
+  const brand = patch.brand === undefined ? current.brand : patch.brand;
+  const state = patch.preparation_state ?? (current.preparationState as PrepState);
+  const { sourceId, verification } = await writeCustomFoodProfile(tx, foodId, { ...patch, serving }, current);
+  await tx.query(
+    `UPDATE foods SET name = $3, brand_name = $4, search_text = $5, preparation_state = $6,
+        barcode_gtin = $7, verification = $8, primary_source_id = $9 WHERE id = $1 AND user_id = $2`,
+    [foodId, tx.userId, name, brand, normalizeFoodText(`${name} ${brand ?? ''}`), state,
+      patch.barcode === undefined ? current.barcode : patch.barcode, verification, sourceId],
+  );
+  if (serving) await writeUserFoodServing(tx, foodId, sourceId, serving, state);
+  if (patch.alias) {
+    await upsertFoodAlias(tx, ctx, { alias: patch.alias, food_id: foodId, default_grams: serving?.grams, default_preparation_state: state });
+  }
+  await audit(tx, ctx, { action: 'food.updated', entityType: 'food', entityId: foodId });
+  return foodDetail(tx, foodId);
+}
+
+export async function archiveCustomFood(tx: UserTx, ctx: ActorContext, foodId: string) {
+  const updated = await tx.query(
+    `UPDATE foods SET archived_at = now() WHERE id = $1 AND user_id = $2 AND kind = 'user_custom' AND archived_at IS NULL`, [foodId, tx.userId],
+  );
+  if (!updated.rowCount) throw Errors.notFound('Custom food');
+  await audit(tx, ctx, { action: 'food.archived', entityType: 'food', entityId: foodId });
+  return { id: foodId, archived: true as const };
+}
+
+interface FoodAliasRow {
+  id: string;
+  alias_text: string;
+  food_id: string;
+  food_name: string;
+  food_kind: FoodRecord['kind'];
+  recipe_id: string | null;
+  default_grams: string | null;
+  default_preparation_state: PrepState | null;
+  use_count: number;
+  last_used_at: Date | null;
+}
+
+async function foodAliases(tx: UserTx, id?: string) {
+  const { rows } = await tx.query<FoodAliasRow>(
+    `SELECT a.id, a.alias_text, a.food_id, f.name AS food_name, f.kind AS food_kind, f.recipe_id,
+            a.default_grams, a.default_preparation_state, a.use_count, a.last_used_at
+       FROM user_food_aliases a JOIN foods f ON f.id = a.food_id AND (f.user_id IS NULL OR f.user_id = a.user_id)
+      WHERE a.user_id = $1 AND ($2::uuid IS NULL OR a.id = $2)
+      ORDER BY a.use_count DESC, a.alias_text, a.id`, [tx.userId, id ?? null],
+  );
+  return rows.map((row) => ({ ...row, default_grams: row.default_grams === null ? null : Number(row.default_grams), last_used_at: row.last_used_at?.toISOString() ?? null }));
+}
+
+export function listFoodAliases(tx: UserTx) {
+  return foodAliases(tx);
+}
+
+export async function upsertFoodAlias(tx: UserTx, ctx: ActorContext, input: FoodAliasInput) {
+  const normalized = normalizeFoodText(input.alias);
+  if (!normalized || normalized.length > 120) throw Errors.validation('Alias must normalize to 1–120 characters', 'alias');
+  const origin = ctx.channel === 'mcp' ? 'mcp_confirmed' : ctx.channel === 'agent' ? 'agent_confirmed' : 'manual';
+  const { rows } = await tx.query<{ id: string }>(
+    `INSERT INTO user_food_aliases
+       (user_id, alias_text, alias_normalized, food_id, default_grams, default_preparation_state, origin, confirmed_at)
+     SELECT $1, $2, $3, f.id, $5, $6, $7, now()
+       FROM foods f WHERE f.id = $4 AND (f.user_id IS NULL OR f.user_id = $1) AND f.archived_at IS NULL
+     ON CONFLICT (user_id, alias_normalized) DO UPDATE SET
+       alias_text = EXCLUDED.alias_text, food_id = EXCLUDED.food_id, default_grams = EXCLUDED.default_grams,
+       default_preparation_state = EXCLUDED.default_preparation_state, default_portion_id = NULL,
+       origin = EXCLUDED.origin, confirmed_at = now()
+     RETURNING id`,
+    [tx.userId, input.alias, normalized, input.food_id, input.default_grams ?? null, input.default_preparation_state ?? null, origin],
+  );
+  const row = rows[0];
+  if (!row) throw Errors.notFound('Food');
+  await audit(tx, ctx, { action: 'food_alias.confirm', entityType: 'food', entityId: input.food_id, metadata: { alias: input.alias } });
+  return (await foodAliases(tx, row.id))[0]!;
+}
+
+export async function deleteFoodAlias(tx: UserTx, ctx: ActorContext, aliasId: string) {
+  const deleted = await tx.query('DELETE FROM user_food_aliases WHERE id = $1 AND user_id = $2', [aliasId, tx.userId]);
+  if (!deleted.rowCount) throw Errors.notFound('Food alias');
+  await audit(tx, ctx, { action: 'food_alias.delete', entityType: 'food_alias', entityId: aliasId });
+  return { id: aliasId, deleted: true as const };
 }
 
 export function micronutrientUnit(code: string, fallback: string): string {

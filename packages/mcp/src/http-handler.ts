@@ -12,6 +12,7 @@ export interface McpHttpHandlerOptions {
   oauth: OAuthService;
   executor: McpToolExecutorPort;
   catalog?: readonly McpToolDescriptor[];
+  instructions?: string;
   /** Allowed `Origin` values (DNS-rebinding defence). Default: the Tidemark public origin only. */
   allowedOrigins?: readonly string[];
   /** Per-token limits: 120 req/min overall, 30 writes/min, 10 `meals_preview_log`/min (04 §2.3 step 9). */
@@ -156,7 +157,7 @@ export function createMcpHttpHandler(opts: McpHttpHandlerOptions): McpHttpHandle
   }
 
   async function dispatchStateless(req: Request, body: unknown, principal: McpPrincipal, sessionId: string | null): Promise<Response> {
-    const server = createCadenceMcpServer({ executor: opts.executor, catalog });
+    const server = createCadenceMcpServer({ executor: opts.executor, catalog, ...(opts.instructions !== undefined ? { instructions: opts.instructions } : {}) });
     const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
     let transportRequest = req;
     if (sessionId) {
@@ -252,7 +253,7 @@ export function createMcpHttpHandler(opts: McpHttpHandlerOptions): McpHttpHandle
 
     const initVersion = msgs.find((m) => m.method === 'initialize')?.params?.protocolVersion;
     let createdSid: string | null = null;
-    const server = createCadenceMcpServer({ executor: opts.executor, catalog });
+    const server = createCadenceMcpServer({ executor: opts.executor, catalog, ...(opts.instructions !== undefined ? { instructions: opts.instructions } : {}) });
     const transport: WebStandardStreamableHTTPServerTransport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: () => randomBytes(32).toString('base64url'),
       ...(opts.enableJsonResponse ? { enableJsonResponse: true } : {}),

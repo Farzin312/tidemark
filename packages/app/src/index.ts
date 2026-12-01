@@ -82,6 +82,8 @@ export {
   type CommandResponse,
   type StagedItem,
 } from './services/command';
+export { CustomFoodInput, CustomFoodPatchInput, FoodAliasInput } from './services/foods';
+export { CustomExerciseInput, CustomExercisePatchInput, ExerciseVariantInput } from './services/training';
 export { runTool, decideInvocation, type ToolResult, type ToolRunOptions } from './services/tools';
 export { ODBL_NOTICE } from './services/activity-settings-export';
 export { hasGrantedConsent, listConsents, updateConsent, USER_MANAGED_CONSENTS } from './services/consents';

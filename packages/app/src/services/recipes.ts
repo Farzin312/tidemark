@@ -6,7 +6,7 @@
  */
 import { z } from 'zod/v4';
 import type { NutrientTotals, PrepState, RecipeDto } from '@cadence/contracts';
-import { PREP_STATES } from '@cadence/contracts';
+import { RecipeIngredientInput, RecipeInput, RecipePatchInput } from '@cadence/contracts';
 import { computeRecipeProfile } from '@cadence/domain';
 import type { UserTx } from '@cadence/db';
 import type { ActorContext } from '../core';
@@ -25,32 +25,10 @@ import {
   type FoodRecord,
   type MicroValue,
 } from './food-core';
-import { resolveFoodText } from './foods';
+import { resolveFoodText, upsertFoodAlias, writeUserFoodServing } from './foods';
 
-const Prep = z.enum(PREP_STATES);
-
-export const RecipeIngredientInput = z
-  .object({
-    food_id: z.uuid().optional(),
-    text: z.string().trim().min(1).max(120).optional(),
-    quantity: z.number().gt(0).max(50000),
-    unit: z.string().trim().min(1).max(32).default('g'),
-    preparation_state: Prep.optional(),
-    note: z.string().max(300).nullable().optional(),
-  })
-  .refine((v) => (v.food_id === undefined) !== (v.text === undefined), { message: 'exactly one of food_id, text is required' });
-
-export const RecipeInput = z.object({
-  name: z.string().trim().min(1).max(200),
-  description: z.string().max(2000).nullable().optional(),
-  servings: z.number().gt(0).max(1000).default(1),
-  total_cooked_weight_g: z.number().gt(0).max(100000).nullable().optional(),
-  serving_label: z.string().trim().min(1).max(120).optional(),
-  ingredients: z.array(RecipeIngredientInput).min(1).max(60),
-});
+export { RecipeIngredientInput, RecipeInput, RecipePatchInput };
 export type RecipeInput = z.infer<typeof RecipeInput>;
-
-export const RecipePatchInput = RecipeInput.partial().extend({ expected_version: z.number().int().min(1).optional() });
 export type RecipePatchInput = z.infer<typeof RecipePatchInput>;
 
 interface ResolvedIngredient {
@@ -181,25 +159,6 @@ async function writeIngredients(tx: UserTx, recipeId: string, ings: readonly Res
   }
 }
 
-async function upsertServingPortion(tx: UserTx, foodId: string, sourceId: string, label: string, grams: number, state: string): Promise<void> {
-  const existing = await tx.query<{ id: string }>(`SELECT id FROM food_portions WHERE food_id = $1 AND unit_key = 'serving' AND user_id IS NULL LIMIT 1`, [foodId]);
-  if (existing.rows[0]) {
-    await tx.query(`UPDATE food_portions SET gram_weight = $2, label = $3, food_source_id = $4, preparation_state = $5 WHERE id = $1`, [
-      existing.rows[0].id,
-      grams,
-      label,
-      sourceId,
-      state,
-    ]);
-  } else {
-    await tx.query(
-      `INSERT INTO food_portions (food_id, food_source_id, label, unit_key, unit_quantity, gram_weight, preparation_state, is_default, source, sort_order)
-       VALUES ($1, $2, $3, 'serving', 1, $4, $5, true, 'derived', 0)`,
-      [foodId, sourceId, label, grams, state],
-    );
-  }
-}
-
 export async function createRecipe(tx: UserTx, ctx: ActorContext, input: RecipeInput): Promise<RecipeDto> {
   const ings = await resolveIngredients(tx, input.ingredients);
   const cooked = input.total_cooked_weight_g ?? null;
@@ -217,7 +176,9 @@ export async function createRecipe(tx: UserTx, ctx: ActorContext, input: RecipeI
     [foodId, tx.userId, input.name, normalizeFoodText(input.name), state, recipeId],
   );
   const sourceId = await writeNutrients(tx, foodId, recipeId, 1, c);
-  await upsertServingPortion(tx, foodId, sourceId, input.serving_label ?? '1 serving', round(c.yieldG / input.servings, 2), state);
+  const servingGrams = round(c.yieldG / input.servings, 2);
+  await writeUserFoodServing(tx, foodId, sourceId, { label: input.serving_label ?? '1 serving', unit_key: 'serving', grams: servingGrams }, state);
+  if (input.alias) await upsertFoodAlias(tx, ctx, { alias: input.alias, food_id: foodId, default_grams: servingGrams, default_preparation_state: state });
   await writeIngredients(tx, recipeId, ings);
   await audit(tx, ctx, { action: 'recipe.create', entityType: 'recipe', entityId: recipeId, metadata: { name: input.name, servings: input.servings, yield_g: c.yieldG } });
   return getRecipe(tx, recipeId);
@@ -250,8 +211,11 @@ export async function updateRecipe(tx: UserTx, ctx: ActorContext, recipeId: stri
   );
   if (r.food_id) {
     await tx.query(`UPDATE foods SET name = $2, search_text = $3, preparation_state = $4 WHERE id = $1 AND user_id = $5`, [r.food_id, name, normalizeFoodText(name), state, tx.userId]);
+    const servingLabel = patch.serving_label ?? (await loadPortions(tx, [r.food_id])).get(r.food_id)?.find((portion) => portion.isDefault)?.label;
     const sourceId = await writeNutrients(tx, r.food_id, recipeId, version, c);
-    await upsertServingPortion(tx, r.food_id, sourceId, patch.serving_label ?? '1 serving', round(c.yieldG / servings, 2), state);
+    const servingGrams = round(c.yieldG / servings, 2);
+    await writeUserFoodServing(tx, r.food_id, sourceId, { label: servingLabel ?? '1 serving', unit_key: 'serving', grams: servingGrams }, state);
+    if (patch.alias) await upsertFoodAlias(tx, ctx, { alias: patch.alias, food_id: r.food_id, default_grams: servingGrams, default_preparation_state: state });
   }
   await writeIngredients(tx, recipeId, ings);
   await audit(tx, ctx, { action: 'recipe.update', entityType: 'recipe', entityId: recipeId, metadata: { version, yield_g: c.yieldG } });

@@ -1,5 +1,5 @@
 /**
- * @cadence/contracts — canonical barrel. Shared zod schemas, the 20 MCP/agent tool contracts,
+ * @cadence/contracts — canonical barrel. Shared zod schemas, the 24 MCP/agent tool contracts,
  * scopes, error codes, tier policy (B-02), JSON Schema 2020-12 descriptors and REST DTOs.
  *
  * Boundary: imports nothing from @cadence/db or @cadence/crypto.
@@ -15,3 +15,4 @@ export * from './tools';
 export * from './json-schema';
 export * from './api-dtos';
 export * from './training-programs';
+export * from './catalog-inputs';

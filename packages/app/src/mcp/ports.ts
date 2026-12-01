@@ -4,7 +4,7 @@
  * - `PgOAuthStore`: `mcp_oauth_clients` (instance-global), `mcp_tokens` and `consent_records`, accessed only through
  *   `withSystemTransaction` (bearer lookup happens before a user is known). Hashes cross the port as hex and are stored
  *   as 32-byte `bytea`; plaintext tokens and client secrets never reach this layer.
- * - `McpToolExecutor`: the 20-tool executor shared with the in-app agent, bound to an MCP principal (scopes, client row).
+ * - `McpToolExecutor`: the 24-tool executor shared with the in-app agent, bound to an MCP principal (scopes, client row).
  */
 import { identityRepo, type ScopedDb, type SystemTx } from '@cadence/db';
 import type {

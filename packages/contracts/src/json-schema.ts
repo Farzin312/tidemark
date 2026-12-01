@@ -47,7 +47,7 @@ function buildDescriptor(tool: ToolDef): ToolDescriptor {
 
 let cache: Readonly<Record<ToolName, ToolDescriptor>> | undefined;
 
-/** All 19 tool descriptors, keyed by name (computed once, then cached). */
+/** All 24 tool descriptors, keyed by name (computed once, then cached). */
 export function getToolDescriptors(): Readonly<Record<ToolName, ToolDescriptor>> {
   if (!cache) {
     const out = {} as Record<ToolName, ToolDescriptor>;

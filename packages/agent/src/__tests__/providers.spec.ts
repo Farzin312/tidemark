@@ -1,3 +1,4 @@
+import { listToolDescriptors, TOOL_NAMES } from '@cadence/contracts';
 import { describe, expect, it } from 'vitest';
 import {
   AnthropicMessagesAdapter,
@@ -289,4 +290,23 @@ describe('voice adapters', () => {
     const itemSchema = ((searchTool.parameters.properties as Record<string, unknown>).items as { items: Record<string, unknown> }).items;
     expect(itemSchema.oneOf).toBeUndefined();
   });
+  it('builds wire-safe OpenAI functions from all 24 application contracts', () => {
+    const adapter = new OpenAICompatibleAdapter({ connection: base, fetchFn: mockFetch([]), ...noSleep });
+    const tools = listToolDescriptors().map(({ name, description, inputSchema }) => ({
+      name, description, inputSchema: { ...inputSchema, type: 'object' as const },
+    }));
+    const body = adapter.buildBody({ messages: [{ role: 'user', content: 'Hi' }], strictTools: true, tools }) as {
+      tools: { function: { name: string; strict?: boolean; parameters: Record<string, unknown> } }[];
+    };
+    expect(body.tools).toHaveLength(24);
+    expect(body.tools.map(({ function: { name } }) => name)).toEqual(TOOL_NAMES);
+    for (const { function: tool } of body.tools) {
+      expect(tool.parameters).toMatchObject({ type: 'object', additionalProperties: false });
+      expect(JSON.stringify(tool.parameters)).not.toMatch(/"oneOf"|"\$schema"/);
+      if (['foods_manage', 'recipes_manage', 'exercises_manage', 'workouts_query'].includes(tool.name)) {
+        expect(tool.strict).toBeUndefined();
+      }
+    }
+  });
+
 });

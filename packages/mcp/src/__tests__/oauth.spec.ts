@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   CADENCE_TOOL_CATALOG,
+  DEFAULT_MCP_INSTRUCTIONS,
   InMemoryOAuthStore,
   InMemoryRateLimiter,
   MCP_SCOPES,
@@ -455,6 +456,7 @@ describe('Streamable HTTP resource server', () => {
   async function initSession(token: string): Promise<string> {
     const res = await handler.handle(mcpRequest(token, INIT));
     expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ result: { instructions: DEFAULT_MCP_INSTRUCTIONS } });
     const sid = res.headers.get('mcp-session-id');
     expect(sid).toBeTruthy();
     const ack = await handler.handle(mcpRequest(token, { jsonrpc: '2.0', method: 'notifications/initialized' }, sid!));
@@ -473,12 +475,12 @@ describe('Streamable HTTP resource server', () => {
     expect(bad.headers.get('www-authenticate')).toContain('error="invalid_token"');
   });
 
-  it('lists all 20 tools with annotations and executes an in-scope call', async () => {
+  it('lists all 24 tools with annotations and executes an in-scope call', async () => {
     const { tokens } = await issueTokens('user-a');
     const sid = await initSession(tokens.access_token);
     const list = await handler.handle(mcpRequest(tokens.access_token, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, sid));
     const body = (await list.json()) as { result: { tools: Array<{ name: string; annotations: Record<string, unknown> }> } };
-    expect(body.result.tools).toHaveLength(20);
+    expect(body.result.tools).toHaveLength(24);
     expect(body.result.tools.map((t) => t.name)).toEqual(CADENCE_TOOL_CATALOG.map((t) => t.name));
     expect(body.result.tools.find((t) => t.name === 'foods_search')!.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: true });
     expect(body.result.tools.some((t) => t.name === 'ask_clarification' || t.name === 'present_summary')).toBe(false);
@@ -509,6 +511,29 @@ describe('Streamable HTTP resource server', () => {
     const denied = await rpc(12, 'tools/call', { name: 'training_program_manage', arguments: { action: 'install_preset', preset_id: 'upper_lower_4' } });
     expect(denied.status).toBe(403);
     expect(denied.headers.get('www-authenticate')).toContain('scope="training:write"');
+  });
+
+  it('allows the new read actions with read scopes and challenges for writes', async () => {
+    const { tokens } = await issueTokens('user-a', 'nutrition:read training:read');
+    const sid = await initSession(tokens.access_token);
+    const invoke = (name: string, args: object) => handler.handle(mcpRequest(tokens.access_token, {
+      jsonrpc: '2.0', id: 13, method: 'tools/call', params: { name, arguments: args },
+    }, sid));
+    const id = '0193f1b0-7c2e-7aa1-9e51-3c6d2f0a1b11';
+    for (const [name, read, write, scope] of [
+      ['foods_manage', { action: 'list_custom' }, { action: 'archive', food_id: id }, 'nutrition'],
+      ['recipes_manage', { action: 'list' }, { action: 'archive', recipe_id: id }, 'nutrition'],
+      ['exercises_manage', { action: 'get', exercise_id: id }, { action: 'update', exercise_id: id, name: 'New name' }, 'training'],
+    ] as const) {
+      const result = await (await invoke(name, read)).json();
+      expect(result.result.isError).toBeFalsy();
+      expect(executor.calls.at(-1)).toMatchObject({ toolName: name, baseTier: 0 });
+      const denied = await invoke(name, write);
+      expect(denied.status).toBe(403);
+      expect(denied.headers.get('www-authenticate')).toContain(`scope="${scope}:write"`);
+    }
+    await expect((await invoke('workouts_query', { action: 'active' })).json()).resolves.toHaveProperty('result.structuredContent');
+    expect(executor.calls.at(-1)).toMatchObject({ toolName: 'workouts_query', baseTier: 0 });
   });
 
   it('missing scope returns 403 insufficient_scope with a step-up challenge', async () => {

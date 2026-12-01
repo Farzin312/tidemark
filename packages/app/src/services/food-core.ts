@@ -157,13 +157,13 @@ export function mapFoodRow(r: FoodSqlRow): FoodRecord {
   };
 }
 
-export async function loadFoods(tx: UserTx, ids: readonly string[]): Promise<Map<string, FoodRecord>> {
+export async function loadFoods(tx: UserTx, ids: readonly string[], includeArchived = true): Promise<Map<string, FoodRecord>> {
   const out = new Map<string, FoodRecord>();
   const unique = [...new Set(ids)];
   if (!unique.length) return out;
   const { rows } = await tx.query<FoodSqlRow>(
-    `${FOOD_SELECT} WHERE f.id = ANY($1::uuid[]) AND (f.user_id IS NULL OR f.user_id = $2)`,
-    [unique, tx.userId],
+    `${FOOD_SELECT} WHERE f.id = ANY($1::uuid[]) AND (f.user_id IS NULL OR f.user_id = $2) AND ($3::boolean OR f.archived_at IS NULL)`,
+    [unique, tx.userId, includeArchived],
   );
   for (const r of rows) out.set(r.id, mapFoodRow(r));
   return out;
@@ -182,8 +182,11 @@ export async function loadPortions(tx: UserTx, foodIds: readonly string[]): Prom
     id: string; food_id: string; label: string; unit_key: string; unit_quantity: string; gram_weight: string; preparation_state: string;
     is_default: boolean; source: PortionRecord['source'];
   }>(
-    `SELECT id, food_id, label, unit_key, unit_quantity, gram_weight, preparation_state, is_default, source
-       FROM food_portions WHERE food_id = ANY($1::uuid[]) AND (user_id IS NULL OR user_id = $2) ORDER BY sort_order, created_at`,
+    `SELECT p.id, p.food_id, p.label, p.unit_key, p.unit_quantity, p.gram_weight, p.preparation_state, p.is_default, p.source
+       FROM food_portions p JOIN foods f ON f.id = p.food_id
+      WHERE p.food_id = ANY($1::uuid[]) AND (p.user_id IS NULL OR p.user_id = $2)
+        AND (f.kind NOT IN ('user_custom', 'recipe') OR p.food_source_id IS NULL OR p.food_source_id = f.primary_source_id)
+      ORDER BY p.sort_order, p.created_at`,
     [[...new Set(foodIds)], tx.userId],
   );
   for (const r of rows) {
@@ -231,7 +234,7 @@ export function gramsFor(food: FoodRecord, portions: readonly PortionRecord[], q
   } catch {
     /* fall through */
   }
-  if (COUNT_WORDS.has(u) || u === 'serving' || u === 'portion') {
+  if (COUNT_WORDS.has(u) || u === 'serving' || u === 'portion' || u === 'default') {
     const def = portions.find((p) => p.isDefault) ?? portions[0];
     if (def) return { grams: round((quantity * def.gramWeight) / (def.unitQuantity || 1), 2), portionId: def.id };
   }

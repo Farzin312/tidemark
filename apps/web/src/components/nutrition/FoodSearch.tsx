@@ -1,12 +1,13 @@
 'use client';
 
-import { Plus, Search } from 'lucide-react';
+import { PencilLine, Plus, Search } from 'lucide-react';
 import { useState } from 'react';
 import type { PrepState } from '@cadence/contracts';
 import { api, type FoodSearchResult } from '../../lib/client/api';
 import { useApi, useDebounced } from '../../lib/client/hooks';
 import { Num } from '../ui/Num';
 import { cx, LoadError, Segmented, SkeletonRows } from '../ui/kit';
+import { QuickCustomFood } from './QuickCustomFood';
 import { SourceChip } from './StagingList';
 
 type PrepFilter = 'any' | 'cooked' | 'raw';
@@ -14,6 +15,8 @@ type PrepFilter = 'any' | 'cooked' | 'raw';
 /**
  * Live food search with the basis (cooked/raw) always visible on every result. With nothing typed it lists
  * the foods logged most recently, so the common case — eating the same thing again — needs no typing.
+ * With `allowCreate`, a miss is never a dead end: the query opens an inline custom / quick-estimate form, and
+ * the saved food is picked straight away without leaving the sheet or dropping anything already chosen.
  */
 export function FoodSearch({
   onPick,
@@ -23,6 +26,9 @@ export function FoodSearch({
   picked,
   recent = true,
   recentOnly = false,
+  allowCreate = false,
+  createVerb,
+  onCreated,
 }: {
   onPick: (food: FoodSearchResult) => void;
   actionLabel?: string;
@@ -34,8 +40,15 @@ export function FoodSearch({
   recent?: boolean;
   /** Hide the search field and show only the recent list. */
   recentOnly?: boolean;
+  /** Offer `+ Add "query" as custom / estimate` and open the inline form on a miss. */
+  allowCreate?: boolean;
+  /** Button verb inside the inline form (`Save estimate & add`). */
+  createVerb?: string;
+  /** Told about a food created inline, after `onPick` has already received it. */
+  onCreated?: (food: FoodSearchResult, defaultGrams?: number) => void;
 }) {
   const [text, setText] = useState('');
+  const [creating, setCreating] = useState<{ name: string; key: number } | null>(null);
   const [prep, setPrep] = useState<PrepFilter>('any');
   const q = useDebounced(text.trim(), 260);
   const searching = !recentOnly && q.length >= 2;
@@ -46,6 +59,9 @@ export function FoodSearch({
   const recents = useApi(showRecent ? 'foods:recent' : null, (s) => api.foods.recent(20, s));
   const recentList = (recents.data ?? []).filter((f) => prep === 'any' || f.preparation_state === prep);
   const list = searching ? (results.data ?? []) : showRecent ? recentList : [];
+  const noMatch = searching && results.data !== null && !results.loading && list.length === 0;
+  const canCreate = allowCreate && !recentOnly;
+  const openCreate = () => setCreating({ name: text.trim(), key: Date.now() });
 
   return (
     <div>
@@ -131,12 +147,44 @@ export function FoodSearch({
             );
           })}
         </ul>
-      ) : searching && results.data && !results.loading ? (
-        <p className="mt-3 text-[12.5px] text-ink-3">No match for “{q}”.</p>
+      ) : noMatch ? (
+        <p className="mt-3 text-[12.5px] text-ink-3">
+          No match for “{q}”.{canCreate && !creating ? ' Add it as a custom food or a quick estimate — it’s added to this meal at once.' : ''}
+        </p>
       ) : showRecent && recents.initial ? (
         <SkeletonRows rows={3} className="mt-3" />
       ) : showRecent && recents.data ? (
         <p className="mt-3 text-[12.5px] text-ink-3">{recents.data.length === 0 ? 'Nothing logged yet — foods you log appear here.' : `No recent ${prep} foods.`}</p>
+      ) : null}
+
+      {canCreate ? (
+        creating ? (
+          <QuickCustomFood
+            key={creating.key}
+            className="mt-4"
+            initialName={creating.name}
+            submitVerb={createVerb}
+            onCancel={() => setCreating(null)}
+            onCreated={(food, grams) => {
+              setCreating(null);
+              setText('');
+              onPick(food);
+              onCreated?.(food, grams ?? undefined);
+            }}
+          />
+        ) : searching || (allowCreate && text.trim().length === 0) ? (
+          <button
+            type="button"
+            className={cx(
+              'mt-2 flex min-h-[44px] w-full items-center gap-2 border-b border-line py-2 text-left text-[12.5px] transition-colors hover:text-ink sm:min-h-[36px]',
+              noMatch ? 'font-semibold text-accent-ink' : 'text-ink-3',
+            )}
+            onClick={openCreate}
+          >
+            {noMatch ? <Plus size={14} aria-hidden /> : <PencilLine size={13} aria-hidden />}
+            <span className="min-w-0 truncate">{searching ? <>Add “{text.trim()}” as custom / estimate</> : 'Create a custom food or quick estimate'}</span>
+          </button>
+        ) : null
       ) : null}
     </div>
   );

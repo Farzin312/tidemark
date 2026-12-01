@@ -47,7 +47,10 @@ import { CardioInput, CardioQuery, deleteCardio, getCardioOverview, logCardio } 
 import { hasGrantedConsent, listConsents, updateConsent } from './services/consents';
 import { CommandInput, confirmCommand, ConfirmInput, runCommand } from './services/command';
 import { CORE_CODES } from './services/food-core';
-import { createCustomFood, CustomFoodInput, foodDetail, FoodSearchQuery, recentFoods, RecentFoodsQuery, searchFoods } from './services/foods';
+import {
+  archiveCustomFood, createCustomFood, CustomFoodInput, CustomFoodPatchInput, deleteFoodAlias, foodDetail,
+  FoodAliasInput, FoodSearchQuery, listFoodAliases, recentFoods, RecentFoodsQuery, searchFoods, updateCustomFood, upsertFoodAlias,
+} from './services/foods';
 import { getHydrationDay, HydrationInput, logHydration, type HydrationDay } from './services/hydration';
 import { createGoal, decideGoal, GoalCreateInput, GoalDecisionInput, getGoalOverview } from './services/goals';
 import {
@@ -86,12 +89,16 @@ import { analyzeVision, VisionAnalyzeInput, type VisionProviderFactory } from '.
 import {
   archiveTemplate,
   createCustomExercise,
+  createExerciseVariant,
   createTemplate,
   CustomExerciseInput,
+  CustomExercisePatchInput,
   deleteSets,
   ExerciseSearchQuery,
+  ExerciseVariantInput,
   finishWorkout,
   FinishInput,
+  getExercise,
   getSession,
   getTemplate,
   getTrainingOverview,
@@ -106,6 +113,7 @@ import {
   startWorkout,
   TemplateInput,
   TemplatePatchInput,
+  updateCustomExercise,
   updateSet,
   updateTemplate,
   WorkoutSetPatchInput,
@@ -146,31 +154,36 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 
 // ─────────────────────────────────────────── client payload compatibility
 
-/** UI custom food `{ per_100g, barcode_gtin, serving{label,gram_weight} }` → service input. */
+/** Accept the legacy per-100g payload alongside the catalog's basis/nutrients format. */
 export function normalizeCustomFood(raw: unknown): unknown {
-  if (!isRecord(raw) || !isRecord(raw.per_100g)) return raw;
-  const per = raw.per_100g;
+  if (!isRecord(raw)) return raw;
+  const { per_100g, barcode_gtin, serving: rawServing, ...fields } = raw;
+  const serving = isRecord(rawServing)
+    ? { label: rawServing.label, grams: rawServing.grams ?? rawServing.gram_weight, unit_key: rawServing.unit_key }
+    : rawServing;
+  const normalized = {
+    ...fields,
+    ...(fields.barcode === undefined && typeof barcode_gtin === 'string' && barcode_gtin !== '' ? { barcode: barcode_gtin } : {}),
+    ...(serving !== undefined ? { serving } : {}),
+  };
+  if (!isRecord(per_100g)) return normalized;
   const core: Record<string, number | null> = {};
   const micro: Record<string, { amount: number | null; unit: 'g' | 'mg' | 'ug' }> = {};
-  for (const [k, v] of Object.entries(per)) {
-    const value = typeof v === 'number' && Number.isFinite(v) ? v : null; // null = unknown; never coerced to 0
-    if ((CORE_CODES as readonly string[]).includes(k)) core[k] = value;
+  for (const [key, rawValue] of Object.entries(per_100g)) {
+    const value = typeof rawValue === 'number' && Number.isFinite(rawValue) ? rawValue : null;
+    if ((CORE_CODES as readonly string[]).includes(key)) core[key] = value;
     else {
-      const m = k.match(/^([a-z][a-z0-9_]*?)_(mg|ug|mcg|g)$/);
-      if (m) micro[m[1]!] = { amount: value, unit: m[2] === 'mcg' ? 'ug' : (m[2] as 'g' | 'mg' | 'ug') };
+      const match = key.match(/^([a-z][a-z0-9_]*?)_(mg|ug|mcg|g)$/);
+      if (match) micro[match[1]!] = { amount: value, unit: match[2] === 'mcg' ? 'ug' : (match[2] as 'g' | 'mg' | 'ug') };
     }
   }
-  const serving = isRecord(raw.serving) ? { label: raw.serving.label, grams: raw.serving.gram_weight ?? raw.serving.grams } : undefined;
   return {
-    name: raw.name,
-    ...(raw.brand !== undefined && raw.brand !== '' ? { brand: raw.brand } : {}),
-    ...(raw.preparation_state !== undefined ? { preparation_state: raw.preparation_state } : {}),
-    ...(typeof raw.barcode_gtin === 'string' && raw.barcode_gtin !== '' ? { barcode: raw.barcode_gtin } : raw.barcode ? { barcode: raw.barcode } : {}),
-    basis: 'per_100g',
-    ...(serving ? { serving } : {}),
-    nutrients: core,
-    ...(Object.keys(micro).length ? { micronutrients: micro } : {}),
-    ...(raw.alias !== undefined ? { alias: raw.alias } : {}),
+    ...normalized,
+    ...(fields.brand === '' ? { brand: null } : {}),
+    ...(fields.barcode === '' ? { barcode: null } : {}),
+    basis: fields.nutrients === undefined ? 'per_100g' : fields.basis,
+    nutrients: fields.nutrients ?? core,
+    ...(fields.micronutrients === undefined && Object.keys(micro).length ? { micronutrients: micro } : {}),
   };
 }
 
@@ -392,6 +405,31 @@ export class CadenceApi {
     return this.tx(userId, (tx, ctx) => createCustomFood(tx, ctx, input));
   }
 
+  updateFood(userId: string, id: string, raw: RawInput) {
+    const foodId = parseId(id, 'food_id');
+    const input = parseInput(CustomFoodPatchInput, normalizeCustomFood(raw));
+    return this.tx(userId, (tx, ctx) => updateCustomFood(tx, ctx, foodId, input));
+  }
+
+  archiveFood(userId: string, id: string) {
+    const foodId = parseId(id, 'food_id');
+    return this.tx(userId, (tx, ctx) => archiveCustomFood(tx, ctx, foodId));
+  }
+
+  listFoodAliases(userId: string) {
+    return this.tx(userId, (tx) => listFoodAliases(tx), true);
+  }
+
+  upsertFoodAlias(userId: string, raw: RawInput) {
+    const input = parseInput(FoodAliasInput, raw);
+    return this.tx(userId, (tx, ctx) => upsertFoodAlias(tx, ctx, input));
+  }
+
+  deleteFoodAlias(userId: string, id: string) {
+    const aliasId = parseId(id, 'alias_id');
+    return this.tx(userId, (tx, ctx) => deleteFoodAlias(tx, ctx, aliasId));
+  }
+
   // recipes
   listRecipes(userId: string) {
     return this.tx(userId, (tx) => listRecipes(tx), true);
@@ -454,6 +492,20 @@ export class CadenceApi {
   createExercise(userId: string, raw: RawInput) {
     const input = parseInput(CustomExerciseInput, raw);
     return this.tx(userId, (tx, ctx) => createCustomExercise(tx, ctx, input));
+  }
+  getExercise(userId: string, id: string) {
+    const exerciseId = parseId(id, 'exercise_id');
+    return this.tx(userId, (tx) => getExercise(tx, exerciseId), true);
+  }
+  updateExercise(userId: string, id: string, raw: RawInput) {
+    const exerciseId = parseId(id, 'exercise_id');
+    const patch = parseInput(CustomExercisePatchInput, raw);
+    return this.tx(userId, (tx, ctx) => updateCustomExercise(tx, ctx, exerciseId, patch));
+  }
+  createExerciseVariant(userId: string, id: string, raw: RawInput) {
+    const exerciseId = parseId(id, 'exercise_id');
+    const input = parseInput(ExerciseVariantInput, raw);
+    return this.tx(userId, (tx, ctx) => createExerciseVariant(tx, ctx, exerciseId, input));
   }
   previousSets(userId: string, q: QueryInput) {
     const ids = parseInput(PreviousSetsInput, one(q, 'exercise_ids')?.split(',').map((value) => value.trim()));

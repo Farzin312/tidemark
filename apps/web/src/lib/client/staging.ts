@@ -95,7 +95,8 @@ export function stageFromText(text: string, defaultSlot: MealSlot): StagedRow[] 
       slot = slotFromPrefix(prefix[1]!);
       segment = segment.slice(prefix[0].length);
     }
-    segment = segment.replace(/^(?:log|add|ate|had|i had|i ate)\s+/i, '');
+    // Conversational lead-ins ("I just had", "grabbed", "also ate") carry no food; drop them before parsing.
+    segment = segment.replace(/^(?:(?:i|we)\s+)?(?:just\s+|also\s+)?(?:log(?:ged)?|add(?:ed)?|ate|eaten|had|have had|drank|drink|grabbed|snacked on)\s+/i, '');
 
     // Fast path: the domain's deterministic grammar understands the whole segment.
     const parsed = parseOfflineCommand(segment);

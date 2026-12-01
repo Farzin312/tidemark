@@ -19,6 +19,8 @@ const plannedExerciseFields = {
   superset_group: z.string().trim().max(16).nullable().optional(),
   notes: z.string().trim().max(300).nullable().optional(),
   load_mode: LoadMode.optional(),
+  tempo: z.string().trim().max(24).nullable().optional(),
+  alternatives: z.array(z.string().trim().min(1).max(120)).max(5).optional(),
 };
 
 export const PlannedExercise = z.object(plannedExerciseFields)

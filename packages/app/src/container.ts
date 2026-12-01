@@ -14,7 +14,7 @@ import { CircuitBreakerRegistry } from '@cadence/agent';
 import { createKeyring, loadMasterKey, type Keyring } from '@cadence/crypto';
 import { createPool, pgErrorInfo, ScopedDb, type IsolationLevel, type Pool, type UserTx } from '@cadence/db';
 import { OpenFoodFactsClient } from '@cadence/food-sources';
-import { createMcpHttpHandler, createOAuthRoutes, OAuthService, type McpHttpHandler, type OAuthRoutes } from '@cadence/mcp';
+import { createMcpHttpHandler, createOAuthRoutes, DEFAULT_MCP_INSTRUCTIONS, OAuthService, type McpHttpHandler, type OAuthRoutes } from '@cadence/mcp';
 import { AuthService } from './auth';
 import { AppError } from './errors';
 import { GoogleAuthService, type GoogleIdTokenVerifier } from './google-auth';
@@ -236,6 +236,7 @@ export function createAppContainer(options: AppContainerOptions = {}): AppContai
   const mcp = createMcpHttpHandler({
     oauth,
     executor: new McpToolExecutor(base),
+    instructions: DEFAULT_MCP_INSTRUCTIONS,
     rateLimiter,
     allowedOrigins,
     enableJsonResponse: Boolean(process.env.VERCEL) || options.mcpJsonResponse === true,

@@ -482,6 +482,11 @@ const QUESTION_NEXT = /\b(next workout|next session|what(?:'s| is) next|train(?:
 
 const QUESTION_PROGRAMS = /^(?:(?:show(?: me)?|list|what are|what(?:'s| is))\s+)?(?:(?:the |my |available |starter |workout |training )*(?:programs?|routines?)|my split)[?.!]*$/;
 
+export function isNonConsumptionStatement(text: string): boolean {
+  return /\b(?:i might (?:have|eat|drink)|maybe i(?:'ll| will) (?:have|eat|drink)|i(?:(?:'m| am) planning| plan) to (?:have|eat|drink)|thinking about (?:having|eating|drinking)|(?<!what )should i (?:have|eat|drink)|what if i (?:have|eat|drink)|later i(?:'ll| will)|i(?:'ll| will) (?:have|eat|drink))\b/i
+    .test(text.replace(/[‘’]/g, "'").replace(/\s+/g, ' '));
+}
+
 export async function runOffline(deps: CommandDeps, ctx: ActorContext, input: CommandInput, coachMode: CoachMode, opts: { onlyDomains?: readonly ClauseDomain[] } = {}): Promise<CommandResponse> {
   const res = baseResult('offline_grammar', coachMode, 'offline');
   const text = (input.clarification_choice ? `${input.text} ${input.clarification_choice}` : input.text).trim();
@@ -494,6 +499,8 @@ export async function runOffline(deps: CommandDeps, ctx: ActorContext, input: Co
     if (card) res.coach_cards = [...(res.coach_cards ?? []), card];
     return res;
   };
+
+  if (isNonConsumptionStatement(text)) return say('That sounds planned or hypothetical. Nothing was logged.');
 
   return deps.db.withUserTransaction(ctx.userId, async (tx) => {
     const profile = await getProfileInfo(tx);

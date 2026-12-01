@@ -1,7 +1,7 @@
 ---
 name: tidemark-ai-coach-mcp
 description: >-
-  Maintain and extend Tidemark's AI Coach command router, 20 MCP/agent tools,
+  Maintain and extend Tidemark's AI Coach command router, 24 MCP/agent tools,
   OAuth 2.1 security, BYOM provider adapters, taint-based risk gating, and 22-case eval suite.
 ---
 
@@ -35,9 +35,27 @@ Tidemark supports seamless AI logging and analysis across **all** fitness domain
 
 - `training_program_manage` lists saved workout programs and starter presets, inspects a program, installs presets, creates and edits routines, activates programs, and advances the schedule cursor. Listing and inspection use `training:read`. Mutations use `training:write`, and archive requires Tier-2 confirmation. Template plans support exercise names, rep ranges, RIR, rest, timed work and supersets.
 
+## Tool Catalogue
+
+| Domain | Tools |
+| --- | --- |
+| Food catalogue | `foods_search`, `food_inspect`, `foods_manage`, `recipes_manage` |
+| Meals | `meals_preview_log`, `meals_commit_log`, `meals_revise`, `meals_undo`, `meals_query` |
+| Body metrics | `body_metrics_log`, `body_metrics_trends` |
+| Strength | `exercises_search`, `exercises_manage`, `workouts_query`, `workout_start`, `workout_log_sets`, `workout_finish`, `training_program_manage` |
+| Cardio | `cardio_log`, `cardio_query` |
+| Progress and goals | `progress_summary`, `goals_get`, `goals_propose_update` |
+| Preferences and food aliases | `preferences_manage` |
+
+- `foods_manage` uses `nutrition:read` for recent and custom foods. Creation uses `nutrition:write` at Tier 1. Updates and archives require Tier 2 confirmation. Use `is_estimated` and `source_note` for estimates and omit unknown nutrient values. Updates create new nutrient profiles and preserve existing meal snapshots.
+- `recipes_manage` uses `nutrition:read` for listing and inspection, and `nutrition:write` for creation, updates and archives. Archives require Tier 2 confirmation. A recipe can define an alias for one serving and can be passed as `recipe_id` to `meals_preview_log`.
+- `exercises_manage` uses `training:read` for inspection and `training:write` for creating custom exercises, adding variants and updating owned exercises. Updates require Tier 2 confirmation. Resolve the athlete's exact exercise or alias before logging.
+- `workouts_query` uses `training:read` at Tier 0 for listing sessions, reading session details, finding the active workout and retrieving exercise set history. `training_program_manage` supports duplication and optional per-exercise tempo and alternatives.
+- Treat planned and hypothetical food statements as conversation. Preview meals and commit only when the user reports consumption or explicitly asks to record it.
+
 ## Verification Commands
 ```sh
-npx vitest run packages/contracts packages/agent packages/mcp
+npx vitest run packages/contracts packages/agent packages/mcp packages/app
 npm run eval:ai
 ```
 Every change to tool schemas or planner rules must keep all **22/22** eval cases passing cleanly.

@@ -297,6 +297,12 @@ export interface ExerciseSeed {
 }
 
 export const EXERCISES: ExerciseSeed[] = [
+  { slug: 'reverse-nordic-curl', name: 'Reverse Nordic Curl', pattern: 'squat', tracking: 'reps_only', mode: 'bodyweight_only', bwf: 0.5, primary: ['quadriceps'], equipment: ['bodyweight'], aliases: ['reverse nordic', 'reverse nordics'] },
+  { slug: 'stiff-legged-deadlift', name: 'Stiff-Legged Deadlift', pattern: 'hinge', tracking: 'load_reps', mode: 'external', primary: ['hamstrings', 'glutes', 'lower_back'], equipment: ['barbell'], aliases: ['sldl', 'stiff leg deadlift', 'straight leg deadlift'] },
+  { slug: 'seated-leg-curl', name: 'Seated Leg Curl', pattern: 'isolation', tracking: 'load_reps', mode: 'external', primary: ['hamstrings'], equipment: ['machine'] },
+  { slug: 'sumo-deadlift', name: 'Sumo Deadlift', pattern: 'hinge', tracking: 'load_reps', mode: 'external', primary: ['glutes', 'quadriceps', 'adductors', 'hamstrings'], equipment: ['barbell'] },
+  { slug: 'sissy-squat', name: 'Sissy Squat', pattern: 'squat', tracking: 'reps_only', mode: 'bodyweight_only', bwf: 0.5, primary: ['quadriceps'], equipment: ['bodyweight'] },
+  { slug: 'incline-barbell-bench-press', name: 'Incline Barbell Bench Press', pattern: 'horizontal_push', tracking: 'load_reps', mode: 'external', primary: ['upper_chest', 'front_delts', 'triceps'], equipment: ['barbell', 'bench'] },
   { slug: 'barbell-back-squat', name: 'Barbell Back Squat', pattern: 'squat', tracking: 'load_reps', mode: 'external', primary: ['quadriceps', 'glutes'], secondary: ['adductors', 'lower_back'], equipment: ['barbell', 'rack'], aliases: ['squat', 'back squat'] },
   { slug: 'barbell-front-squat', name: 'Barbell Front Squat', pattern: 'squat', tracking: 'load_reps', mode: 'external', primary: ['quadriceps'], secondary: ['glutes', 'upper_back'], equipment: ['barbell', 'rack'], aliases: ['front squat'] },
   { slug: 'goblet-squat', name: 'Goblet Squat', pattern: 'squat', tracking: 'load_reps', mode: 'external', primary: ['quadriceps', 'glutes'], equipment: ['dumbbell'] },

@@ -2,7 +2,7 @@
  * Command bar: `POST /command` and `/command/confirm`.
  *
  * - BYOM: when a chat model connection exists (and `offline_only` is false) the agent planner runs with a real
- *   ToolDispatcherPort over the shared 20-tool executor. API keys are decrypted only here, inside @cadence/app.
+ *   ToolDispatcherPort over the shared 24-tool executor. API keys are decrypted only here, inside @cadence/app.
  * - Offline coach: a deterministic grammar for meal dumps, meal revisions, bulk workouts, cardio, weight, and
  *   grounded answers (macro gap, TDEE math, next workout). It never invents numbers: every figure comes from the DB.
  */
@@ -37,7 +37,7 @@ import {
 import type { ActorContext, AppDeps } from '../core';
 import { findInvocationByToken, getPreferenceValue, getProfileInfo, setInvocationStatus, todayFor } from '../core';
 import { AppError, Errors, toAppError } from '../errors';
-import { baseResult, fmtKcal, runOffline, splitClauses, type ClauseDomain } from './coach-offline';
+import { baseResult, fmtKcal, isNonConsumptionStatement, runOffline, splitClauses, type ClauseDomain } from './coach-offline';
 import { coachingProfileContext } from './coach-profile';
 import { activeGoals } from './goals';
 import { getStreaks } from './streaks';
@@ -144,7 +144,7 @@ export interface CommandDeps extends AppDeps {
   breakers: CircuitBreakerRegistry;
 }
 
-// ─────────────────────────────────────────── agent tool registry (20 tools, generated from contracts)
+// ─────────────────────────────────────────── agent tool registry (24 tools, generated from contracts)
 
 let registryCache: ToolRegistry | null = null;
 
@@ -224,7 +224,7 @@ export async function runCommand(deps: CommandDeps, ctx: ActorContext, input: Co
     connectionId: input.offline_only ? null : await defaultChatConnectionId(tx),
   }));
   const coachMode: CoachMode = input.coach_mode ?? (COACH_MODES.includes(prefs.mode) ? prefs.mode : 'quick_log');
-  if (prefs.connectionId && !input.bulk_stage_only) {
+  if (prefs.connectionId && !input.bulk_stage_only && !isNonConsumptionStatement(input.text)) {
     try {
       return await runHybrid(deps, ctx, input, coachMode, prefs.connectionId, prefs.auto);
     } catch (err) {

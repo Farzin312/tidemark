@@ -11,6 +11,7 @@ import { useApi } from '../../../lib/client/hooks';
 import { useCoach } from '../../../components/coach/CoachProvider';
 import { QuickLogBar } from '../../../components/coach/QuickLogBar';
 import { AddFoodSheet } from '../../../components/nutrition/AddFoodSheet';
+import { AliasManager } from '../../../components/nutrition/AliasManager';
 import { BarcodeModal, type ScanTab } from '../../../components/nutrition/BarcodeModal';
 import { BulkStudio } from '../../../components/nutrition/BulkStudio';
 import { MealCard } from '../../../components/nutrition/MealCard';
@@ -110,7 +111,7 @@ export default function NutritionPage() {
       <PageHeader
         eyebrow={fmtDate(date, { year: date !== today })}
         title="Nutrition"
-        lede="Daily log, targets, and recipes."
+        lede="Daily log, targets, recipes and shortcuts."
         actions={<DateStepper date={date} today={today} onChange={setDate} markersByDate={markersByDate} onMonthChange={onMonthChange} maxDate={null} />}
       />
 
@@ -123,7 +124,7 @@ export default function NutritionPage() {
         options={[
           { value: 'log', label: 'Log', badge: view ? active.length : undefined },
           { value: 'targets', label: 'Targets' },
-          { value: 'recipes', label: 'Recipes' },
+          { value: 'recipes', label: 'Recipes & Shortcuts' },
         ]}
       />
 
@@ -364,8 +365,15 @@ export default function NutritionPage() {
       ) : null}
 
       {tab === 'recipes' ? (
-        <div role="tabpanel" aria-label="Recipes" className="animate-enter">
-          <RecipeLibrary date={date} slot={nowSlot} />
+        <div role="tabpanel" aria-label="Recipes and shortcuts" className="animate-enter">
+          <section aria-label="Recipes">
+            <h2 className="eyebrow !text-ink-2 pt-5">Recipes</h2>
+            <RecipeLibrary date={date} slot={nowSlot} />
+          </section>
+          <section aria-label="Food shortcuts" className="mt-8 border-t border-line pt-5">
+            <h2 className="eyebrow !text-ink-2">Shortcuts</h2>
+            <AliasManager />
+          </section>
         </div>
       ) : null}
 

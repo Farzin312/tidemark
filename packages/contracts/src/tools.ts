@@ -1,5 +1,5 @@
 /**
- * The 20-tool catalogue shared by the in-app agent and external MCP clients (04 §5).
+ * The 24-tool catalogue shared by the in-app agent and external MCP clients (04 §5).
  *
  * - Inputs/outputs are zod v4 schemas; JSON Schema 2020-12 descriptors are generated in `json-schema.ts`.
  * - Cross-field rules that JSON Schema expresses with `oneOf` are attached via `.meta({ oneOf })` for the
@@ -35,6 +35,7 @@ import {
   Warning,
 } from './common';
 import { ErrorEnvelope } from './errors';
+import { CustomFoodFields, ExerciseFields, ExerciseVariantInput, RecipeFields } from './catalog-inputs';
 import type { PolicyContext, PolicyFacts, RiskTier } from './policy';
 import type { Scope } from './scopes';
 
@@ -96,6 +97,7 @@ export const FoodSearchResult = z.strictObject({
   kind: FoodKind,
   preparation_state: PrepState,
   verification: Verification,
+  is_estimated: z.boolean().optional(),
   source: SourceRef,
   per_100g: z.strictObject({
     energy_kcal: NullableNumber,
@@ -179,6 +181,7 @@ export const FoodInspectOutput = withError(FoodInspectSuccess);
 export const MealPreviewItemInput = z
   .strictObject({
     food_id: Uuid.optional(),
+    recipe_id: Uuid.optional(),
     text: z
       .string()
       .min(1)
@@ -189,8 +192,7 @@ export const MealPreviewItemInput = z
     unit: MassOrHouseholdUnit,
     preparation_state: PrepState.describe('Only if the user stated it.').optional(),
   })
-  .superRefine((v, ctx) => exactlyOne(ctx, v, ['food_id', 'text']))
-  .meta({ oneOf: [{ required: ['food_id'] }, { required: ['text'] }] });
+  .superRefine((v, ctx) => exactlyOne(ctx, v, ['food_id', 'recipe_id', 'text']));
 
 export const MealsPreviewLogInput = z.strictObject({
   logged_date: LocalDate.describe("Default: today in the user's timezone.").optional(),
@@ -200,7 +202,7 @@ export const MealsPreviewLogInput = z.strictObject({
   items: z.array(MealPreviewItemInput).min(1).max(20),
 });
 
-export const ResolutionMethod = z.enum(['user_alias', 'agent_search', 'barcode', 'manual_pick', 'recent']);
+export const ResolutionMethod = z.enum(['user_alias', 'agent_search', 'barcode', 'manual_pick', 'recent', 'recipe']);
 
 export const MealPreviewItem = z.strictObject({
   item_index: z.number().int().min(0),
@@ -541,6 +543,11 @@ export const ExercisesSearchSuccess = z.strictObject({
     z.strictObject({
       exercise_id: Uuid,
       name: z.string(),
+      slug: z.string().optional(),
+      movement_pattern: z.string().optional(),
+      secondary_muscles: z.array(z.string()).optional(),
+      match_type: z.enum(['exact', 'alias', 'partial']).optional(),
+      match_reason: z.string().optional(),
       tracking_type: TrackingType,
       default_load_mode: LoadMode,
       bodyweight_fraction: NullableNumber.optional(),
@@ -978,7 +985,7 @@ export const CardioQueryOutput = withError(CardioQuerySuccess);
 
 // ─────────────────────────────────────────────────────────────── 20. training_program_manage
 
-const ProgramAction = z.enum(['list', 'get', 'install_preset', 'create', 'update', 'activate', 'advance', 'archive']);
+const ProgramAction = z.enum(['list', 'get', 'install_preset', 'create', 'update', 'duplicate', 'activate', 'advance', 'archive']);
 const isProgramRead = (action: z.infer<typeof ProgramAction>) => action === 'list' || action === 'get';
 
 export const TrainingProgramManageInput = z.strictObject({
@@ -1021,7 +1028,7 @@ export const TrainingProgramManageOutput = withError(z.union([
   z.strictObject({ action: z.literal('get'), template: WorkoutTemplateDto }),
   z.strictObject({
     status: z.literal('committed'),
-    action: z.enum(['install_preset', 'create', 'update', 'activate', 'advance']),
+    action: z.enum(['install_preset', 'create', 'update', 'duplicate', 'activate', 'advance']),
     template_id: Uuid,
     template: WorkoutTemplateDto,
     undo: UndoRef.optional(),
@@ -1042,6 +1049,128 @@ export const TrainingProgramManageOutput = withError(z.union([
     expires_at: Instant,
     tool_invocation_id: Uuid,
   }),
+]));
+
+// ─────────────────────────────────────────────────────────────── 21–24. catalog management and workout queries
+
+const ManagementMeta = {
+  confirm_token: ConfirmToken.optional(),
+  idempotency_key: IdempotencyKey.optional(),
+};
+const ManagementLimit = z.number().int().min(1).max(50).optional();
+const FoodManageAction = z.enum(['create', 'update', 'archive', 'recent', 'list_custom']);
+const isFoodManageRead = (action: z.infer<typeof FoodManageAction>) => action === 'recent' || action === 'list_custom';
+const RecipeManageAction = z.enum(['list', 'get', 'create', 'update', 'archive']);
+const isRecipeManageRead = (action: z.infer<typeof RecipeManageAction>) => action === 'list' || action === 'get';
+const ExerciseManageAction = z.enum(['get', 'create', 'update', 'add_variant']);
+const WorkoutQueryAction = z.enum(['list', 'get', 'active', 'exercise_history']);
+
+function managementConfirmation(ctx: IssueSink, input: Record<string, unknown>, read: boolean): void {
+  if (input.confirm_token === undefined) return;
+  if (read) ctx.addIssue({ code: 'custom', path: ['confirm_token'], message: 'Read actions do not accept a confirm token' });
+  else requireFields(ctx, input, ['idempotency_key'], 'confirm_token is provided');
+}
+
+function requireChange(ctx: IssueSink, input: Record<string, unknown>, fields: readonly string[]): void {
+  if (fields.every((field) => input[field] === undefined)) {
+    ctx.addIssue({ code: 'custom', message: 'Provide at least one field to update' });
+  }
+}
+
+export const FoodsManageInput = CustomFoodFields.partial().extend({
+  action: FoodManageAction,
+  food_id: Uuid.optional(),
+  limit: ManagementLimit,
+  ...ManagementMeta,
+}).superRefine((input, ctx) => {
+  if (input.action === 'create') {
+    requireFields(ctx, input, ['name', 'nutrients'], 'action=create');
+    if (input.basis === 'per_serving') requireFields(ctx, input, ['serving'], 'basis=per_serving');
+  }
+  if (input.action === 'update' || input.action === 'archive') requireFields(ctx, input, ['food_id'], `action=${input.action}`);
+  if (input.action === 'update') requireChange(ctx, input, Object.keys(CustomFoodFields.shape));
+  managementConfirmation(ctx, input, isFoodManageRead(input.action));
+});
+
+export const RecipesManageInput = RecipeFields.partial().extend({
+  action: RecipeManageAction,
+  recipe_id: Uuid.optional(),
+  expected_version: z.number().int().min(1).optional(),
+  ...ManagementMeta,
+}).superRefine((input, ctx) => {
+  if (input.action === 'create') requireFields(ctx, input, ['name', 'ingredients'], 'action=create');
+  if (input.action === 'get' || input.action === 'update' || input.action === 'archive') {
+    requireFields(ctx, input, ['recipe_id'], `action=${input.action}`);
+  }
+  if (input.action === 'update') requireChange(ctx, input, Object.keys(RecipeFields.shape));
+  managementConfirmation(ctx, input, isRecipeManageRead(input.action));
+});
+
+export const ExercisesManageInput = ExerciseFields.partial().extend({
+  ...ExerciseVariantInput.omit({ name: true }).shape,
+  action: ExerciseManageAction,
+  exercise_id: Uuid.optional(),
+  ...ManagementMeta,
+}).superRefine((input, ctx) => {
+  if (input.action === 'create') requireFields(ctx, input, ['name', 'primary_muscle'], 'action=create');
+  else requireFields(ctx, input, ['exercise_id'], `action=${input.action}`);
+  if (input.action === 'add_variant') requireFields(ctx, input, ['name'], 'action=add_variant');
+  if (input.action === 'update') requireChange(ctx, input, Object.keys(ExerciseFields.shape));
+  managementConfirmation(ctx, input, input.action === 'get');
+});
+
+export const WorkoutsQueryInput = z.strictObject({
+  action: WorkoutQueryAction,
+  date_from: LocalDate.optional(),
+  date_to: LocalDate.optional(),
+  status: z.enum(['planned', 'in_progress', 'completed', 'skipped', 'abandoned']).optional(),
+  limit: z.number().int().min(1).max(100).default(25),
+  session_id: Uuid.optional(),
+  exercise_id: Uuid.optional(),
+  exercise_name: z.string().trim().min(1).max(120).optional(),
+}).superRefine((input, ctx) => {
+  if (input.action === 'get') requireFields(ctx, input, ['session_id'], 'action=get');
+  if (input.action === 'exercise_history') exactlyOne(ctx, input, ['exercise_id', 'exercise_name']);
+  if (input.date_from && input.date_to && input.date_from > input.date_to) {
+    ctx.addIssue({ code: 'custom', path: ['date_to'], message: 'date_to must be on or after date_from' });
+  }
+});
+
+const ConfirmManagement = z.strictObject({
+  status: z.literal('confirmation_required'),
+  action: z.string(),
+  diff: z.strictObject({ before: GenericObject.nullable(), after: GenericObject }),
+  confirm_token: ConfirmToken.optional(),
+  expires_at: Instant,
+  tool_invocation_id: Uuid,
+});
+
+export const FoodsManageOutput = withError(z.union([
+  z.strictObject({ action: z.enum(['recent', 'list_custom']), results: z.array(GenericObject), warnings: z.array(Warning), offline: z.boolean() }),
+  z.strictObject({ action: z.enum(['create', 'update']), status: z.literal('committed'), food_id: Uuid, food: GenericObject }),
+  z.strictObject({ action: z.literal('archive'), status: z.literal('committed'), food_id: Uuid, archived: z.literal(true) }),
+  ConfirmManagement,
+]));
+
+export const RecipesManageOutput = withError(z.union([
+  z.strictObject({ action: z.literal('list'), recipes: z.array(GenericObject) }),
+  z.strictObject({ action: z.literal('get'), recipe: GenericObject }),
+  z.strictObject({ action: z.enum(['create', 'update']), status: z.literal('committed'), recipe_id: Uuid, recipe: GenericObject }),
+  z.strictObject({ action: z.literal('archive'), status: z.literal('committed'), recipe_id: Uuid, archived: z.literal(true) }),
+  ConfirmManagement,
+]));
+
+export const ExercisesManageOutput = withError(z.union([
+  z.strictObject({ action: z.literal('get'), exercise: GenericObject }),
+  z.strictObject({ action: z.enum(['create', 'update']), status: z.literal('committed'), exercise_id: Uuid, exercise: GenericObject }),
+  z.strictObject({ action: z.literal('add_variant'), status: z.literal('committed'), exercise_id: Uuid, variant: GenericObject }),
+  ConfirmManagement,
+]));
+
+export const WorkoutsQueryOutput = withError(z.union([
+  z.strictObject({ action: z.literal('list'), sessions: z.array(GenericObject) }),
+  z.strictObject({ action: z.enum(['get', 'active']), session: GenericObject.nullable() }),
+  z.strictObject({ action: z.literal('exercise_history'), exercise_id: Uuid, exercise_name: z.string(), sets: z.array(GenericObject) }),
 ]));
 
 // ─────────────────────────────────────────────────────────────── registry
@@ -1067,6 +1196,10 @@ export const TOOL_NAMES = [
   'cardio_log',
   'cardio_query',
   'training_program_manage',
+  'foods_manage',
+  'recipes_manage',
+  'exercises_manage',
+  'workouts_query',
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 export const ToolNameSchema = z.enum(TOOL_NAMES);
@@ -1385,7 +1518,7 @@ export const TOOLS = {
   training_program_manage: defineTool({
     name: 'training_program_manage',
     title: 'Manage workout programs',
-    description: 'List or inspect workout routines and starter presets. Install, create, edit, activate, advance or archive a routine. Archiving requires confirmation.',
+    description: 'List or inspect workout routines and starter presets. Install, create, edit, duplicate, activate, advance or archive a routine. Archiving requires confirmation.',
     input: TrainingProgramManageInput,
     output: TrainingProgramManageOutput,
     requiredScopes: [],
@@ -1400,6 +1533,57 @@ export const TOOLS = {
     baseTier: (input) => isProgramRead(input.action) ? 0 : input.action === 'archive' ? 2 : 1,
     isDestructive: (input) => input.action === 'archive',
     isWrite: true,
+  }),
+  foods_manage: defineTool({
+    name: 'foods_manage',
+    title: 'Manage custom foods',
+    description: 'List recent or custom foods, or create, update or archive a custom food. Read actions are recent and list_custom. Mark estimates with is_estimated and supply a source_note when available. Updates and archives require confirmation.',
+    input: FoodsManageInput,
+    output: FoodsManageOutput,
+    requiredScopes: [],
+    scopesFor: (input) => isFoodManageRead(input.action) ? ['nutrition:read'] : ['nutrition:write'],
+    annotations: { ...RO('Manage custom foods'), readOnlyHint: false, destructiveHint: true },
+    baseTier: (input) => isFoodManageRead(input.action) ? 0 : input.action === 'create' ? 1 : 2,
+    isDestructive: (input) => input.action === 'archive',
+    isWrite: true,
+  }),
+  recipes_manage: defineTool({
+    name: 'recipes_manage',
+    title: 'Manage recipes',
+    description: 'List and inspect saved recipes or create, update and archive recipes. List and get are read-only. Use the returned recipe_id in meals_preview_log. Archiving requires confirmation.',
+    input: RecipesManageInput,
+    output: RecipesManageOutput,
+    requiredScopes: [],
+    scopesFor: (input) => isRecipeManageRead(input.action) ? ['nutrition:read'] : ['nutrition:write'],
+    annotations: { ...RO('Manage recipes'), readOnlyHint: false, destructiveHint: true },
+    baseTier: (input) => isRecipeManageRead(input.action) ? 0 : input.action === 'archive' ? 2 : 1,
+    isDestructive: (input) => input.action === 'archive',
+    isWrite: true,
+  }),
+  exercises_manage: defineTool({
+    name: 'exercises_manage',
+    title: 'Manage exercises',
+    description: 'Get exercise details, create or update a custom exercise, or add a private variant to an exercise. Get is read-only. Updating requires confirmation.',
+    input: ExercisesManageInput,
+    output: ExercisesManageOutput,
+    requiredScopes: [],
+    scopesFor: (input) => input.action === 'get' ? ['training:read'] : ['training:write'],
+    annotations: { ...RO('Manage exercises'), readOnlyHint: false },
+    baseTier: (input) => input.action === 'get' ? 0 : input.action === 'update' ? 2 : 1,
+    isDestructive: never,
+    isWrite: true,
+  }),
+  workouts_query: defineTool({
+    name: 'workouts_query',
+    title: 'Query workouts',
+    description: 'List workout sessions by date and status, get a session with its sets, find the active workout, or read completed sets for an exercise.',
+    input: WorkoutsQueryInput,
+    output: WorkoutsQueryOutput,
+    requiredScopes: ['training:read'],
+    annotations: RO('Query workouts'),
+    baseTier: () => 0,
+    isDestructive: never,
+    isWrite: false,
   }),
 } as const satisfies Record<ToolName, ToolDef>;
 

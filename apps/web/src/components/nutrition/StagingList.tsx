@@ -1,17 +1,27 @@
 'use client';
 
-import { Check, ChefHat, Loader2, Plus, RefreshCw, Trash2, Undo2 } from 'lucide-react';
+import { Check, ChefHat, Loader2, PencilLine, Plus, RefreshCw, Trash2, Undo2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MealSlot, PrepState } from '@cadence/contracts';
 import { api, errorMessage, notifyDataChanged, type FoodSearchResult, type UndoAction } from '../../lib/client/api';
+import { ESTIMATED_TIP, isEstimatedFood } from '../../lib/client/foods';
 import { fmt, SLOT_LABEL, toNumber } from '../../lib/client/format';
 import { estimateFor, gramsFor, macrosFor, rowsToMeals, selectedFood, sumMacros, type MacroLine, type StagedRow } from '../../lib/client/staging';
 import { CONFIDENCE_CHIP, CONFIDENCE_LABEL } from '../../lib/client/vision';
 import { Num } from '../ui/Num';
 import { cx, InlineError } from '../ui/kit';
+import { QuickCustomFood } from './QuickCustomFood';
 
 const SLOTS: MealSlot[] = ['breakfast', 'lunch', 'dinner', 'snack', 'pre_workout', 'post_workout'];
 const UNITS = ['g', 'kg', 'oz', 'lb', 'ml', 'cup', 'tbsp', 'tsp', 'slice', 'piece', 'scoop', 'serving'];
+const MASS_TO_G: Record<string, number> = { g: 1, kg: 1000, oz: 28.349523125, lb: 453.59237 };
+
+/** "2 mini croissants" / "1 cup oat milk" — the typed portion, as a starting label for an estimate. */
+function portionLabel(r: Pick<StagedRow, 'name' | 'quantity' | 'unit'>): string | undefined {
+  if (r.quantity === null || r.unit in MASS_TO_G) return undefined;
+  const unit = r.unit === 'piece' || r.unit === 'serving' ? '' : ` ${r.unit}`;
+  return `${fmt(r.quantity, Number.isInteger(r.quantity) ? 0 : 1)}${unit} ${r.name}`.trim();
+}
 
 interface Committed {
   items: number;
@@ -47,6 +57,8 @@ export function StagingList({
   const [error, setError] = useState<unknown>(null);
   const [done, setDone] = useState<Committed | null>(null);
   const [undone, setUndone] = useState(false);
+  /** Row whose inline custom / estimate form is open. */
+  const [creating, setCreating] = useState<string | null>(null);
   const started = useRef(new Set<string>());
 
   const patch = useCallback((id: string, change: Partial<StagedRow>) => {
@@ -210,7 +222,18 @@ export function StagingList({
                       <option value="">Resolve on commit</option>
                     </select>
                   ) : r.candidates ? (
-                    <span>No match — sent as typed.</span>
+                    <>
+                      <span>No match.</span>
+                      {creating !== r.id ? (
+                        <button
+                          type="button"
+                          className="inline-flex min-h-[44px] items-center gap-1 font-semibold text-accent-ink hover:underline sm:min-h-0"
+                          onClick={() => setCreating(r.id)}
+                        >
+                          <PencilLine size={12} aria-hidden /> Add as estimate
+                        </button>
+                      ) : null}
+                    </>
                   ) : (
                     <span>Not matched yet</span>
                   )}
@@ -221,6 +244,29 @@ export function StagingList({
                     </span>
                   ) : null}
                 </div>
+
+                {creating === r.id ? (
+                  <QuickCustomFood
+                    className="mt-2.5"
+                    initialName={r.name}
+                    initialServingLabel={portionLabel(r)}
+                    initialGrams={r.quantity !== null && r.unit in MASS_TO_G ? Math.round(r.quantity * (MASS_TO_G[r.unit] ?? 1)) : null}
+                    submitVerb="use"
+                    onCancel={() => setCreating(null)}
+                    onCreated={(created, servingGrams) => {
+                      setCreating(null);
+                      // A mass quantity stays as typed; a count ("2 croissants") becomes the portion weight just entered.
+                      const keepMass = r.quantity !== null && r.unit in MASS_TO_G;
+                      started.current.add(r.id);
+                      patch(r.id, {
+                        candidates: [created],
+                        food_id: created.food_id,
+                        match_error: null,
+                        ...(keepMass ? {} : { quantity: servingGrams ?? created.default_portion?.gram_weight ?? null, unit: 'g' }),
+                      });
+                    }}
+                  />
+                ) : null}
 
                 {/* controls */}
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -370,19 +416,43 @@ export function PrepToggle({ value, onChange, disabled }: { value: PrepState | n
   );
 }
 
+const VERIFICATION_LABEL: Record<FoodSearchResult['verification'], string> = {
+  authoritative: 'Lab-verified',
+  label_verified: 'Label-verified',
+  community: 'Community data',
+  user: 'Entered by you',
+  unverified: 'Unverified',
+};
+
+/**
+ * Where a food's numbers come from: `USDA`, `Label`, `Open Food Facts`, `Recipe`, `Custom` (yours), or
+ * `~ Est.` for an estimate / unverified entry — tinted `attn` so a guess never passes for a measured value.
+ */
 export function SourceChip({ food }: { food: Pick<FoodSearchResult, 'source' | 'verification' | 'completeness_core_pct'> }) {
+  const pct = Math.round(food.completeness_core_pct);
+  const coverage = `${pct}% of core nutrients reported`;
+  if (isEstimatedFood(food)) {
+    return (
+      <span className="chip chip-attn" data-tip={`${ESTIMATED_TIP} · ${coverage}`} tabIndex={0} aria-label={`Estimated. ${ESTIMATED_TIP}`}>
+        <span aria-hidden>~</span> Est.
+      </span>
+    );
+  }
+  const type = food.source.source_type;
   const label =
-    food.source.source_type === 'open_food_facts'
+    type === 'open_food_facts'
       ? 'Open Food Facts'
-      : food.source.source_type.startsWith('usda')
+      : type.startsWith('usda')
         ? 'USDA'
-        : food.source.source_type === 'recipe_calculation'
+        : type === 'recipe_calculation'
           ? 'Recipe'
-          : 'Yours';
+          : type === 'label_ocr' || food.verification === 'label_verified'
+            ? 'Label'
+            : 'Custom';
   return (
-    <span className="chip" data-tip={`${food.verification} · ${Math.round(food.completeness_core_pct)}% of core nutrients reported`}>
+    <span className="chip" data-tip={`${VERIFICATION_LABEL[food.verification]} · ${coverage}`}>
       {label}
-      <span className="num opacity-70">{Math.round(food.completeness_core_pct)}%</span>
+      <span className="num opacity-70">{pct}%</span>
     </span>
   );
 }
