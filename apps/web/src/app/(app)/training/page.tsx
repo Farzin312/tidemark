@@ -8,7 +8,8 @@ import { useApi } from '../../../lib/client/hooks';
 import { MUSCLE_LABEL, type Muscle } from '../../../lib/client/muscles';
 import { QuickLogBar } from '../../../components/coach/QuickLogBar';
 import { LiveSession } from '../../../components/training/LiveSession';
-import { CyclePlanner, MuscleSection, RecentSessions, StartCard, TrophyShelf } from '../../../components/training/Sections';
+import { ProgramsHub } from '../../../components/training/ProgramsHub';
+import { MuscleSection, RecentSessions, StartCard, TrophyShelf } from '../../../components/training/Sections';
 import { SessionRecapSheet } from '../../../components/training/SessionRecap';
 import { AnimatedNumber } from '../../../components/ui/AnimatedNumber';
 import { Num } from '../../../components/ui/Num';
@@ -77,7 +78,7 @@ export default function TrainingPage() {
             Lift, <span className="display-italic">logged</span>.
           </>
         }
-        lede="Live session console, muscle volume, and rotating split."
+        lede="Live session console, programs, muscle volume, and records."
         actions={
           data ? (
             <p className="text-[12.5px] text-ink-2">
@@ -113,14 +114,14 @@ export default function TrainingPage() {
                 }}
               />
             ) : (
-              <StartCard overview={data} onStarted={handleStarted} />
+              <StartCard overview={data} onStarted={handleStarted} onBrowsePrograms={() => setTab('split')} />
             )}
           </div>
 
           {activeId ? (
             <div className="flex items-center justify-between gap-3 border-t border-line pt-4">
               <p className="text-[12.5px] text-ink-3">
-                {showHistoryWhileLive ? 'Browsing history while your session stays live above.' : 'Recent sessions, split & records stay tucked away while you lift.'}
+                {showHistoryWhileLive ? 'Browsing history while your session stays live above.' : 'Recent sessions, programs & records stay tucked away while you lift.'}
               </p>
               <button
                 type="button"
@@ -149,7 +150,7 @@ export default function TrainingPage() {
                 onChange={setTab}
                 options={[
                   { value: 'recent', label: 'Recent' },
-                  { value: 'split', label: 'Split' },
+                  { value: 'split', label: 'Programs' },
                   { value: 'muscles', label: 'Muscles' },
                   { value: 'records', label: 'Records', badge: prCount > 0 ? prCount : undefined },
                 ]}
@@ -163,9 +164,9 @@ export default function TrainingPage() {
               ) : null}
 
               {tab === 'split' ? (
-                <section role="tabpanel" aria-label="Rotating cycle planner" className="animate-enter pt-6">
-                  <SectionHead title="Rotating cycle planner" sub="Advances on completion." />
-                  <CyclePlanner overview={data} onStarted={handleStarted} />
+                <section role="tabpanel" aria-label="Programs and split" className="animate-enter pt-6">
+                  <SectionHead title="Programs & split" sub="Your running program, saved programs, and starter templates." />
+                  <ProgramsHub overview={data} onStarted={handleStarted} />
                 </section>
               ) : null}
 

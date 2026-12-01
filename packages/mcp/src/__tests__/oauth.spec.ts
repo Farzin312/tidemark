@@ -473,12 +473,12 @@ describe('Streamable HTTP resource server', () => {
     expect(bad.headers.get('www-authenticate')).toContain('error="invalid_token"');
   });
 
-  it('lists all 19 tools with annotations and executes an in-scope call', async () => {
+  it('lists all 20 tools with annotations and executes an in-scope call', async () => {
     const { tokens } = await issueTokens('user-a');
     const sid = await initSession(tokens.access_token);
     const list = await handler.handle(mcpRequest(tokens.access_token, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, sid));
     const body = (await list.json()) as { result: { tools: Array<{ name: string; annotations: Record<string, unknown> }> } };
-    expect(body.result.tools).toHaveLength(19);
+    expect(body.result.tools).toHaveLength(20);
     expect(body.result.tools.map((t) => t.name)).toEqual(CADENCE_TOOL_CATALOG.map((t) => t.name));
     expect(body.result.tools.find((t) => t.name === 'foods_search')!.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: true });
     expect(body.result.tools.some((t) => t.name === 'ask_clarification' || t.name === 'present_summary')).toBe(false);
@@ -490,6 +490,25 @@ describe('Streamable HTTP resource server', () => {
     expect(callBody.result.isError).toBeFalsy();
     expect(executor.calls[0]).toMatchObject({ toolName: 'foods_search', baseTier: 0, principal: { userId: 'user-a' } });
     expect(executor.calls[0]!.sessionRef).not.toBe(sid); // raw session id never leaves the transport layer
+  });
+
+  it('publishes the training program schema and applies action-specific scopes to calls', async () => {
+    const { tokens } = await issueTokens('user-a', 'training:read');
+    const sid = await initSession(tokens.access_token);
+    const rpc = async (id: number, method: string, params?: object) =>
+      handler.handle(mcpRequest(tokens.access_token, { jsonrpc: '2.0', id, method, params }, sid));
+    const list = await (await rpc(10, 'tools/list')).json();
+    expect(list.result.tools).toContainEqual(expect.objectContaining({
+      name: 'training_program_manage',
+      inputSchema: expect.objectContaining({ type: 'object', required: ['action'] }),
+    }));
+    const call = await (await rpc(11, 'tools/call', { name: 'training_program_manage', arguments: { action: 'list' } })).json();
+    expect(call.result.isError).toBeFalsy();
+    expect(executor.calls[0]).toMatchObject({ toolName: 'training_program_manage', baseTier: 0 });
+
+    const denied = await rpc(12, 'tools/call', { name: 'training_program_manage', arguments: { action: 'install_preset', preset_id: 'upper_lower_4' } });
+    expect(denied.status).toBe(403);
+    expect(denied.headers.get('www-authenticate')).toContain('scope="training:write"');
   });
 
   it('missing scope returns 403 insufficient_scope with a step-up challenge', async () => {

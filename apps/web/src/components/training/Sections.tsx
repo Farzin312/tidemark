@@ -1,45 +1,77 @@
 'use client';
 
-import { ArrowLeft, ArrowRight, Bookmark, Calendar, ChevronRight, Copy, Loader2, Pencil, Play, Plus, Trash2, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Bookmark, Calendar, ChevronRight, Copy, LayoutList, Loader2, Pencil, Play, Plus, X } from 'lucide-react';
 import { useId, useMemo, useState, type CSSProperties } from 'react';
 import type { WorkoutSessionDto } from '@cadence/contracts';
-import { api, notifyDataChanged, type TrainingOverviewDto } from '../../lib/client/api';
+import { api, notifyDataChanged, type PlannedExerciseDto, type TrainingOverviewDto } from '../../lib/client/api';
 import { daysBetween, fmt, fmtDate, fmtDuration, fmtTrim, localDate, titleCase } from '../../lib/client/format';
 import { extent, linear, linePath } from '../../lib/client/geometry';
 import { useApi } from '../../lib/client/hooks';
 import { groupsForExercise, MUSCLE_LABEL, MUSCLES, muscleLoad, type Muscle } from '../../lib/client/muscles';
+import { DRIFT_LABEL, plannedExercisesOf, plannedName, prescriptionExtras, SCHEDULE_LABEL, setsRepsText } from '../../lib/client/programs';
 import { describeLoad } from '../../lib/client/training-math';
 import { pathLength, ScrubChart, useContainerWidth } from '../charts/Scrub';
 import { useCoach } from '../coach/CoachProvider';
 import { IconCoach, PR_LABEL, PrMedal, type PrFlagKind } from '../ui/CadenceIcons';
 import { Num } from '../ui/Num';
 import { useToast } from '../ui/Toast';
-import { cx, EmptyState, Field, InlineError, LoadError, Sheet, SkeletonRows } from '../ui/kit';
+import { cx, EmptyState, InlineError, LoadError, Sheet, SkeletonRows } from '../ui/kit';
 import { CycleWheel } from './CycleWheel';
 import { MuscleMap } from './MuscleMap';
+import { ProgramBuilder, seedFromTemplate } from './ProgramBuilder';
 import { SaveTemplateInline, useSavedTemplates, type SavedTemplateRef } from './SessionRecap';
 
-type Template = NonNullable<TrainingOverviewDto['template']>;
-type TemplateDay = Template['days'][number];
-
-interface Planned {
-  name: string;
-  sets: number | null;
-  reps: number | null;
+/** A day's planned exercises, read defensively (server rows, legacy shapes, bare slugs). */
+export function plannedOf(day: { planned_exercises: unknown[] }): PlannedExerciseDto[] {
+  return plannedExercisesOf(day.planned_exercises);
 }
 
-function plannedOf(day: TemplateDay): Planned[] {
-  return day.planned_exercises.flatMap((p) => {
-    if (typeof p !== 'object' || p === null) return [];
-    const rec = p as { exercise_slug?: unknown; sets?: unknown; reps?: unknown };
-    if (typeof rec.exercise_slug !== 'string') return [];
-    return [{ name: titleCase(rec.exercise_slug.replace(/-/g, ' ')), sets: typeof rec.sets === 'number' ? rec.sets : null, reps: typeof rec.reps === 'number' ? rec.reps : null }];
-  });
+/** The prescription table for one program day: `4 × 6–8 · RIR 2 · 180s rest`, notes and superset badges. */
+export function PlannedExerciseList({ planned, dense = false }: { planned: PlannedExerciseDto[]; dense?: boolean }) {
+  if (planned.length === 0) return <p className="text-[13px] text-ink-3">No planned exercises — log freely.</p>;
+  return (
+    <ol className="divide-y divide-line">
+      {planned.map((p, i) => {
+        const extras = prescriptionExtras(p);
+        const muscle = p.primary_muscles?.[0];
+        return (
+          <li key={`${p.exercise_id ?? p.exercise_slug ?? p.exercise_name ?? 'x'}-${i}`} className={cx('grid grid-cols-[18px_minmax(0,1fr)_auto] items-baseline gap-x-2', dense ? 'py-1.5' : 'py-2')}>
+            <span className="num text-[11.5px] text-ink-3">{i + 1}</span>
+            <span className="min-w-0">
+              <span className="flex min-w-0 items-center gap-1.5">
+                {p.superset_group ? (
+                  <span className="chip chip-accent num !h-[18px] shrink-0 !px-1.5 !text-[10px]" title={`Superset ${p.superset_group}`}>
+                    {p.superset_group}
+                  </span>
+                ) : null}
+                <span className={cx('truncate font-medium', dense ? 'text-[13.5px]' : 'text-[14px]')}>{plannedName(p)}</span>
+                {muscle && !dense ? <span className="hidden truncate text-[11px] text-ink-3 sm:inline">{titleCase(muscle)}</span> : null}
+              </span>
+              {p.notes ? <span className="block truncate text-[11.5px] text-ink-3">{p.notes}</span> : null}
+            </span>
+            <span className="text-right">
+              <span className="num block text-[13.5px] text-ink">{setsRepsText(p)}</span>
+              {extras ? <span className="num block text-[11px] text-ink-3">{extras}</span> : null}
+            </span>
+          </li>
+        );
+      })}
+    </ol>
+  );
 }
 
 // ─────────────────────────────────────────────────────────────── start
 
-export function StartCard({ overview, onStarted }: { overview: TrainingOverviewDto; onStarted: (sessionId: string) => void }) {
+export function StartCard({
+  overview,
+  onStarted,
+  onBrowsePrograms,
+}: {
+  overview: TrainingOverviewDto;
+  onStarted: (sessionId: string) => void;
+  /** Opens the Programs tab; offered when no program is running. */
+  onBrowsePrograms?: () => void;
+}) {
   const toast = useToast();
   const today = localDate();
   const [workoutDate, setWorkoutDate] = useState(today);
@@ -116,7 +148,9 @@ export function StartCard({ overview, onStarted }: { overview: TrainingOverviewD
           <p className="mt-2 max-w-[46ch] text-[14px] leading-snug text-ink-2">
             {next
               ? `${next.focus ?? 'No focus set'} · ${next.planned_exercise_count} exercise${next.planned_exercise_count === 1 ? '' : 's'}${next.estimated_duration_min ? ` · ~${next.estimated_duration_min} min` : ''}`
-              : 'Start an open session, or build a rotation below.'}
+              : overview.template
+                ? 'Start an open session, or pick a day below.'
+                : 'Start an open session, or pick a program to follow.'}
           </p>
           <div className="mt-5 flex flex-wrap gap-2">
             {next ? (
@@ -127,6 +161,11 @@ export function StartCard({ overview, onStarted }: { overview: TrainingOverviewD
             <button type="button" className={cx('btn tactile h-13 px-5', !next && 'btn-primary')} disabled={busy !== null} onClick={() => void start('open', { ad_hoc_title: 'Open session' }, 'Open session started')}>
               {busy === 'open' ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />} Open session
             </button>
+            {!overview.template && onBrowsePrograms ? (
+              <button type="button" className="btn btn-quiet tactile h-13 px-4" onClick={onBrowsePrograms}>
+                <LayoutList size={16} aria-hidden /> Browse programs
+              </button>
+            ) : null}
           </div>
 
           {splitDays.length > 0 || saved.length > 0 ? (
@@ -171,14 +210,21 @@ export function StartCard({ overview, onStarted }: { overview: TrainingOverviewD
             <>
               <p className="eyebrow">On the plan</p>
               <ol className="mt-2 space-y-1.5">
-                {planned.map((p, i) => (
-                  <li key={`${p.name}-${i}`} className="flex items-baseline justify-between gap-3 border-b border-line pb-1.5 text-[14px] last:border-b-0">
-                    <span className="min-w-0 truncate">{p.name}</span>
-                    <span className="num shrink-0 text-ink-2">
-                      {p.sets ?? '—'} × {p.reps ?? '—'}
-                    </span>
-                  </li>
-                ))}
+                {planned.map((p, i) => {
+                  const extras = prescriptionExtras(p);
+                  return (
+                    <li key={`${plannedName(p)}-${i}`} className="flex items-baseline justify-between gap-3 border-b border-line pb-1.5 text-[14px] last:border-b-0">
+                      <span className="flex min-w-0 items-baseline gap-1.5">
+                        {p.superset_group ? <span className="num shrink-0 text-[11px] text-accent">{p.superset_group}</span> : null}
+                        <span className="truncate">{plannedName(p)}</span>
+                      </span>
+                      <span className="num shrink-0 text-right text-ink-2">
+                        {setsRepsText(p)}
+                        {extras ? <span className="ml-1.5 text-[11px] text-ink-3">{p.target_rir != null ? `RIR ${p.target_rir}` : extras}</span> : null}
+                      </span>
+                    </li>
+                  );
+                })}
               </ol>
             </>
           ) : (
@@ -351,21 +397,25 @@ function Stat({ label, children }: { label: string; children: React.ReactNode })
 
 // ─────────────────────────────────────────────────────────────── rotating cycle planner
 
-interface EditDay {
-  name: string;
-  focus: string;
-  source: TemplateDay | null;
-}
-
-export function CyclePlanner({ overview, onStarted }: { overview: TrainingOverviewDto; onStarted: (sessionId: string) => void }) {
+export function CyclePlanner({
+  overview,
+  onStarted,
+  embedded = false,
+}: {
+  overview: TrainingOverviewDto;
+  onStarted: (sessionId: string) => void;
+  /** Inside the Programs hub: the hub header owns the program name and the Edit action. */
+  embedded?: boolean;
+}) {
   const toast = useToast();
   const template = overview.template;
   const [picked, setPicked] = useState<number | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [editing, setEditing] = useState(false);
+  const [builder, setBuilder] = useState<'create' | 'edit' | null>(null);
 
   const day = template?.days.find((d) => d.cycle_position === (picked ?? template.next_cycle_position)) ?? null;
   const isNext = day !== null && template !== null && day.cycle_position === template.next_cycle_position;
+  const planned = day ? plannedOf(day) : [];
 
   const act = async (key: string, fn: () => Promise<unknown>, title: string) => {
     setBusy(key);
@@ -385,16 +435,16 @@ export function CyclePlanner({ overview, onStarted }: { overview: TrainingOvervi
     return (
       <>
         <EmptyState
-          title="No rotation yet"
+          title="No program yet"
           action={
-            <button type="button" className="btn btn-primary" onClick={() => setEditing(true)}>
-              <Plus size={15} /> Build a rotation
+            <button type="button" className="btn btn-primary" onClick={() => setBuilder('create')}>
+              <Plus size={15} /> Build a program
             </button>
           }
         >
-          A sequence of sessions over a span of days. Advances on completion.
+          A sequence of training days with sets, reps, RIR and rest for every exercise. Advances on completion.
         </EmptyState>
-        <RotationEditor open={editing} onClose={() => setEditing(false)} template={null} />
+        <ProgramBuilder open={builder !== null} mode="create" onClose={() => setBuilder(null)} />
       </>
     );
   }
@@ -425,7 +475,7 @@ export function CyclePlanner({ overview, onStarted }: { overview: TrainingOvervi
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div className="min-w-0">
             <p className="eyebrow">
-              {template.name} · cycle <span className="num">{template.cycle_number}</span>
+              {embedded ? 'Day' : template.name} · cycle <span className="num">{template.cycle_number}</span>
             </p>
             <h3 className="display mt-0.5 text-[28px] leading-none sm:text-[30px]">
               {day ? (
@@ -437,9 +487,11 @@ export function CyclePlanner({ overview, onStarted }: { overview: TrainingOvervi
               )}
             </h3>
           </div>
-          <button type="button" className="btn btn-quiet btn-sm" onClick={() => setEditing(true)}>
-            <Pencil size={13} /> Edit rotation
-          </button>
+          {embedded ? null : (
+            <button type="button" className="btn btn-quiet btn-sm min-h-[44px] sm:min-h-[32px]" onClick={() => setBuilder('edit')}>
+              <Pencil size={13} /> Edit program
+            </button>
+          )}
         </div>
         {day ? (
           <>
@@ -448,23 +500,14 @@ export function CyclePlanner({ overview, onStarted }: { overview: TrainingOvervi
               {day.estimated_duration_min ? ` · ~${day.estimated_duration_min} min` : ''}
               {isNext ? ' · next' : day.cycle_position < template.next_cycle_position ? ' · done' : ' · upcoming'}
             </p>
-            {plannedOf(day).length > 0 ? (
-              <ul className="mt-3 flex flex-wrap gap-1.5">
-                {plannedOf(day).map((p, i) => (
-                  <li key={`${p.name}-${i}`} className="chip !h-auto !py-1">
-                    {p.name}{' '}
-                    <span className="num opacity-70">
-                      {p.sets ?? '—'}×{p.reps ?? '—'}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
+            <div className="mt-3 border-t border-line">
+              <PlannedExerciseList planned={planned} />
+            </div>
             <div className="mt-4 flex flex-wrap gap-2">
               {overview.active_session ? null : (
                 <button
                   type="button"
-                  className="btn btn-ink tactile"
+                  className="btn btn-ink tactile min-h-[44px]"
                   disabled={busy !== null}
                   onClick={() =>
                     void act(
@@ -481,142 +524,24 @@ export function CyclePlanner({ overview, onStarted }: { overview: TrainingOvervi
                 </button>
               )}
               {!isNext ? (
-                <button type="button" className="btn tactile" disabled={busy !== null} onClick={() => void act('set', () => api.templates.update(template.id, { set_next_cycle_position: day.cycle_position }), `${day.name} is now next`)}>
+                <button type="button" className="btn tactile min-h-[44px]" disabled={busy !== null} onClick={() => void act('set', () => api.templates.update(template.id, { set_next_cycle_position: day.cycle_position }), `${day.name} is now next`)}>
                   Make this next
                 </button>
               ) : null}
-              <button type="button" className="btn btn-quiet" disabled={busy !== null} onClick={() => void act('prev', () => api.templates.update(template.id, { advance: 'previous' }), 'Moved back one session')} title="Repeat the previous session">
+              <button type="button" className="btn btn-quiet min-h-[44px]" disabled={busy !== null} onClick={() => void act('prev', () => api.templates.update(template.id, { advance: 'previous' }), 'Moved back one session')} title="Repeat the previous session">
                 <ArrowLeft size={14} /> Back one
               </button>
-              <button type="button" className="btn btn-quiet" disabled={busy !== null} onClick={() => void act('next', () => api.templates.update(template.id, { advance: 'next' }), 'Skipped ahead one session')} title="Skip this session without logging it">
+              <button type="button" className="btn btn-quiet min-h-[44px]" disabled={busy !== null} onClick={() => void act('next', () => api.templates.update(template.id, { advance: 'next' }), 'Skipped ahead one session')} title="Skip this session without logging it">
                 Skip one <ArrowRight size={14} />
               </button>
             </div>
           </>
         ) : null}
         <p className="mt-4 border-t border-line pt-3 text-[12px] text-ink-3">
-          {template.drift_policy === 'sequence_preserving'
-            ? 'Advances on completion.'
-            : template.drift_policy === 'calendar_locked'
-              ? 'Calendar-locked schedule.'
-              : 'Catch-up window enabled.'}
+          {SCHEDULE_LABEL[template.schedule_mode]} · {DRIFT_LABEL[template.drift_policy]}
         </p>
       </div>
-      <RotationEditor open={editing} onClose={() => setEditing(false)} template={template} />
-    </div>
-  );
-}
-
-function RotationEditor({ open, onClose, template }: { open: boolean; onClose: () => void; template: Template | null }) {
-  return (
-    <Sheet open={open} onClose={onClose} eyebrow="Rotating cycle planner" title={template ? 'Edit the rotation' : 'Build a rotation'} width={560}>
-      {open ? <RotationForm template={template} onClose={onClose} /> : null}
-    </Sheet>
-  );
-}
-
-const STARTER: [string, string][] = [
-  ['Upper A', 'Horizontal push / pull'],
-  ['Lower A', 'Squat pattern'],
-  ['Push', 'Chest, shoulders, triceps'],
-  ['Pull', 'Back and biceps'],
-  ['Lower B', 'Hinge pattern'],
-  ['Upper B', 'Vertical push / pull'],
-];
-
-function RotationForm({ template, onClose }: { template: Template | null; onClose: () => void }) {
-  const toast = useToast();
-  const [name, setName] = useState(template?.name ?? '6-in-14 rotation');
-  const [span, setSpan] = useState(template?.cycle_span_days ?? 14);
-  const [days, setDays] = useState<EditDay[]>(() => (template ? template.days.map((d) => ({ name: d.name, focus: d.focus ?? '', source: d })) : STARTER.map(([n, f]) => ({ name: n, focus: f, source: null }))));
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>(null);
-  const valid = name.trim().length > 0 && days.length > 0 && days.length <= span && days.every((d) => d.name.trim().length > 0);
-
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    const payloadDays = days.map((d) => ({
-      name: d.name.trim(),
-      focus: d.focus.trim() || null,
-      ...(d.source ? { planned_exercises: d.source.planned_exercises, estimated_duration_min: d.source.estimated_duration_min, day_offset: d.source.day_offset } : {}),
-    }));
-    try {
-      if (template) await api.templates.update(template.id, { name: name.trim(), days: payloadDays });
-      else await api.templates.create({ name: name.trim(), schedule_mode: 'rotating_cycle', cycle_span_days: span, days: payloadDays });
-      notifyDataChanged();
-      toast.push({ title: template ? 'Rotation updated' : 'Rotation created', detail: `${days.length} sessions over ${span} days`, tone: 'ok' });
-      onClose();
-    } catch (cause) {
-      setError(cause);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="space-y-4">
-      <div className="grid grid-cols-3 gap-3">
-        <div className="col-span-2">
-          <Field label="Name">
-            <input className="input" value={name} maxLength={120} onChange={(e) => setName(e.target.value)} />
-          </Field>
-        </div>
-        <Field label="Span (days)" hint={template ? 'Fixed' : undefined}>
-          <input className="input input-num" inputMode="numeric" value={span} disabled={template !== null} onChange={(e) => setSpan(Math.max(1, Math.min(56, Number(e.target.value.replace(/\D/g, '')) || 1)))} />
-        </Field>
-      </div>
-
-      <div>
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <span className="label !mb-0">
-            Sessions · <span className="num">{days.length}</span> / <span className="num">{span}</span> days
-          </span>
-          <button type="button" className="btn btn-quiet btn-sm" disabled={days.length >= Math.min(28, span)} onClick={() => setDays((list) => [...list, { name: `Session ${list.length + 1}`, focus: '', source: null }])}>
-            <Plus size={13} /> Add session
-          </button>
-        </div>
-        <ol className="space-y-2.5 sm:space-y-2">
-          {days.map((d, i) => (
-            <li key={i} className="grid grid-cols-[20px_1fr_auto] items-start gap-2 sm:flex sm:items-center">
-              <span className="num pt-2 text-[12px] text-ink-3 sm:w-5 sm:shrink-0 sm:pt-0">{i + 1}</span>
-              <div className="grid min-w-0 flex-1 grid-cols-1 gap-1.5 sm:grid-cols-[36%_1fr] sm:gap-2">
-                <input
-                  className="input input-sm"
-                  aria-label={`Session ${i + 1} name`}
-                  placeholder="Session name"
-                  value={d.name}
-                  maxLength={80}
-                  onChange={(e) => setDays((list) => list.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))}
-                />
-                <input
-                  className="input input-sm min-w-0"
-                  aria-label={`Session ${i + 1} focus`}
-                  placeholder="Focus"
-                  value={d.focus}
-                  maxLength={120}
-                  onChange={(e) => setDays((list) => list.map((x, j) => (j === i ? { ...x, focus: e.target.value } : x)))}
-                />
-              </div>
-              <button
-                type="button"
-                className="btn btn-quiet btn-icon btn-sm shrink-0"
-                aria-label={`Remove session ${i + 1}`}
-                disabled={days.length <= 1}
-                onClick={() => setDays((list) => list.filter((_, j) => j !== i))}
-              >
-                <Trash2 size={13} />
-              </button>
-            </li>
-          ))}
-        </ol>
-        {days.length > span ? <p className="mt-2 text-[12px] text-attn">Sessions cannot exceed days in span.</p> : null}
-      </div>
-      {error ? <InlineError error={error} /> : null}
-      <button type="button" className="btn btn-primary btn-lg w-full" disabled={!valid || busy} onClick={() => void save()}>
-        {busy ? <Loader2 size={16} className="animate-spin" /> : null} {template ? 'Save rotation' : 'Create rotation'}
-      </button>
-      <p className="text-[12px] text-ink-3">Existing planned exercises stay intact.</p>
+      {embedded ? null : <ProgramBuilder open={builder !== null} mode={builder ?? 'edit'} seed={builder === 'edit' ? seedFromTemplate(template) : null} onClose={() => setBuilder(null)} />}
     </div>
   );
 }

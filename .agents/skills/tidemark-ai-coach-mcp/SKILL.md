@@ -1,7 +1,7 @@
 ---
 name: tidemark-ai-coach-mcp
 description: >-
-  Maintain and extend Tidemark's AI Coach command router, 19 MCP/agent tools,
+  Maintain and extend Tidemark's AI Coach command router, 20 MCP/agent tools,
   OAuth 2.1 security, BYOM provider adapters, taint-based risk gating, and 22-case eval suite.
 ---
 
@@ -32,6 +32,8 @@ Tidemark supports seamless AI logging and analysis across **all** fitness domain
 - MCP and OAuth registration, token, and revocation preflights check the allowlist. Allowed origins can read `Mcp-Session-Id` and `WWW-Authenticate`. `CADENCE_MCP_ALLOWED_ORIGINS` accepts comma-separated origins in addition to the instance, ChatGPT, and Claude. Discovery metadata is public. Tidemark’s authorization page uses double-submit CSRF and groups read and write permissions.
 - Owners and admins manage `scope: 'instance'` connections. Shared secrets use the instance AAD and mutations leave instance-level audit events. Members can select and use shared models through the same provider egress controls.
 - `progress_summary` accepts `profile` and `streaks` sections. Profile data requires `profile:read` and biometric fields also require `metrics:read`. Streaks require nutrition, training, metrics, and goals read scopes. The coach uses validated `coach_profile.*` preferences, and meal vision uses dietary notes as context while preserving the evidence in the photo.
+
+- `training_program_manage` lists saved workout programs and starter presets, inspects a program, installs presets, creates and edits routines, activates programs, and advances the schedule cursor. Listing and inspection use `training:read`. Mutations use `training:write`, and archive requires Tier-2 confirmation. Template plans support exercise names, rep ranges, RIR, rest, timed work and supersets.
 
 ## Verification Commands
 ```sh

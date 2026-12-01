@@ -9,6 +9,7 @@ import {
   requestWithRetry,
   type RetryPolicy,
 } from './http';
+import { isStrictCompatibleSchema, sanitizeWireToolSchema } from './schema';
 import {
   ProviderError,
   type AdapterOptions,
@@ -87,12 +88,15 @@ export class AnthropicMessagesAdapter implements ChatProvider {
     };
     if (systemParts.length > 0) body.system = systemParts.map((m) => m.content).join('\n\n');
     if (req.tools && req.tools.length > 0 && req.toolChoice !== 'none') {
-      body.tools = req.tools.map((t) => ({
-        name: t.name,
-        description: t.description,
-        input_schema: t.inputSchema,
-        ...(req.strictTools ? { strict: true } : {}),
-      }));
+      body.tools = req.tools.map((t) => {
+        const inputSchema = sanitizeWireToolSchema(t.inputSchema);
+        return {
+          name: t.name,
+          description: t.description,
+          input_schema: inputSchema,
+          ...(req.strictTools === true && isStrictCompatibleSchema(inputSchema) ? { strict: true } : {}),
+        };
+      });
       body.tool_choice = { type: 'auto' };
     }
     return body;

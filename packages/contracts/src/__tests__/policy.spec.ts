@@ -65,6 +65,7 @@ const VALID: Record<ToolName, unknown> = {
   preferences_manage: { action: 'get' },
   cardio_log: { op: 'log', activity_type: 'run', duration_s: 1920, distance: { value: 6.4, unit: 'km' }, idempotency_key: IDEM },
   cardio_query: { date_from: '2026-11-01' },
+  training_program_manage: { action: 'list' },
 };
 
 /** One invalid input per tool (violates a documented rule). */
@@ -98,13 +99,14 @@ const INVALID: Record<ToolName, unknown> = {
   preferences_manage: { action: 'set', key: 'agent.auto_execute_tier1', value: true, idempotency_key: IDEM }, // not allow-listed
   cardio_log: { op: 'log', activity_type: 'run', duration_s: 600, avg_heart_rate: 170, max_heart_rate: 150, idempotency_key: IDEM },
   cardio_query: { limit: 0 },
+  training_program_manage: { action: 'archive', template_id: U1, confirm_token: CF },
 };
 
 describe('tool catalogue', () => {
-  it('has exactly the 19 documented tools', () => {
-    expect(TOOL_NAMES).toHaveLength(19);
+  it('has exactly the 20 documented tools', () => {
+    expect(TOOL_NAMES).toHaveLength(20);
     expect(Object.keys(TOOLS).sort()).toEqual([...TOOL_NAMES].sort());
-    expect(listToolDescriptors()).toHaveLength(19);
+    expect(listToolDescriptors()).toHaveLength(20);
   });
 
   it('defines exactly 9 scopes and 20 error codes', () => {
@@ -149,6 +151,19 @@ describe('tool catalogue', () => {
     const err = new CadenceError('UNDO_NOT_AVAILABLE', 'not latest', { details: { current_revision: 3 } }).toEnvelope();
     expect(out.safeParse(err).success).toBe(true);
     expect(err.error.retryable).toBe(false);
+  });
+
+  it('validates planned exercise identifiers and rep ranges for program writes', () => {
+    const args = (plannedExercise: unknown) => ({
+      action: 'create', name: 'Routine', days: [{ name: 'Day 1', planned_exercises: [plannedExercise] }],
+    });
+    expect(parseToolInput('training_program_manage', args({ exercise_name: 'New exercise', reps_min: 8, reps_max: 12, rest_s: 90 }))).toMatchObject({
+      success: true, data: { include_presets: true, days: [{ planned_exercises: [{ sets: 3 }] }] },
+    });
+    expect(parseToolInput('training_program_manage', args({ sets: 3 })).success).toBe(false);
+    expect(parseToolInput('training_program_manage', args({ exercise_name: 'Plank', reps_min: 12, reps_max: 8 })).success).toBe(false);
+    expect(requiredScopesFor('training_program_manage', { action: 'list' }).allOf).toEqual(['training:read']);
+    expect(requiredScopesFor('training_program_manage', { action: 'archive' }).allOf).toEqual(['training:write']);
   });
 
   it('resolves action-dependent scopes', () => {

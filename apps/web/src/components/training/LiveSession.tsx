@@ -3,8 +3,9 @@
 import { Check, ChevronDown, Flag, Flame, Layers, Loader2, Minus, Pencil, Play, Plus, Repeat2, Search, SkipForward, Sun, Timer, Trash2, Volume2, VolumeX, X } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { LoadMode, WorkoutSessionDto } from '@cadence/contracts';
-import { api, isQueued, notifyDataChanged, type ExerciseSearchResult, type SetInput, type WorkoutFinishedDto } from '../../lib/client/api';
+import { api, isQueued, notifyDataChanged, type ExerciseSearchResult, type PlannedExerciseDto, type SetInput, type WorkoutFinishedDto } from '../../lib/client/api';
 import { fmt, fmtClock, fmtDate, fmtTrim, titleCase, toNumber, uuid } from '../../lib/client/format';
+import { BODYWEIGHT_EQUIPMENT, CUSTOM_EQUIPMENT, CUSTOM_MUSCLES, plannedExercisesOf, plannedName, prescriptionExtras, setsRepsText } from '../../lib/client/programs';
 import { useApi, useDebounced, useLocalState, useMounted, useNow } from '../../lib/client/hooks';
 import type { QuickAction } from '../../lib/client/quicklog';
 import {
@@ -186,18 +187,20 @@ function toPicked(r: ExerciseSearchResult): Picked {
   return { id: r.exercise_id, name: r.name, mode: r.default_load_mode, last, equipment: r.equipment ?? null };
 }
 
-function plannedNames(plan: WorkoutSessionDto['plan']): string[] {
-  const out: string[] = [];
-  for (const item of plan ?? []) {
-    if (typeof item !== 'object' || item === null) continue;
-    const list = (item as { exercises?: unknown }).exercises;
-    if (!Array.isArray(list)) continue;
-    for (const entry of list) {
-      const slug = typeof entry === 'string' ? entry : typeof entry === 'object' && entry !== null && typeof (entry as { exercise_slug?: unknown }).exercise_slug === 'string' ? (entry as { exercise_slug: string }).exercise_slug : null;
-      if (slug) out.push(titleCase(slug.replace(/-/g, ' ')));
-    }
-  }
-  return [...new Set(out)];
+interface PlanItem {
+  plan: PlannedExerciseDto;
+  name: string;
+  /** Sets already logged against this exercise in the session (warm-ups excluded). */
+  done: number;
+}
+
+/** The session's plan matched against what has been logged so far, by exercise id first and then by name. */
+function planProgress(plan: WorkoutSessionDto['plan'], blocks: WorkoutSessionDto['blocks']): PlanItem[] {
+  return plannedExercisesOf(plan).map((p) => {
+    const name = plannedName(p);
+    const block = blocks.find((b) => (p.exercise_id ? b.exercise_id === p.exercise_id : false) || b.exercise_name.toLowerCase() === name.toLowerCase());
+    return { plan: p, name, done: block ? block.sets.filter((s) => s.set_type !== 'warmup').length : 0 };
+  });
 }
 
 function draftLabel(d: DraftSet): string {
@@ -305,6 +308,27 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
     } catch (cause) {
       toast.fail("Couldn't search exercises", cause);
     }
+  };
+
+  /** Pick a planned exercise and pre-fill its prescription: reps (or the range floor), RPE from target RIR, rest length. */
+  const pickPlanned = (item: PlanItem) => {
+    const p = item.plan;
+    const apply = () => {
+      setDraft((d) => {
+        const reps = p.reps ?? p.reps_min ?? null;
+        const rpe = p.target_rir != null ? Math.min(10, Math.max(6, 10 - p.target_rir)) : null;
+        return { ...d, set_type: 'working', ...(reps !== null && reps >= 1 ? { reps } : {}), ...(rpe !== null ? { rpe } : {}) };
+      });
+      if (p.rest_s != null && (REST_PRESETS as readonly number[]).includes(p.rest_s) && rest.endsAt === null) setPreset(p.rest_s);
+    };
+    const block = data?.blocks.find((b) => (p.exercise_id ? b.exercise_id === p.exercise_id : false) || b.exercise_name.toLowerCase() === item.name.toLowerCase());
+    const id = p.exercise_id ?? block?.exercise_id;
+    if (id) {
+      pick({ id, name: block?.exercise_name ?? item.name, mode: p.load_mode ?? block?.load_mode ?? 'external', last: null, equipment: null });
+      apply();
+      return;
+    }
+    void pickByName(item.name, apply);
   };
 
   const logSets = async (drafts: DraftSet[], exercise: Picked | null = picked) => {
@@ -419,7 +443,9 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
   if (!data) return <LoadError error={session.error} what="this session" onRetry={session.reload} />;
 
   const elapsed = data.started_at ? Math.max(0, Math.round(((data.ended_at ? new Date(data.ended_at).getTime() : now) - new Date(data.started_at).getTime()) / 1000)) : null;
-  const planned = plannedNames(data.plan).filter((name) => !data.blocks.some((b) => b.exercise_name.toLowerCase() === name.toLowerCase()));
+  const planItems = planProgress(data.plan, data.blocks);
+  const offPlanBlocks = data.blocks.filter((b) => !planItems.some((it) => (it.plan.exercise_id ? it.plan.exercise_id === b.exercise_id : false) || it.name.toLowerCase() === b.exercise_name.toLowerCase()));
+  const planDone = planItems.filter((it) => it.done >= it.plan.sets).length;
   const canLog = picked !== null && draft.reps >= 1 && (draft.load_mode === 'bodyweight_only' || draft.load > 0);
   const loadKg = draft.load_mode === 'external' ? toKg(draft.load, draft.unit) : null;
   const step = draft.unit === 'kg' ? 2.5 : 5;
@@ -493,16 +519,53 @@ export function LiveSession({ sessionId, onFinished }: { sessionId: string; onFi
 
           <ExercisePicker picked={picked} onPick={pick} onClear={() => setPicked(null)} />
 
-          {!picked && (planned.length > 0 || data.blocks.length > 0) ? (
+          {planItems.length > 0 ? (
+            <div className="mt-3">
+              <p className="eyebrow !text-[10px]">
+                On the plan <span className="num ml-1 text-ink-3">{planDone}/{planItems.length} done</span>
+              </p>
+              <ul className="-mx-4 mt-1.5 flex gap-1.5 overflow-x-auto px-4 pb-1 sm:-mx-6 sm:px-6 lg:mx-0 lg:flex-wrap lg:px-0" aria-label="Planned exercises">
+                {planItems.map((it, i) => {
+                  const complete = it.done >= it.plan.sets;
+                  const active = picked !== null && ((it.plan.exercise_id ? picked.id === it.plan.exercise_id : false) || picked.name.toLowerCase() === it.name.toLowerCase());
+                  const extras = prescriptionExtras(it.plan);
+                  return (
+                    <li key={`${it.plan.exercise_id ?? it.name}-${i}`} className="shrink-0">
+                      <button
+                        type="button"
+                        aria-pressed={active}
+                        className={cx(
+                          'tactile flex min-h-[44px] flex-col items-start justify-center rounded-[3px] border px-2.5 py-1 text-left transition-colors',
+                          active ? 'border-accent bg-surface' : complete ? 'border-line text-ink-3' : 'border-dashed border-line-strong hover:border-ink-3',
+                        )}
+                        title={[it.plan.notes, complete ? 'All planned sets logged' : 'Tap to log this exercise'].filter(Boolean).join(' · ')}
+                        onClick={() => pickPlanned(it)}
+                      >
+                        <span className="flex items-center gap-1.5 whitespace-nowrap text-[13px] font-semibold">
+                          {complete ? <Check size={13} className="text-ok" aria-hidden /> : null}
+                          {it.plan.superset_group ? <span className="num text-[10.5px] text-accent">{it.plan.superset_group}</span> : null}
+                          {it.name}
+                          <span className={cx('num text-[11.5px] font-medium', complete ? 'text-ok' : it.done > 0 ? 'text-accent' : 'text-ink-3')}>
+                            {it.done}/{it.plan.sets}
+                          </span>
+                        </span>
+                        <span className="num whitespace-nowrap text-[11px] text-ink-3">
+                          {setsRepsText(it.plan)}
+                          {extras ? ` · ${extras}` : ''}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : null}
+
+          {!picked && offPlanBlocks.length > 0 ? (
             <div className="mt-2.5 flex flex-wrap gap-1.5">
-              {data.blocks.map((b) => (
-                <button key={b.exercise_id} type="button" className="pill" onClick={() => pick({ id: b.exercise_id, name: b.exercise_name, mode: b.load_mode, last: null })}>
+              {offPlanBlocks.map((b) => (
+                <button key={b.exercise_id} type="button" className="pill min-h-[44px] lg:min-h-[30px]" onClick={() => pick({ id: b.exercise_id, name: b.exercise_name, mode: b.load_mode, last: null })}>
                   {b.exercise_name}
-                </button>
-              ))}
-              {planned.map((name) => (
-                <button key={name} type="button" className="pill border-dashed" onClick={() => void pickByName(name)} title="Planned for today">
-                  {name}
                 </button>
               ))}
             </div>
@@ -1307,42 +1370,6 @@ function ExercisePicker({ picked, onPick, onClear }: { picked: Picked | null; on
   );
 }
 
-const CUSTOM_MUSCLES: [string, string][] = [
-  ['chest', 'Chest'],
-  ['upper_chest', 'Upper chest'],
-  ['lats', 'Lats'],
-  ['upper_back', 'Upper back'],
-  ['traps', 'Traps'],
-  ['lower_back', 'Lower back'],
-  ['front_delts', 'Front delts'],
-  ['side_delts', 'Side delts'],
-  ['rear_delts', 'Rear delts'],
-  ['biceps', 'Biceps'],
-  ['triceps', 'Triceps'],
-  ['forearms', 'Forearms'],
-  ['quadriceps', 'Quads'],
-  ['hamstrings', 'Hamstrings'],
-  ['glutes', 'Glutes'],
-  ['calves', 'Calves'],
-  ['abs', 'Abs'],
-  ['hip_flexors', 'Hip flexors'],
-  ['full_body', 'Full body'],
-];
-const CUSTOM_EQUIPMENT: [string, string][] = [
-  ['', 'None / other'],
-  ['barbell', 'Barbell'],
-  ['dumbbell', 'Dumbbell'],
-  ['machine', 'Machine'],
-  ['cable', 'Cable'],
-  ['bodyweight', 'Bodyweight'],
-  ['pull_up_bar', 'Pull-up bar'],
-  ['kettlebell', 'Kettlebell'],
-  ['ez_bar', 'EZ bar'],
-  ['trap_bar', 'Trap bar'],
-  ['smith_machine', 'Smith machine'],
-  ['band', 'Band'],
-];
-const BODYWEIGHT_EQUIPMENT = ['bodyweight', 'pull_up_bar'];
 
 function isLoadMode(v: unknown): v is LoadMode {
   return typeof v === 'string' && MODES.some((m) => m.value === v);

@@ -268,6 +268,10 @@ export interface InvocationInsert {
   confirmedVia?: 'ui' | 'mcp_second_call' | 'mcp_elicitation' | 'auto_policy' | null;
 }
 
+export function toolInvocationInputTooLarge(inputJson: string): boolean {
+  return Buffer.byteLength(inputJson) > 30_000;
+}
+
 export async function insertInvocation(tx: UserTx, ctx: ActorContext, inv: InvocationInsert): Promise<string> {
   const channel = invocationChannel(ctx);
   const inputJson = JSON.stringify(inv.input ?? {});
@@ -285,7 +289,7 @@ export async function insertInvocation(tx: UserTx, ctx: ActorContext, inv: Invoc
       inv.toolName,
       inv.riskTier,
       inv.status,
-      inputJson.length > 30_000 ? JSON.stringify({ truncated: true }) : inputJson,
+      toolInvocationInputTooLarge(inputJson) ? JSON.stringify({ truncated: true }) : inputJson,
       inputHash(inv.input ?? {}),
       inv.output === undefined ? null : JSON.stringify(inv.output),
       inv.errorCode ?? null,

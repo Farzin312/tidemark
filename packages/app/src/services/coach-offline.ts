@@ -5,7 +5,7 @@
  * daily biometric, goal) and executed in order inside one user transaction, each clause isolated by a SAVEPOINT so one
  * failure never discards the others. Every clause returns a receipt with its own undo refs. With `bulk_stage_only`
  * nothing is written: meals are resolved into staging rows and other clauses come back as staged actions.
- * Answers (macro gap, TDEE, next workout) only quote numbers computed from the database.
+ * Answers (macro gap, TDEE, next workout, training programs) only quote numbers computed from the database.
  */
 import type { CommandResultDto, MealSlot, PrepState, ToolName, UndoRef, Warning } from '@cadence/contracts';
 import type { UserTx } from '@cadence/db';
@@ -36,7 +36,8 @@ import {
   type MealItemSpec,
 } from './nutrition';
 import { bodySnapshot, computeTdee, loadWeighIns, logMeasurement, weightTrends, type MeasurementInput } from './progress';
-import { finishWorkout, logSets, nextPlanned, resolveExercise, startWorkout, type SetInput } from './training';
+import { listProgramPresets } from './programs';
+import { finishWorkout, listTemplates, logSets, nextPlanned, resolveExercise, startWorkout, type SetInput } from './training';
 
 export function baseResult(mode: CommandResultDto['mode'], coachMode: CoachMode, providerMode: 'byom' | 'offline'): CommandResponse {
   return {
@@ -479,6 +480,8 @@ const QUESTION_TDEE = /\b(tdee|maintenance|burn(?:ing)? per day|expenditure)\b/;
 const QUESTION_GAP = /\b(macros?(?:\s+(?:left|remaining))?|remaining (?:macros|calories|kcal|protein|carbs|fat)|left today|what should i eat|how much (?:protein|carbs?|fat|calories|kcal)\b.*\b(?:left|remaining|to go))\b/;
 const QUESTION_NEXT = /\b(next workout|next session|what(?:'s| is) next|train(?:ing)? today|what should i (?:train|lift|do today))\b/;
 
+const QUESTION_PROGRAMS = /^(?:(?:show(?: me)?|list|what are|what(?:'s| is))\s+)?(?:(?:the |my |available |starter |workout |training )*(?:programs?|routines?)|my split)[?.!]*$/;
+
 export async function runOffline(deps: CommandDeps, ctx: ActorContext, input: CommandInput, coachMode: CoachMode, opts: { onlyDomains?: readonly ClauseDomain[] } = {}): Promise<CommandResponse> {
   const res = baseResult('offline_grammar', coachMode, 'offline');
   const text = (input.clarification_choice ? `${input.text} ${input.clarification_choice}` : input.text).trim();
@@ -501,6 +504,7 @@ export async function runOffline(deps: CommandDeps, ctx: ActorContext, input: Co
       if (QUESTION_TDEE.test(lower)) return say(...(await explainTdee(tx, profile, now)));
       if (QUESTION_GAP.test(lower)) return say(...(await macroGap(tx, profile, now)));
       if (QUESTION_NEXT.test(lower)) return say(...(await nextWorkout(tx, profile, now)));
+      if (QUESTION_PROGRAMS.test(lower)) return say(await programRoutines(tx, lower));
     }
 
     let clauses = splitClauses(text, bwUnit);
@@ -1005,6 +1009,18 @@ export async function offlineRevision(
 }
 
 // ─────────────────────────────────────────── grounded answers
+
+async function programRoutines(tx: UserTx, question: string): Promise<string> {
+  const templates = await listTemplates(tx);
+  const active = templates.find((template) => template.is_active);
+  const current = active
+    ? `Your active program is ${active.name}. Split: ${active.days.map((day) => day.name).join(' → ')}.`
+    : 'You have no active workout program.';
+  if (/\bmy split\b/.test(question)) return current;
+  const saved = templates.filter((template) => !template.is_active).map((template) => template.name);
+  const presets = listProgramPresets().map((preset) => `${preset.name} (${preset.days_per_week} days/week)`);
+  return [current, ...(saved.length ? [`Saved routines: ${saved.join('; ')}.`] : []), `Starter programs: ${presets.join('; ')}.`].join(' ');
+}
 
 async function macroGap(tx: UserTx, profile: ProfileInfo, now: Date): Promise<[string, CoachCard]> {
   const today = todayFor(profile, now);

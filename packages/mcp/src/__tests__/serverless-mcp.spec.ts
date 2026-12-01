@@ -212,3 +212,21 @@ it('rejects a different user or unknown session on a cold instance', async () =>
   expect((await cold.handle(request(token, 'POST', 'missing-session', list))).status).toBe(404);
   await warm.closeAll();
 });
+
+it('strips object-level oneOf and $schema from published MCP tools/list schemas', async () => {
+  const token = await tokenFor('user-a');
+  const res = await handler().handle(request(token, 'POST', undefined, list));
+  expect(res.status).toBe(200);
+  const payload = (await res.json()) as { result: { tools: Array<{ name: string; inputSchema: Record<string, unknown> }> } };
+  const hasForbidden = (v: unknown): boolean => {
+    if (Array.isArray(v)) return v.some(hasForbidden);
+    if (!v || typeof v !== 'object') return false;
+    const rec = v as Record<string, unknown>;
+    if ('$schema' in rec) return true;
+    if ('oneOf' in rec && 'properties' in rec) return true;
+    return Object.values(rec).some(hasForbidden);
+  };
+  for (const t of payload.result.tools) {
+    expect(hasForbidden(t.inputSchema), `tool ${t.name} leaked oneOf/$schema`).toBe(false);
+  }
+});

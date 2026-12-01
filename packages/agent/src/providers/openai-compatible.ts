@@ -9,6 +9,7 @@ import {
   requestWithRetry,
   type RetryPolicy,
 } from './http';
+import { isStrictCompatibleSchema, sanitizeWireToolSchema } from './schema';
 import {
   ProviderError,
   type AdapterOptions,
@@ -22,6 +23,8 @@ import {
   type TokenUsage,
   type ToolCall,
 } from './types';
+
+export { sanitizeWireToolSchema as sanitizeOpenAIToolSchema };
 
 /**
  * OpenAI-compatible `/v1/chat/completions` adapter. Covers OpenAI, Ollama (`/v1`), LM Studio,
@@ -64,15 +67,19 @@ export class OpenAICompatibleAdapter implements ChatProvider {
     const maxTokens = req.maxOutputTokens ?? this.connection.maxOutputTokens;
     if (maxTokens !== undefined) body.max_tokens = maxTokens;
     if (req.tools && req.tools.length > 0) {
-      body.tools = req.tools.map((t) => ({
-        type: 'function',
-        function: {
-          name: t.name,
-          description: t.description,
-          parameters: t.inputSchema,
-          ...(req.strictTools ? { strict: true } : {}),
-        },
-      }));
+      body.tools = req.tools.map((t) => {
+        const parameters = sanitizeWireToolSchema(t.inputSchema);
+        const strict = req.strictTools === true && isStrictCompatibleSchema(parameters);
+        return {
+          type: 'function',
+          function: {
+            name: t.name,
+            description: t.description,
+            parameters,
+            ...(strict ? { strict: true } : {}),
+          },
+        };
+      });
       body.tool_choice = req.toolChoice ?? 'auto';
     }
     return body;

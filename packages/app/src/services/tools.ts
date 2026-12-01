@@ -1,5 +1,5 @@
 /**
- * The 19-tool executor shared by the in-app agent (ToolDispatcherPort) and MCP (McpToolExecutorPort).
+ * The 20-tool executor shared by the in-app agent (ToolDispatcherPort) and MCP (McpToolExecutorPort).
  *
  * Policy (04 §4): every call is validated with the contracts zod schema, then the effective tier decides:
  *   Tier 0/1 → execute now · Tier 2 → before/after preview + confirm token (two-call protocol on MCP, confirm card in-app)
@@ -10,6 +10,7 @@ import {
   effectiveTier,
   isToolName,
   parseToolInput,
+  requiredScopesFor,
   tierDisposition,
   TOOLS,
   type NutrientTotals,
@@ -18,6 +19,7 @@ import {
   type ToolInput,
   type ToolName,
   type Warning,
+  type WorkoutTemplateDto,
 } from '@cadence/contracts';
 import type { UserTx } from '@cadence/db';
 import type { ActorContext, AppDeps, InvocationInsert } from '../core';
@@ -35,6 +37,7 @@ import {
   stripUndefined,
   todayFor,
   tokenHash,
+  toolInvocationInputTooLarge,
   withIdempotency,
 } from '../core';
 import { AppError, Errors, toAppError } from '../errors';
@@ -59,7 +62,12 @@ import {
   type PreparedItem,
 } from './nutrition';
 import { getProgressOverview, loadWeighIns, logMeasurement, voidMeasurement, weightTrends, computeTdee } from './progress';
-import { deleteSets, finishWorkout, getSession, getTrainingOverview, logSets, nextPlanned, searchExercises, startWorkout } from './training';
+import { installProgramPreset, listProgramPresets } from './programs';
+import {
+  archiveTemplate, createTemplate, deleteSets, finishWorkout, getActiveProgram, getSession, getTemplate,
+  getTrainingOverview, listTemplates, lockWorkoutTemplates, logSets, nextPlanned, searchExercises, startWorkout,
+  TemplateInput, updateTemplate, withTemplateUndo,
+} from './training';
 
 export type ToolChannel = 'agent' | 'mcp';
 export type ToolMode = 'execute' | 'commit' | 'preview' | 'propose';
@@ -187,6 +195,7 @@ async function policyFacts(tx: UserTx, ctx: ActorContext, now: Date, name: ToolN
 
 async function dispatchInTx(deps: AppDeps, tx: UserTx, ctx: ActorContext, now: Date, name: ToolName, input: Record<string, unknown>, opts: ToolRunOptions): Promise<ToolResult> {
   const tool = TOOLS[name];
+  const scopesUsed = requiredScopesFor(name, input).allOf;
   const facts = await policyFacts(tx, ctx, now, name, input, opts);
   const tier = effectiveTier(tool as never, input as never, { channel: opts.channel }, facts) as RiskTier;
   const core = coreArgs(input);
@@ -213,7 +222,7 @@ async function dispatchInTx(deps: AppDeps, tx: UserTx, ctx: ActorContext, now: D
     return { ok: true, status: 'committed', tier, data: out.data, invocationId: pending.id, untrusted: isUntrusted(out.data) };
   }
 
-  const disposition = opts.mode
+  const disposition = name === 'training_program_manage' && tier === 2 && opts.mode !== 'propose' ? 'confirm' : opts.mode
     ? opts.mode === 'preview'
       ? 'confirm'
       : opts.mode === 'propose'
@@ -231,7 +240,7 @@ async function dispatchInTx(deps: AppDeps, tx: UserTx, ctx: ActorContext, now: D
       input: core,
       output: out.data,
       idempotencyKey: typeof input.idempotency_key === 'string' ? input.idempotency_key : null,
-      scopesUsed: tool.requiredScopes,
+      scopesUsed,
       affected: out.affected,
       confirmedVia: tier >= 1 && opts.confirmedVia ? opts.confirmedVia : null,
       ...(out.previewToken ? { previewTokenHash: tokenHash(out.previewToken), previewExpiresAt: new Date(now.getTime() + PREVIEW_TTL_MS) } : {}),
@@ -248,10 +257,13 @@ async function dispatchInTx(deps: AppDeps, tx: UserTx, ctx: ActorContext, now: D
       riskTier: tier,
       status: 'awaiting_confirmation',
       input: core,
-      output: preview,
+      // The audit input has a size cap. Preserve a large plan here so an in-app approval can replay it.
+      output: name === 'training_program_manage' && toolInvocationInputTooLarge(JSON.stringify(core))
+        ? { ...preview, confirm_args: core }
+        : preview,
       previewTokenHash: tokenHash(confirmToken),
       previewExpiresAt: expiresAt,
-      scopesUsed: tool.requiredScopes,
+      scopesUsed,
     });
     const data = {
       ...preview,
@@ -266,11 +278,11 @@ async function dispatchInTx(deps: AppDeps, tx: UserTx, ctx: ActorContext, now: D
   // Tier 3: proposal only.
   if (name === 'goals_propose_update') {
     const out = await commitTool(deps, tx, ctx, now, name, input, opts, null);
-    const id = await insertInvocation(tx, ctx, { toolName: name, riskTier: 3, status: 'proposal_created', input: core, output: out.data, scopesUsed: tool.requiredScopes });
+    const id = await insertInvocation(tx, ctx, { toolName: name, riskTier: 3, status: 'proposal_created', input: core, output: out.data, scopesUsed });
     return { ok: true, status: 'proposal_created', tier: 3, data: out.data, invocationId: id, untrusted: false };
   }
   const preview = await previewTool(deps, tx, ctx, now, name, input, opts).catch(() => ({}) as Record<string, unknown>);
-  const id = await insertInvocation(tx, ctx, { toolName: name, riskTier: 3, status: 'proposal_created', input: core, output: preview, scopesUsed: tool.requiredScopes });
+  const id = await insertInvocation(tx, ctx, { toolName: name, riskTier: 3, status: 'proposal_created', input: core, output: preview, scopesUsed });
   const url = approveUrl(deps.config, `/activity?item=${id}`);
   await insertNotification(tx, {
     category: 'proposal_pending',
@@ -312,8 +324,8 @@ export async function decideInvocation(
 ): Promise<{ tool_invocation_id: string; tool_name: string; status: 'committed' | 'rejected'; result: Record<string, unknown> | null }> {
   if (ctx.actor !== 'user') throw Errors.forbidden('Only the account owner can approve tool calls');
   const now = deps.now();
-  const { rows } = await tx.query<{ id: string; tool_name: string; status: string; input_json: Record<string, unknown>; preview_expires_at: Date | null; risk_tier: number }>(
-    `SELECT id, tool_name, status, input_json, preview_expires_at, risk_tier FROM tool_invocations WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+  const { rows } = await tx.query<{ id: string; tool_name: string; status: string; input_json: Record<string, unknown>; output_json: Record<string, unknown> | null; preview_expires_at: Date | null; risk_tier: number }>(
+    `SELECT id, tool_name, status, input_json, output_json, preview_expires_at, risk_tier FROM tool_invocations WHERE id = $1 AND user_id = $2 FOR UPDATE`,
     [invocationId, tx.userId],
   );
   const inv = rows[0];
@@ -333,7 +345,10 @@ export async function decideInvocation(
     return { tool_invocation_id: inv.id, tool_name: inv.tool_name, status: 'rejected', result: null };
   }
   if (!isToolName(inv.tool_name)) throw Errors.internal('Unknown stored tool');
-  const reparsed = parseToolInput(inv.tool_name, { ...inv.input_json, ...(TOOLS[inv.tool_name].isWrite ? { idempotency_key: `confirm-${inv.id.replace(/-/g, '')}` } : {}) });
+  const storedArgs = inv.tool_name === 'training_program_manage' && inv.input_json.truncated === true
+    ? inv.output_json?.confirm_args as Record<string, unknown> | undefined
+    : inv.input_json;
+  const reparsed = parseToolInput(inv.tool_name, { ...storedArgs, ...(TOOLS[inv.tool_name].isWrite ? { idempotency_key: `confirm-${inv.id.replace(/-/g, '')}` } : {}) });
   if (!reparsed.success) throw Errors.validation(`Stored arguments are no longer valid: ${reparsed.issues[0]?.message ?? ''}`);
   const out = await commitTool(deps, tx, ctx, now, inv.tool_name, reparsed.data as Record<string, unknown>, { channel: 'agent' }, inv.id);
   await setInvocationStatus(tx, inv.id, 'committed', { output: out.data, confirmedVia: 'ui', affected: out.affected });
@@ -355,8 +370,73 @@ function totalsOf(items: readonly PreparedItem[]): NutrientTotals {
   return aggregateTotals(items.map((i) => ({ values: i.macros, estimated: i.snapshot.estimated_core_codes ?? [] })));
 }
 
+async function applyProgramMutation(tx: UserTx, ctx: ActorContext, now: Date, i: ToolInput<'training_program_manage'>) {
+  const templateId = i.template_id!;
+  switch (i.action) {
+    case 'install_preset':
+      return installProgramPreset(tx, ctx, now, i.preset_id!, { name: i.name, activate: i.activate });
+    case 'create': {
+      const days = i.days!;
+      return createTemplate(tx, ctx, now, TemplateInput.parse({
+        name: i.name, description: i.description, days, schedule_mode: i.schedule_mode,
+        cycle_span_days: i.cycle_span_days ?? (i.schedule_mode === 'weekly_fixed' ? 7 : Math.max(7, days.length, ...days.map((d) => (d.day_offset ?? -1) + 1))),
+        drift_policy: i.drift_policy, catch_up_window_days: i.catch_up_window_days, activate: i.activate,
+      }));
+    }
+    case 'update':
+      return updateTemplate(tx, ctx, templateId, {
+        name: i.name, description: i.description, schedule_mode: i.schedule_mode, cycle_span_days: i.cycle_span_days,
+        drift_policy: i.drift_policy, catch_up_window_days: i.catch_up_window_days, is_active: i.activate,
+        days: i.days, advance: i.advance_direction, set_next_cycle_position: i.set_next_cycle_position,
+      });
+    case 'activate':
+      return updateTemplate(tx, ctx, templateId, { is_active: true });
+    case 'advance':
+      return updateTemplate(tx, ctx, templateId, {
+        advance: i.advance_direction ?? (i.set_next_cycle_position === undefined ? 'next' : undefined),
+        set_next_cycle_position: i.set_next_cycle_position,
+      });
+    case 'archive':
+      await archiveTemplate(tx, ctx, templateId);
+      return null;
+    default:
+      throw Errors.internal('Expected a workout program mutation');
+  }
+}
+
+function programPreview(template: WorkoutTemplateDto, archived: boolean) {
+  const { id: _id, anchor_date: _anchor, days, ...summary } = template;
+  return {
+    ...summary, archived, is_active: !archived && template.is_active,
+    days: days.map(({ id: _dayId, planned_exercises, ...day }) => ({
+      ...day,
+      planned_exercises: planned_exercises.map(({ exercise_id: _exerciseId, exercise_slug: _slug, ...plan }) => plan),
+    })),
+  };
+}
+
 async function previewTool(deps: AppDeps, tx: UserTx, ctx: ActorContext, now: Date, name: ToolName, input: Record<string, unknown>, opts: ToolRunOptions): Promise<Record<string, unknown>> {
   switch (name) {
+    case 'training_program_manage': {
+      const i = input as ToolInput<'training_program_manage'>;
+      await lockWorkoutTemplates(tx);
+      const before = i.action !== 'create' && i.action !== 'install_preset' && i.template_id ? await getTemplate(tx, i.template_id) : null;
+      const activeBefore = await getActiveProgram(tx);
+      const { after, activeAfter } = await dryRun(tx, async () => {
+        const after = await applyProgramMutation(tx, ctx, now, i);
+        return { after, activeAfter: await getActiveProgram(tx) };
+      });
+      const activeChanged = activeBefore?.id !== activeAfter?.id;
+      const activeDiff = (active: WorkoutTemplateDto | null) => activeChanged ? { active_program: active?.name ?? null } : {};
+      return {
+        action: i.action,
+        ...(before ? { template_id: before.id } : {}),
+        diff: {
+          before: before ? { ...programPreview(before, false), ...activeDiff(activeBefore) } : activeChanged ? activeDiff(activeBefore) : null,
+          after: { ...programPreview(after ?? before!, after === null), ...activeDiff(activeAfter) },
+        },
+      };
+    }
     case 'meals_revise': {
       const i = input as ToolInput<'meals_revise'>;
       if (i.changes.some((c) => c.op === 'delete_entry')) {
@@ -410,6 +490,35 @@ async function commitTool(
   switch (name) {
     case 'foods_search':
       throw Errors.internal('foods_search runs outside the transaction');
+
+    case 'training_program_manage': {
+      const i = input as ToolInput<'training_program_manage'>;
+      if (i.action === 'get') return { data: { action: i.action, template: await getTemplate(tx, i.template_id!) } };
+      if (i.action === 'list') {
+        const templates = await listTemplates(tx);
+        return { data: {
+          action: i.action, active_id: templates.find((t) => t.is_active)?.id ?? null, templates,
+          ...(i.include_presets ? { presets: listProgramPresets() } : {}),
+        } };
+      }
+      // The same-user lock also orders concurrent calls using the same idempotency key.
+      await lockWorkoutTemplates(tx);
+      return withIdempotency(tx, ctx, idem ?? invocationId ?? undefined, `tool:${name}`, coreArgs(input), async () => {
+        const change = () => applyProgramMutation(tx, ctx, now, i);
+        const reversible = i.action === 'archive' || i.action === 'activate' || i.action === 'advance';
+        const { result, undo } = reversible
+          ? await withTemplateUndo(tx, ctx, now, i.template_id!, change)
+          : { result: await change(), undo: undefined };
+        const templateId = result?.id ?? i.template_id!;
+        return {
+          data: {
+            status: 'committed', action: i.action, template_id: templateId,
+            ...(result ? { template: result } : { archived: true }), ...(undo ? { undo } : {}),
+          },
+          affected: [{ type: 'workout_template', id: templateId }],
+        };
+      });
+    }
 
     case 'food_inspect': {
       const i = input as ToolInput<'food_inspect'>;

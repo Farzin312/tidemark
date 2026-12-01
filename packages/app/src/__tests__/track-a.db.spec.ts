@@ -2,11 +2,12 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createChatProvider } from '@cadence/agent';
-import { HydrationDayDto, StreaksSummaryDto } from '@cadence/contracts';
-import { createPool, resolveDatabaseUrl, runMigrations, type Pool } from '@cadence/db';
+import { HydrationDayDto, StreaksSummaryDto, TrainingOverviewDto, TrainingProgramManageOutput, WorkoutTemplateDto } from '@cadence/contracts';
+import { createPool, resolveDatabaseUrl, runMigrations, seedCatalog, type Pool } from '@cadence/db';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { CadenceApi, createAppContainer, runTool, type AppContainer } from '../index';
+import type { ToolResult } from '../services/tools';
 import { defaultChatConnectionId, modelFetch, resolveConnection } from '../services/models';
 
 const now = new Date('2026-11-30T17:00:00.000Z');
@@ -227,4 +228,173 @@ it('edits and deletes sets with stable identity and PRs, looks up completed sets
     name: 'Press template', schedule_mode: 'unscheduled',
     days: [{ planned_exercises: [{ exercise_id: exercise.id, sets: 2, reps: 5 }] }],
   });
+});
+
+it('provides template CRUD, preset installation, legacy hydration and immutable workout plans through CadenceApi', async () => {
+  const [user, other] = await Promise.all([account(), account()]);
+  await seedCatalog(pool);
+  expect(await api.listTemplates(user)).toMatchObject({ active_id: null, templates: [], presets: expect.arrayContaining([expect.objectContaining({ id: 'upper_lower_4' })]) });
+
+  const preset = await api.createTemplate(user, { preset_id: 'upper_lower_4', name: 'Gym program', activate: false });
+  expect(preset).toMatchObject({ name: 'Gym program', is_active: false, description: expect.any(String), catch_up_window_days: null });
+  expect(preset.days.map((d) => d.name)).toEqual(['Upper A', 'Lower A', 'Upper B', 'Lower B']);
+  expect(preset.days[0]!.planned_exercises[0]).toMatchObject({ exercise_name: 'Barbell Bench Press', primary_muscles: ['chest', 'triceps'] });
+
+  const template = await api.createTemplate(user, {
+    name: 'My routine', cycle_span_days: 7, drift_policy: 'catch_up_window', catch_up_window_days: 5,
+    days: [{ name: 'Strength', day_offset: 4, planned_exercises: [{ exercise_name: 'Kettlebell Swing', sets: 4, reps_min: 8, reps_max: 12, target_rir: 2, rest_s: 90, superset_group: 'swing', notes: 'Brace between sets.' }] }],
+  });
+  const dayId = template.days[0]!.id;
+  const exercise = template.days[0]!.planned_exercises[0]!;
+  expect(WorkoutTemplateDto.parse(await api.getTemplate(user, template.id))).toEqual(template);
+  expect(await api.listTemplates(user)).toMatchObject({ active_id: template.id, templates: [{ id: template.id }, { id: preset.id }] });
+  await expect(api.getTemplate(other, template.id)).rejects.toMatchObject({ status: 404 });
+
+  const { session } = await api.startWorkout(user, { next_planned: true });
+  expect(session.plan).toEqual([exercise]);
+  const updated = await api.updateTemplate(user, null, {
+    id: template.id, name: 'Weekly routine', schedule_mode: 'weekly_fixed', cycle_span_days: 7,
+    days: [{ ...template.days[0]!, planned_exercises: [{ ...exercise, sets: 5 }] }],
+  });
+  expect(updated).toMatchObject({ name: 'Weekly routine', schedule_mode: 'weekly_fixed', catch_up_window_days: 5, days: [{ id: dayId, planned_exercises: [{ sets: 5 }] }] });
+  expect((await api.workout(user, session.id)).plan).toEqual([exercise]);
+  await expect(api.updateTemplate(user, template.id, { cycle_span_days: 6 })).rejects.toMatchObject({ status: 422 });
+  await expect(api.updateTemplate(user, template.id, { schedule_mode: 'rotating_cycle', cycle_span_days: 4 })).rejects.toMatchObject({ status: 422 });
+
+  await pool.query('UPDATE workout_template_days SET planned_exercises = $2::jsonb WHERE id = $1', [dayId, JSON.stringify([
+    { exercise_id: exercise.exercise_id, sets: 5 },
+    { exercise_slug: 'plank', sets: 3 },
+    { exercise_slug: 'retired-seed-exercise', sets: 2 },
+  ])]);
+  const legacy = await api.getTemplate(user, template.id);
+  expect(legacy.days[0]!.planned_exercises).toMatchObject([
+    { exercise_name: 'Kettlebell Swing', primary_muscles: ['glutes', 'hamstrings'] },
+    { exercise_name: 'Plank', primary_muscles: ['abs'] },
+    { exercise_name: 'Retired Seed Exercise', primary_muscles: [] },
+  ]);
+  expect(TrainingOverviewDto.shape.template.parse((await api.training(user)).template)).toMatchObject({ id: template.id, description: null, is_active: true });
+
+  await expect(api.archiveTemplate(other, template.id)).rejects.toMatchObject({ status: 404 });
+  expect(await api.archiveTemplate(user, template.id)).toEqual({ archived: true, template_id: template.id });
+  expect(await api.listTemplates(user)).toMatchObject({ active_id: null, templates: [{ id: preset.id, is_active: false }] });
+  await expect(api.getTemplate(user, template.id)).rejects.toMatchObject({ status: 404 });
+  await expect(api.updateTemplate(user, template.id, { name: 'Archived' })).rejects.toMatchObject({ status: 404 });
+  expect(await pool.query("SELECT id FROM audit_events WHERE entity_id = $1 AND action = 'workout_template.archive'", [template.id])).toMatchObject({ rowCount: 1 });
+});
+
+it('runs program tool reads and writes with idempotency, confirmation previews and reversible cursor changes', async () => {
+  const user = await account();
+  await seedCatalog(pool);
+  const client = await pool.query<{ id: string }>(
+    `INSERT INTO mcp_oauth_clients (client_id, registration_type, client_name, redirect_uris)
+     VALUES ($1, 'dynamic', 'Program tests', ARRAY['http://127.0.0.1:9/cb']) RETURNING id`, [randomUUID()],
+  );
+  const ctx = { userId: user, actor: 'mcp_client', channel: 'mcp', mcpClientRowId: client.rows[0]!.id } as const;
+  const tool = (args: object) => runTool(app.deps, ctx, 'training_program_manage', args, { channel: 'mcp', scopes: ['training:read', 'training:write'] });
+  const data = (result: ToolResult) => {
+    if (!result.ok) throw new Error(JSON.stringify(result.error));
+    expect(TrainingProgramManageOutput.safeParse(result.data).success).toBe(true);
+    return result.data;
+  };
+
+  const firstList = data(await tool({ action: 'list' }));
+  expect(firstList).toMatchObject({ active_id: null, templates: [] });
+  expect(firstList.presets).toHaveLength(8);
+  expect(data(await tool({ action: 'list', include_presets: false }))).toEqual({ action: 'list', active_id: null, templates: [] });
+
+  const install = { action: 'install_preset', preset_id: 'full_body_3', idempotency_key: randomUUID() };
+  const installs = await Promise.all([tool(install), tool(install)]);
+  expect(data(installs[0]!).template_id).toBe(data(installs[1]!).template_id);
+  const installedId = data(installs[0]!).template_id as string;
+  expect(data(await tool({ action: 'list' }))).toMatchObject({ active_id: installedId, templates: [{ id: installedId }] });
+
+  const name = 'Zyphlox';
+  const create = await tool({
+    action: 'create', name: 'Coach routine', activate: false,
+    days: [
+      { name: 'Alpha', planned_exercises: [{ exercise_name: name, sets: 2, load_mode: 'bodyweight_only' }] },
+      { name: 'Beta', planned_exercises: [{ exercise_name: 'Plank', duration_s: 40 }] },
+    ],
+  });
+  const id = data(create).template_id as string;
+  const custom = await pool.query('SELECT id, name, primary_muscles, default_load_mode FROM exercises WHERE user_id = $1', [user]);
+  expect(custom.rows).toMatchObject([{ name, primary_muscles: ['full_body'], default_load_mode: 'bodyweight_only' }]);
+  const exerciseId = custom.rows[0].id;
+  expect(data(await tool({ action: 'get', template_id: id }))).toMatchObject({ template: {
+    days: [{ planned_exercises: [{ exercise_id: exerciseId, exercise_name: name, sets: 2 }] }, { name: 'Beta' }],
+  } });
+
+  const patch = {
+    action: 'update', template_id: id,
+    days: [
+      { name: 'Alpha', planned_exercises: [{ exercise_name: name, sets: 5, reps_min: 6, reps_max: 10, target_rir: 2.5, rest_s: 110 }] },
+      { name: 'Beta', planned_exercises: [{ exercise_name: 'Plank', duration_s: 45 }] },
+    ],
+  };
+  const agent = await runTool(app.deps, { userId: user, actor: 'agent', channel: 'agent' }, 'training_program_manage', patch, { channel: 'agent' });
+  expect(agent).toMatchObject({ ok: true, tier: 2, status: 'awaiting_confirmation' });
+  expect(data(agent)).toMatchObject({ diff: {
+    before: { days: [{ planned_exercises: [{ sets: 2 }] }, { name: 'Beta' }] },
+    after: { days: [{ planned_exercises: [{ sets: 5, reps_min: 6, reps_max: 10, target_rir: 2.5, rest_s: 110 }] }, { name: 'Beta' }] },
+  } });
+  expect((await api.getTemplate(user, id)).days[0]!.planned_exercises[0]!.sets).toBe(2);
+  const approved = await api.confirm(user, { tool_invocation_id: data(agent).tool_invocation_id, decision: 'approve' });
+  expect(approved.tool_calls).toMatchObject([{ tool_name: 'training_program_manage', status: 'committed' }]);
+  expect(data(await tool(patch))).toMatchObject({ template: { days: [
+    { planned_exercises: [{ exercise_id: exerciseId, sets: 5, reps_min: 6, reps_max: 10, target_rir: 2.5, rest_s: 110 }] },
+    { planned_exercises: [{ duration_s: 45 }] },
+  ] } });
+
+  const activated = data(await tool({ action: 'activate', template_id: id }));
+  expect(activated).toMatchObject({ template: { is_active: true } });
+  expect(await api.listTemplates(user)).toMatchObject({ active_id: id });
+  await api.undo(user, activated.undo);
+  expect(await api.listTemplates(user)).toMatchObject({ active_id: installedId });
+  await tool({ action: 'activate', template_id: id });
+
+  const advanced = data(await tool({ action: 'advance', template_id: id, advance_direction: 'next' }));
+  expect(advanced).toMatchObject({ template: { next_cycle_position: 2, cycle_number: 1 } });
+  await api.undo(user, advanced.undo);
+  expect(await api.getTemplate(user, id)).toMatchObject({ next_cycle_position: 1, cycle_number: 1 });
+
+  const archive = { action: 'archive', template_id: id };
+  const preview = await tool(archive);
+  expect(preview).toMatchObject({ ok: true, status: 'awaiting_confirmation', tier: 2 });
+  const previewData = data(preview);
+  expect(previewData).toMatchObject({
+    confirm_token: expect.stringMatching(/^cf_/),
+    diff: { before: { name: 'Coach routine', is_active: true, archived: false }, after: { is_active: false, archived: true } },
+  });
+  expect(await api.listTemplates(user)).toMatchObject({ active_id: id });
+  await expect(tool({ ...archive, confirm_token: previewData.confirm_token })).resolves.toMatchObject({ ok: false, error: { code: 'VALIDATION_FAILED' } });
+  const archived = data(await tool({ ...archive, confirm_token: previewData.confirm_token, idempotency_key: randomUUID() }));
+  expect(archived).toMatchObject({ archived: true, template_id: id });
+  expect(await api.listTemplates(user)).toMatchObject({ active_id: null, templates: [{ id: installedId }] });
+  await api.undo(user, archived.undo);
+  expect(await api.listTemplates(user)).toMatchObject({ active_id: id });
+  await expect(api.undo(user, archived.undo)).rejects.toMatchObject({ code: 'STATE_MISMATCH' });
+
+  const split = await api.command(user, { text: 'my split', offline_only: true });
+  expect(split.message).toContain('Alpha → Beta');
+  const routines = await api.command(user, { text: 'programs', offline_only: true });
+  expect(routines.message).toContain('Full Body Foundations');
+});
+
+it('confirms a workout plan larger than the tool invocation audit input limit', async () => {
+  const user = await account();
+  const { exercise } = await api.createExercise(user, { name: 'Fixture exercise', primary_muscle: 'full_body' });
+  const days = Array.from({ length: 5 }, (_, i) => ({
+    name: `Day ${i + 1}`,
+    planned_exercises: Array.from({ length: 20 }, () => ({ exercise_id: exercise.id, notes: 'x'.repeat(300) })),
+  }));
+  const staged = await runTool(app.deps, { userId: user, actor: 'agent', channel: 'agent' }, 'training_program_manage', {
+    action: 'create', name: 'Large plan', days,
+  }, { channel: 'agent' });
+  expect(staged).toMatchObject({ ok: true, status: 'awaiting_confirmation' });
+  if (!staged.ok) throw new Error(staged.error.message);
+  expect(await api.listTemplates(user)).toMatchObject({ templates: [] });
+  const confirmation = await api.confirm(user, { tool_invocation_id: staged.invocationId });
+  expect(confirmation.tool_calls).toMatchObject([{ tool_name: 'training_program_manage', status: 'committed' }]);
+  const { templates } = await api.listTemplates(user);
+  expect(templates[0]!.days.map((day) => day.planned_exercises.length)).toEqual([20, 20, 20, 20, 20]);
 });

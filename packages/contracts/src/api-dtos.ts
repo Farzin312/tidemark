@@ -29,6 +29,9 @@ import {
 import { Scope } from './scopes';
 import { BodyweightRefSource, LoggingCompleteness, PrFlag, TdeeEstimate, ToolNameSchema, TrackingType } from './tools';
 
+import { TemplateDayDto, WorkoutTemplateDto } from './training-programs';
+export { TemplateDayDto, WorkoutTemplateDto } from './training-programs';
+
 // ─────────────────────────────────────────────────────────────── shared building blocks
 
 export const MacroTargetsDto = z.strictObject({
@@ -465,31 +468,9 @@ export const PersonalRecordDto = z.strictObject({
   set_id: Uuid,
 });
 
-export const TemplateDayDto = z.strictObject({
-  id: Uuid,
-  cycle_position: z.number().int().min(1),
-  day_offset: z.number().int().nullable(),
-  name: z.string(),
-  focus: z.string().nullable(),
-  estimated_duration_min: z.number().int().nullable(),
-  planned_exercises: z.array(z.unknown()),
-});
-
 export const TrainingOverviewDto = z.strictObject({
-  template: z
-    .strictObject({
-      id: Uuid,
-      name: z.string(),
-      schedule_mode: z.enum(['rotating_cycle', 'weekly_fixed', 'unscheduled']),
-      cycle_length: z.number().int(),
-      cycle_span_days: z.number().int(),
-      drift_policy: z.enum(['sequence_preserving', 'calendar_locked', 'catch_up_window']),
-      anchor_date: LocalDate,
-      next_cycle_position: z.number().int().min(1),
-      cycle_number: z.number().int().min(1),
-      days: z.array(TemplateDayDto),
-    })
-    .nullable(),
+  template: WorkoutTemplateDto.partial({ description: true, catch_up_window_days: true, is_active: true })
+    .extend({ days: z.array(TemplateDayDto.extend({ planned_exercises: z.array(z.unknown()) })) }).nullable(),
   next_planned: NextPlannedSessionDto.nullable(),
   active_session: WorkoutSessionSummaryDto.nullable(),
   recent_sessions: z.array(WorkoutSessionSummaryDto),

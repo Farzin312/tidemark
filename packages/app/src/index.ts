@@ -100,3 +100,5 @@ export {
   visionSystemPrompt,
   type VisionProviderFactory,
 } from './services/vision';
+export { PROGRAM_PRESETS, getProgramPreset, installProgramPreset, listProgramPresets, type ProgramPreset } from './services/programs';
+export type { WorkoutTemplateDto as WorkoutTemplate } from '@cadence/contracts';

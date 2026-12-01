@@ -1,5 +1,5 @@
 /**
- * The 19-tool catalogue shared by the in-app agent and external MCP clients (04 §5).
+ * The 20-tool catalogue shared by the in-app agent and external MCP clients (04 §5).
  *
  * - Inputs/outputs are zod v4 schemas; JSON Schema 2020-12 descriptors are generated in `json-schema.ts`.
  * - Cross-field rules that JSON Schema expresses with `oneOf` are attached via `.meta({ oneOf })` for the
@@ -37,6 +37,11 @@ import {
 import { ErrorEnvelope } from './errors';
 import type { PolicyContext, PolicyFacts, RiskTier } from './policy';
 import type { Scope } from './scopes';
+
+import {
+  PlannedExercise, ProgramDriftPolicy, ProgramPresetDto, ProgramPresetId, ProgramScheduleMode,
+  TemplateDayInput, WorkoutTemplateDto,
+} from './training-programs';
 
 // ─────────────────────────────────────────────────────────────── helpers
 
@@ -971,6 +976,74 @@ export const CardioQuerySuccess = z.strictObject({
 });
 export const CardioQueryOutput = withError(CardioQuerySuccess);
 
+// ─────────────────────────────────────────────────────────────── 20. training_program_manage
+
+const ProgramAction = z.enum(['list', 'get', 'install_preset', 'create', 'update', 'activate', 'advance', 'archive']);
+const isProgramRead = (action: z.infer<typeof ProgramAction>) => action === 'list' || action === 'get';
+
+export const TrainingProgramManageInput = z.strictObject({
+  action: ProgramAction,
+  template_id: Uuid.optional(),
+  preset_id: ProgramPresetId.optional(),
+  include_presets: z.boolean().default(true),
+  name: z.string().trim().min(1).max(120).optional(),
+  description: z.string().max(2000).nullable().optional(),
+  schedule_mode: ProgramScheduleMode.optional(),
+  cycle_span_days: z.number().int().min(1).max(56).optional(),
+  drift_policy: ProgramDriftPolicy.optional(),
+  catch_up_window_days: z.number().int().min(1).max(7).nullable().optional(),
+  activate: z.boolean().optional(),
+  advance_direction: z.enum(['next', 'previous']).optional(),
+  set_next_cycle_position: z.number().int().min(1).max(28).optional(),
+  days: z.array(TemplateDayInput.extend({ planned_exercises: z.array(PlannedExercise.strict()).max(30) }).strict()).min(1).max(28).optional(),
+  confirm_token: ConfirmToken.optional(),
+  idempotency_key: IdempotencyKey.optional(),
+}).superRefine((input, ctx) => {
+  const { action } = input;
+  if (action === 'install_preset') requireFields(ctx, input, ['preset_id'], 'action=install_preset');
+  if (action === 'create') requireFields(ctx, input, ['name', 'days'], 'action=create');
+  if (action !== 'list' && action !== 'install_preset' && action !== 'create') {
+    requireFields(ctx, input, ['template_id'], `action=${action}`);
+  }
+  if (input.confirm_token !== undefined) {
+    if (isProgramRead(action)) ctx.addIssue({ code: 'custom', path: ['confirm_token'], message: 'Read actions do not accept a confirm token' });
+    else requireFields(ctx, input, ['idempotency_key'], 'confirm_token is provided');
+  }
+});
+
+export const TrainingProgramManageOutput = withError(z.union([
+  z.strictObject({
+    action: z.literal('list'),
+    active_id: Uuid.nullable(),
+    templates: z.array(WorkoutTemplateDto),
+    presets: z.array(ProgramPresetDto).optional(),
+  }),
+  z.strictObject({ action: z.literal('get'), template: WorkoutTemplateDto }),
+  z.strictObject({
+    status: z.literal('committed'),
+    action: z.enum(['install_preset', 'create', 'update', 'activate', 'advance']),
+    template_id: Uuid,
+    template: WorkoutTemplateDto,
+    undo: UndoRef.optional(),
+  }),
+  z.strictObject({
+    status: z.literal('committed'),
+    action: z.literal('archive'),
+    template_id: Uuid,
+    archived: z.literal(true),
+    undo: UndoRef.optional(),
+  }),
+  z.strictObject({
+    status: z.literal('confirmation_required'),
+    action: ProgramAction,
+    template_id: Uuid.optional(),
+    diff: z.strictObject({ before: GenericObject.nullable(), after: GenericObject }),
+    confirm_token: ConfirmToken.optional(),
+    expires_at: Instant,
+    tool_invocation_id: Uuid,
+  }),
+]));
+
 // ─────────────────────────────────────────────────────────────── registry
 
 export const TOOL_NAMES = [
@@ -993,6 +1066,7 @@ export const TOOL_NAMES = [
   'preferences_manage',
   'cardio_log',
   'cardio_query',
+  'training_program_manage',
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 export const ToolNameSchema = z.enum(TOOL_NAMES);
@@ -1307,6 +1381,25 @@ export const TOOLS = {
     baseTier: () => 0,
     isDestructive: never,
     isWrite: false,
+  }),
+  training_program_manage: defineTool({
+    name: 'training_program_manage',
+    title: 'Manage workout programs',
+    description: 'List or inspect workout routines and starter presets. Install, create, edit, activate, advance or archive a routine. Archiving requires confirmation.',
+    input: TrainingProgramManageInput,
+    output: TrainingProgramManageOutput,
+    requiredScopes: [],
+    scopesFor: (input) => isProgramRead(input.action) ? ['training:read'] : ['training:write'],
+    annotations: {
+      title: 'Manage workout programs',
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    baseTier: (input) => isProgramRead(input.action) ? 0 : input.action === 'archive' ? 2 : 1,
+    isDestructive: (input) => input.action === 'archive',
+    isWrite: true,
   }),
 } as const satisfies Record<ToolName, ToolDef>;
 

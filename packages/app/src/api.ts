@@ -77,12 +77,14 @@ import {
   setDayCompleteness,
   undoMeal,
 } from './services/nutrition';
+import { installProgramPreset, InstallProgramPresetInput, listProgramPresets } from './services/programs';
 import { getProgressOverview, logMeasurement, MeasurementInput, voidMeasurement } from './services/progress';
 import { archiveRecipe, createRecipe, getRecipe, listRecipes, RecipeInput, RecipePatchInput, updateRecipe } from './services/recipes';
 import { getToday } from './services/today';
 import { decideInvocation } from './services/tools';
 import { analyzeVision, VisionAnalyzeInput, type VisionProviderFactory } from './services/vision';
 import {
+  archiveTemplate,
   createCustomExercise,
   createTemplate,
   CustomExerciseInput,
@@ -91,7 +93,9 @@ import {
   finishWorkout,
   FinishInput,
   getSession,
+  getTemplate,
   getTrainingOverview,
+  listTemplates,
   logSets,
   LogSetsInput,
   previousSets,
@@ -489,7 +493,21 @@ export class CadenceApi {
     const input = parseInput(FinishInput, raw ?? {});
     return this.tx(userId, (tx, ctx, now) => finishWorkout(tx, ctx, now, sid, input));
   }
+  listTemplates(userId: string) {
+    return this.tx(userId, async (tx) => {
+      const templates = await listTemplates(tx);
+      return { active_id: templates.find((template) => template.is_active)?.id ?? null, templates, presets: listProgramPresets() };
+    }, true);
+  }
+  getTemplate(userId: string, id: string) {
+    const tid = parseId(id, 'template_id');
+    return this.tx(userId, (tx) => getTemplate(tx, tid), true);
+  }
   createTemplate(userId: string, raw: RawInput) {
+    if (isRecord(raw) && typeof raw.preset_id === 'string') {
+      const { preset_id, ...options } = parseInput(InstallProgramPresetInput, raw);
+      return this.tx(userId, (tx, ctx, now) => installProgramPreset(tx, ctx, now, preset_id, options));
+    }
     const input = parseInput(TemplateInput, raw);
     return this.tx(userId, (tx, ctx, now) => createTemplate(tx, ctx, now, input));
   }
@@ -497,6 +515,13 @@ export class CadenceApi {
     const tid = parseId(id ?? (isRecord(raw) && typeof raw.id === 'string' ? raw.id : null), 'template_id');
     const input = parseInput(TemplatePatchInput, raw);
     return this.tx(userId, (tx, ctx) => updateTemplate(tx, ctx, tid, input));
+  }
+  archiveTemplate(userId: string, id: string) {
+    const tid = parseId(id, 'template_id');
+    return this.tx(userId, async (tx, ctx) => {
+      await archiveTemplate(tx, ctx, tid);
+      return { archived: true as const, template_id: tid };
+    });
   }
 
   // cardio

@@ -135,12 +135,12 @@ export const SourceRef = z.strictObject({
 });
 export type SourceRef = z.infer<typeof SourceRef>;
 
-export const UNDO_TOOLS = ['meals_undo', 'body_metrics_log', 'workout_log_sets', 'workout_finish', 'cardio_log'] as const;
+export const UNDO_TOOLS = ['meals_undo', 'body_metrics_log', 'workout_log_sets', 'workout_finish', 'cardio_log', 'training_program_manage'] as const;
 export const UndoRef = z.strictObject({
   tool: z.enum(UNDO_TOOLS),
   args: z
     .record(z.string(), z.unknown())
-    .describe('Exact arguments to pass to the undo tool (plus a fresh idempotency_key).'),
+    .describe('Arguments for the undo endpoint or the corresponding tool when supported.'),
   expires_at: Instant.optional(),
 });
 export type UndoRef = z.infer<typeof UndoRef>;

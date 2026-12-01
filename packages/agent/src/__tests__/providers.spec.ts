@@ -234,4 +234,59 @@ describe('voice adapters', () => {
     expect(tts.enabled).toBe(false);
     await expect(tts.synthesize('hi')).rejects.toMatchObject({ code: 'TTS_DISABLED' });
   });
+
+  it('strips object-level oneOf/$schema and omits strict on optional/bounded schemas', () => {
+    const a = new OpenAICompatibleAdapter({ connection: base, fetchFn: mockFetch([]), ...noSleep });
+    const body = a.buildBody({
+      messages: [{ role: 'user', content: 'hi' }],
+      strictTools: true,
+      tools: [
+        {
+          name: 'echo_quantity',
+          description: 'strict ok',
+          inputSchema: {
+            $schema: 'https://json-schema.org/draft/2020-12/schema',
+            type: 'object',
+            additionalProperties: false,
+            required: ['quantity'],
+            properties: { quantity: { type: 'number' } },
+          },
+        },
+        {
+          name: 'foods_search',
+          description: 'optional + oneOf',
+          inputSchema: {
+            $schema: 'https://json-schema.org/draft/2020-12/schema',
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              query: { type: 'string', minLength: 1 },
+              barcode: { type: 'string' },
+              items: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: { food_id: { type: 'string' }, text: { type: 'string' } },
+                  oneOf: [{ required: ['food_id'] }, { required: ['text'] }],
+                },
+              },
+            },
+            oneOf: [{ required: ['query'] }, { required: ['barcode'] }],
+          },
+        },
+      ],
+    }) as { tools: Array<{ function: { name: string; strict?: boolean; parameters: Record<string, unknown> } }> };
+
+    const echoTool = body.tools[0]!.function;
+    expect(echoTool.strict).toBe(true);
+    expect(echoTool.parameters.$schema).toBeUndefined();
+
+    const searchTool = body.tools[1]!.function;
+    expect(searchTool.strict).toBeUndefined();
+    expect(searchTool.parameters.$schema).toBeUndefined();
+    expect(searchTool.parameters.oneOf).toBeUndefined();
+    const itemSchema = ((searchTool.parameters.properties as Record<string, unknown>).items as { items: Record<string, unknown> }).items;
+    expect(itemSchema.oneOf).toBeUndefined();
+  });
 });

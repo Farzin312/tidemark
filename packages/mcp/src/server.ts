@@ -83,12 +83,27 @@ function errorResult(code: ToolErrorCode, message: string, retryable = false, de
   return { isError: true, content: [{ type: 'text', text: `${code}: ${message}` }], structuredContent: envelope as unknown as Record<string, unknown> };
 }
 
+function sanitizeMcpSchema(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sanitizeMcpSchema);
+  if (typeof value !== 'object' || value === null) return value;
+  const record = value as Record<string, unknown>;
+  const hasProperties = typeof record.properties === 'object' && record.properties !== null && !Array.isArray(record.properties);
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(record)) {
+    if (k === '$schema') continue;
+    // Strip object-level `oneOf` beside `properties` so ChatGPT's MCP importer never rejects conditional schemas.
+    if (k === 'oneOf' && hasProperties) continue;
+    out[k] = sanitizeMcpSchema(v);
+  }
+  return out;
+}
+
 function toTool(d: McpToolDescriptor): Tool {
   return {
     name: d.name,
     title: d.title,
     description: d.description,
-    inputSchema: d.inputSchema as Tool['inputSchema'],
+    inputSchema: sanitizeMcpSchema(d.inputSchema) as Tool['inputSchema'],
     ...(d.outputSchema ? { outputSchema: d.outputSchema as Tool['outputSchema'] } : {}),
     annotations: { title: d.title, ...d.annotations },
   };

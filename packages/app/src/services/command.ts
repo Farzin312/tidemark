@@ -2,7 +2,7 @@
  * Command bar: `POST /command` and `/command/confirm`.
  *
  * - BYOM: when a chat model connection exists (and `offline_only` is false) the agent planner runs with a real
- *   ToolDispatcherPort over the shared 19-tool executor. API keys are decrypted only here, inside @cadence/app.
+ *   ToolDispatcherPort over the shared 20-tool executor. API keys are decrypted only here, inside @cadence/app.
  * - Offline coach: a deterministic grammar for meal dumps, meal revisions, bulk workouts, cardio, weight, and
  *   grounded answers (macro gap, TDEE math, next workout). It never invents numbers: every figure comes from the DB.
  */
@@ -45,6 +45,9 @@ import type { AppUndoRef } from './daily-log';
 import { modelFetch, resolveConnection, defaultChatConnectionId } from './models';
 import { reviseMeal, type MealChange } from './nutrition';
 import { decideInvocation, runTool } from './tools';
+
+import { listProgramPresets } from './programs';
+import { getActiveProgram } from './training';
 
 export { parseCardio, parseMealDump, parseWorkoutLines, parseBody, parseHydration, parseGoal, parseSetLine, splitClauses } from './coach-offline';
 
@@ -141,7 +144,7 @@ export interface CommandDeps extends AppDeps {
   breakers: CircuitBreakerRegistry;
 }
 
-// ─────────────────────────────────────────── agent tool registry (19 tools, generated from contracts)
+// ─────────────────────────────────────────── agent tool registry (20 tools, generated from contracts)
 
 let registryCache: ToolRegistry | null = null;
 
@@ -323,7 +326,7 @@ async function runHybrid(deps: CommandDeps, ctx: ActorContext, input: CommandInp
 const MODE_HINTS: Record<CoachMode, string> = {
   quick_log: 'Mode: quick logging. Be terse; log exactly what the user said; confirm with one short line.',
   nutritionist: 'Mode: nutritionist. Explain macro trade-offs briefly, grounded only in tool results. Not medical advice.',
-  strength: 'Mode: strength coach. Focus on sets, loads, e1RM and progression using workout tools.',
+  strength: 'Mode: strength coach. Use workout tools for sets, loads and progression. Use training_program_manage to inspect or manage routines and install starter presets by ID.',
   analyst: 'Mode: analyst. Use progress_summary and body_metrics_trends; label estimates; no causal claims.',
   meal_prep: 'Mode: meal prep. Help plan batch meals and portions; prefer recipes and preview-before-commit.',
 };
@@ -337,7 +340,13 @@ async function runByom(deps: CommandDeps, ctx: ActorContext, input: CommandInput
     const profile = await getProfileInfo(tx);
     const connection = await resolveConnection(tx, deps.keyring, connectionId, deps.config);
     const goals = await activeGoals(tx, todayFor(profile, now));
+    const activeProgram = await getActiveProgram(tx);
     const coachContext = {
+      active_program: activeProgram ? {
+        id: activeProgram.id, name: activeProgram.name, schedule_mode: activeProgram.schedule_mode,
+        next_cycle_position: activeProgram.next_cycle_position, days: activeProgram.days.map((day) => day.name),
+      } : null,
+      available_preset_ids: listProgramPresets().map((preset) => preset.id),
       profile: await coachingProfileContext(tx, profile, now, true),
       active_goals: goals.map((goal) => ({
         kind: goal.kind, target_weight_kg: goal.target_weight_kg, target_rate_kg_per_week: goal.target_rate_kg_per_week,

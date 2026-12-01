@@ -335,21 +335,117 @@ export interface GoalProposalInput {
   rationale: string;
 }
 
+// ─────────────────────────────────────────────────────────────── workout programs (templates)
+
+export type ScheduleMode = 'rotating_cycle' | 'weekly_fixed' | 'unscheduled';
+export type DriftPolicy = 'sequence_preserving' | 'calendar_locked' | 'catch_up_window';
+export type ProgramCategory = 'hypertrophy' | 'strength' | 'glutes_lower' | 'home_dumbbell' | 'bootcamp';
+export type ProgramLevel = 'beginner' | 'intermediate' | 'advanced';
+
+/** One prescribed exercise on a program day: sets × (reps | reps_min–reps_max | duration) · RIR · rest. */
+export interface PlannedExerciseDto {
+  exercise_id?: string;
+  exercise_slug?: string;
+  exercise_name?: string;
+  primary_muscles?: string[];
+  variant_id?: string | null;
+  sets: number;
+  reps?: number | null;
+  reps_min?: number | null;
+  reps_max?: number | null;
+  duration_s?: number | null;
+  target_rir?: number | null;
+  rest_s?: number | null;
+  superset_group?: string | null;
+  notes?: string | null;
+  load_mode?: LoadMode;
+}
+
+export interface WorkoutTemplateDayInput {
+  name: string;
+  focus?: string | null;
+  day_offset?: number | null;
+  estimated_duration_min?: number | null;
+  planned_exercises: PlannedExerciseDto[];
+}
+
+export interface WorkoutTemplateDayDto extends WorkoutTemplateDayInput {
+  id: string;
+  cycle_position: number;
+  focus: string | null;
+  day_offset: number | null;
+  estimated_duration_min: number | null;
+}
+
+export interface WorkoutTemplateSummaryDto {
+  id: string;
+  name: string;
+  description?: string | null;
+  schedule_mode: ScheduleMode;
+  cycle_length: number;
+  cycle_span_days: number;
+  drift_policy: DriftPolicy;
+  catch_up_window_days?: number | null;
+  anchor_date: string;
+  next_cycle_position: number;
+  cycle_number: number;
+  is_active?: boolean;
+  days: WorkoutTemplateDayDto[];
+}
+
+export interface ProgramPresetDto {
+  id: string;
+  name: string;
+  tagline: string;
+  description: string;
+  category: ProgramCategory;
+  goal: string;
+  level: ProgramLevel;
+  equipment: string[];
+  days_per_week: number;
+  cycle_span_days: number;
+  schedule_mode: ScheduleMode;
+  drift_policy: DriftPolicy;
+  days: Array<{ name: string; focus: string; day_offset: number | null; estimated_duration_min: number; planned_exercises: PlannedExerciseDto[] }>;
+}
+
+/** `GET /templates`: the account's programs plus the starter library. */
+export interface TemplatesListDto {
+  active_id: string | null;
+  templates: WorkoutTemplateSummaryDto[];
+  presets: ProgramPresetDto[];
+}
+
 export interface TemplateInput {
   id?: string;
   name: string;
-  schedule_mode: 'rotating_cycle' | 'weekly_fixed' | 'unscheduled';
+  description?: string | null;
+  schedule_mode: ScheduleMode;
   cycle_span_days: number;
-  days: { name: string; focus?: string | null; day_offset?: number | null; estimated_duration_min?: number | null; planned_exercises?: unknown[] }[];
+  drift_policy?: DriftPolicy;
+  catch_up_window_days?: number | null;
+  /** Make this the running program on save (the server defaults to `true`). */
+  activate?: boolean;
+  days: WorkoutTemplateDayInput[];
 }
 
 export interface TemplatePatch {
   name?: string;
+  description?: string | null;
+  schedule_mode?: ScheduleMode;
+  cycle_span_days?: number;
+  drift_policy?: DriftPolicy;
+  catch_up_window_days?: number | null;
   is_active?: boolean;
   /** Manually move the cursor: skip or repeat a day. */
   advance?: 'next' | 'previous';
   set_next_cycle_position?: number;
-  days?: TemplateInput['days'];
+  days?: WorkoutTemplateDayInput[];
+}
+
+export interface TemplateArchivedDto {
+  archived: true;
+  template_id: string;
 }
 
 /** `GET /workouts/previous-sets`: the most recent completed session's sets, per requested exercise id. */
@@ -840,6 +936,19 @@ function asList<T>(data: unknown, ...keys: string[]): T[] {
   return [];
 }
 
+/** `GET /templates` should answer `{ active_id, templates, presets }`; tolerate a bare list or missing keys. */
+function normaliseTemplatesList(data: unknown): TemplatesListDto {
+  const templates = asList<WorkoutTemplateSummaryDto>(data, 'templates').filter((t) => isRecord(t) && typeof t.id === 'string');
+  const presets = isRecord(data) ? asList<ProgramPresetDto>(data.presets, 'presets').filter((p) => isRecord(p) && typeof p.id === 'string') : [];
+  const rawActive = isRecord(data) ? data.active_id : undefined;
+  const active_id = typeof rawActive === 'string' ? rawActive : (templates.find((t) => t.is_active)?.id ?? null);
+  return {
+    active_id,
+    templates: templates.map((t) => ({ ...t, days: Array.isArray(t.days) ? t.days : [], is_active: t.is_active ?? t.id === active_id })),
+    presets: presets.map((p) => ({ ...p, equipment: Array.isArray(p.equipment) ? p.equipment : [], days: Array.isArray(p.days) ? p.days : [] })),
+  };
+}
+
 async function queueable<T>(
   kind: OutboxKind,
   label: string,
@@ -1092,8 +1201,15 @@ export const api = {
   },
 
   templates: {
-    create: (input: TemplateInput) => request<unknown>('POST', '/templates', { body: input }),
-    update: (id: string, patch: TemplatePatch) => request<unknown>('PATCH', `/templates/${id}`, { body: patch }),
+    list: async (signal?: AbortSignal): Promise<TemplatesListDto> => normaliseTemplatesList(await request<unknown>('GET', '/templates', { signal })),
+    get: (id: string, signal?: AbortSignal) => request<WorkoutTemplateSummaryDto>('GET', `/templates/${encodeURIComponent(id)}`, { signal }),
+    create: (input: TemplateInput) => request<WorkoutTemplateSummaryDto>('POST', '/templates', { body: input }),
+    /** Copies a starter program into this account; `activate` makes it the running program. */
+    installPreset: (preset_id: string, opts: { name?: string; activate?: boolean } = {}) =>
+      request<WorkoutTemplateSummaryDto>('POST', '/templates', { body: { preset_id, ...opts } }),
+    update: (id: string, patch: TemplatePatch) => request<WorkoutTemplateSummaryDto>('PATCH', `/templates/${encodeURIComponent(id)}`, { body: patch }),
+    /** Soft-archives: the program leaves the list; logged sessions keep their history. */
+    archive: (id: string) => request<TemplateArchivedDto>('DELETE', `/templates/${encodeURIComponent(id)}`),
   },
 
   cardio: {

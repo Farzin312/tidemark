@@ -20,7 +20,7 @@ import { decideGoal } from './goals';
 import { HydrationTargetInput } from './hydration';
 import { undoMeal } from './nutrition';
 import { voidMeasurement } from './progress';
-import { deleteSets, finishWorkout } from './training';
+import { deleteSets, finishWorkout, undoTemplateChange } from './training';
 import { getModelDefaults, setDefaultConnection } from './models';
 
 const Uuid = z.uuid();
@@ -190,6 +190,7 @@ const UndoArgs = {
   body_metrics_log: z.object({ op: z.literal('void'), measurement_id: Uuid, reason: z.string().max(200).default('undo') }),
   workout_log_sets: z.object({ op: z.literal('remove'), session_id: Uuid, remove_set_ids: z.array(Uuid).min(1).max(100) }),
   workout_finish: z.object({ session_id: Uuid, action: z.enum(['finish', 'abandon', 'reopen']) }),
+  training_program_manage: z.object({ audit_event_id: Uuid }),
   cardio_log: z.object({ op: z.enum(['delete', 'restore']), cardio_activity_id: Uuid }),
 } as const;
 
@@ -222,6 +223,10 @@ export async function executeUndo(tx: UserTx, ctx: ActorContext, now: Date, req:
     case 'workout_finish': {
       const a = parseArgs(UndoArgs.workout_finish, req.args);
       return { tool: req.tool, result: await finishWorkout(tx, ctx, now, a.session_id, { action: a.action }) };
+    }
+    case 'training_program_manage': {
+      const a = parseArgs(UndoArgs.training_program_manage, req.args);
+      return { tool: req.tool, result: await undoTemplateChange(tx, ctx, now, a.audit_event_id) };
     }
     case 'cardio_log': {
       const a = parseArgs(UndoArgs.cardio_log, req.args);
