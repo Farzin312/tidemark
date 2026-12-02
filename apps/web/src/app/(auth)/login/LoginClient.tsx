@@ -127,7 +127,7 @@ export function LoginClient({ initialStatus, next: rawNext, oauthError }: { init
           </button>
         </form>
 
-        {status.demo_login_enabled ? (
+        {status.env !== 'production' && status.demo_login_enabled ? (
           <button
             type="button"
             onClick={() => void demo()}

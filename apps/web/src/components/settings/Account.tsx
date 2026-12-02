@@ -7,6 +7,7 @@ import { useId, useState, type ReactNode } from 'react';
 import { api, ApiError, type InviteCreatedDto, type InviteDto, type ManagedUserDto } from '../../lib/client/api';
 import { fmtDate, fmtRelative, localDate } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
+import { clearCachedUnits } from '../../lib/client/units';
 import { useToast } from '../ui/Toast';
 import { cx, Field, InlineError, LoadError, Segmented, SkeletonRows } from '../ui/kit';
 import { useInstallPrompt } from './install';
@@ -82,10 +83,17 @@ export function AccountSecurity({
     setBusy(everywhere ? 'everywhere' : 'here');
     try {
       await api.auth.logout({ everywhere });
-    } catch (error) {
-      if (!(error instanceof ApiError && error.unauthenticated)) toast.fail(everywhere ? "Couldn't sign out all devices" : "Couldn't sign out cleanly", error);
-    } finally {
+      clearCachedUnits();
       router.replace('/login');
+    } catch (error) {
+      if (error instanceof ApiError && error.unauthenticated) {
+        clearCachedUnits();
+        router.replace('/login');
+        return;
+      }
+      toast.fail(everywhere ? "Couldn't sign out all devices" : "Couldn't sign out cleanly", error);
+      setBusy(null);
+      setConfirming(false);
     }
   };
 

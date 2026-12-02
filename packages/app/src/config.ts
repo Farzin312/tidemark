@@ -21,8 +21,8 @@ export interface AppConfig {
   readonly usdaApiKey: string | undefined;
   readonly allowPrivateModelHosts: boolean;
   /**
-   * One-click demo sign-in. Defaults ON only in `development`; staging and production default OFF because an
-   * internet-exposed demo account would bypass invite-only registration (set `CADENCE_DEMO_LOGIN=true` to opt in).
+   * One-click demo sign-in. Defaults ON only in `development`; unconditionally OFF in `production` even if
+   * `CADENCE_DEMO_LOGIN=true` is set; staging defaults OFF (explicit `CADENCE_DEMO_LOGIN=true` opt-in).
    */
   readonly demoLoginEnabled: boolean;
   /** Google OAuth 2.0 web client (per environment). Google sign-in is enabled only when both are set. */
@@ -79,7 +79,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     offUserAgent: env.CADENCE_OFF_USER_AGENT ?? 'Cadence/0.1.0 (local@cadence.invalid)',
     usdaApiKey: env.USDA_FDC_API_KEY || undefined,
     allowPrivateModelHosts: bool(env.CADENCE_ALLOW_PRIVATE_MODEL_HOSTS, false),
-    demoLoginEnabled: bool(env.CADENCE_DEMO_LOGIN, appEnv === 'development'),
+    demoLoginEnabled: appEnv === 'production' ? false : bool(env.CADENCE_DEMO_LOGIN, appEnv === 'development'),
     googleClientId: nonEmpty(env.GOOGLE_CLIENT_ID),
     googleClientSecret: nonEmpty(env.GOOGLE_CLIENT_SECRET),
     googleOpenSignup: bool(env.CADENCE_GOOGLE_OPEN_SIGNUP, false),

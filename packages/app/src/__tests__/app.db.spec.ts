@@ -1230,8 +1230,9 @@ describe('auth status (GET /api/v1/auth/status)', () => {
       expect(await new CadenceApi(dev).authStatus()).toEqual({
         env: 'development', mode: 'single_user', demo_login_enabled: true, google_auth_enabled: false, has_owner: true, registration_mode: 'closed', setup_token_required: false,
       });
+      // multi_user staging keeps demo login hidden too unless CADENCE_ALLOW_MULTI_USER_DEMO=true (tested in HIGH-1 below).
       expect(await new CadenceApi(staging).authStatus()).toEqual({
-        env: 'staging', mode: 'multi_user', demo_login_enabled: true, google_auth_enabled: true, has_owner: true, registration_mode: 'invite_only', setup_token_required: true,
+        env: 'staging', mode: 'multi_user', demo_login_enabled: false, google_auth_enabled: true, has_owner: true, registration_mode: 'invite_only', setup_token_required: true,
       });
       expect(await new CadenceApi(prod).authStatus()).toEqual({
         env: 'production', mode: 'multi_user', demo_login_enabled: false, google_auth_enabled: false, has_owner: true, registration_mode: 'invite_only', setup_token_required: true,
@@ -1608,6 +1609,48 @@ describe('demo login cannot bypass invite-only registration (HIGH-1)', () => {
       if (saved === undefined) delete process.env.CADENCE_ALLOW_MULTI_USER_DEMO;
       else process.env.CADENCE_ALLOW_MULTI_USER_DEMO = saved;
       await Promise.all([off.close(), staging.close()]);
+    }
+  });
+
+  it('unconditionally disables demo login and demo password sign-in in production, and gates staging status on opt-in', async () => {
+    const keys = ['CADENCE_ENV', 'VERCEL_ENV', 'CADENCE_DEMO_LOGIN', 'CADENCE_ALLOW_MULTI_USER_DEMO'] as const;
+    const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+    const prodForced = createAppContainer({
+      pool,
+      now: () => NOW,
+      enforceRls: false,
+      config: { ...container.config, mode: 'multi_user', appEnv: 'production', demoLoginEnabled: true },
+    });
+    const stagingMulti = createAppContainer({
+      pool,
+      now: () => NOW,
+      enforceRls: false,
+      config: { ...container.config, mode: 'multi_user', appEnv: 'staging', demoLoginEnabled: true },
+    });
+    try {
+      process.env.CADENCE_ENV = 'production';
+      process.env.CADENCE_DEMO_LOGIN = 'true';
+      expect(loadConfig().demoLoginEnabled).toBe(false);
+
+      delete process.env.CADENCE_ENV;
+      process.env.VERCEL_ENV = 'production';
+      process.env.CADENCE_DEMO_LOGIN = 'true';
+      expect(loadConfig().demoLoginEnabled).toBe(false);
+
+      expect((await new CadenceApi(prodForced).authStatus()).demo_login_enabled).toBe(false);
+      await expectAppError(prodForced.auth.loginDemoOwner(), 'POLICY_DENIED', 403);
+      await expectAppError(prodForced.auth.loginWithPassword(DEMO_EMAIL, DEMO_PASSWORD), 'UNAUTHENTICATED', 401);
+
+      delete process.env.CADENCE_ALLOW_MULTI_USER_DEMO;
+      expect((await new CadenceApi(stagingMulti).authStatus()).demo_login_enabled).toBe(false);
+      process.env.CADENCE_ALLOW_MULTI_USER_DEMO = 'true';
+      expect((await new CadenceApi(stagingMulti).authStatus()).demo_login_enabled).toBe(true);
+    } finally {
+      for (const k of keys) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+      await Promise.all([prodForced.close(), stagingMulti.close()]);
     }
   });
 

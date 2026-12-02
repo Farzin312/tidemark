@@ -254,7 +254,7 @@ export class AuthService {
         await verifyPassword(await dummyHash(), password).catch(() => false);
         return fail('invalid', null);
       }
-      if (user.status !== 'active') {
+      if (user.status !== 'active' || (this.#config.appEnv === 'production' && user.email?.toLowerCase() === DEMO_EMAIL)) {
         await verifyPassword(await dummyHash(), password).catch(() => false);
         return fail('disabled', user.id);
       }
@@ -319,7 +319,7 @@ export class AuthService {
     return {
       env: c.appEnv,
       mode: c.mode,
-      demo_login_enabled: c.demoLoginEnabled,
+      demo_login_enabled: this.#isDemoLoginAllowed(),
       google_auth_enabled: Boolean(c.googleClientId && c.googleClientSecret),
       has_owner: hasOwner,
       registration_mode: !hasOwner ? 'initial_owner' : c.mode === 'multi_user' ? 'invite_only' : 'closed',
@@ -327,13 +327,24 @@ export class AuthService {
     };
   }
 
+  #isDemoLoginAllowed(): boolean {
+    const c = this.#config;
+    if (c.appEnv === 'production' || !c.demoLoginEnabled) return false;
+    if (c.mode === 'multi_user' && c.appEnv !== 'development' && process.env.CADENCE_ALLOW_MULTI_USER_DEMO !== 'true') {
+      return false;
+    }
+    return true;
+  }
+
   /**
-   * One-click demo login for the seeded demo account. Off unless `demoLoginEnabled` (default: development only), and
-   * on a multi-user instance outside development it additionally requires `CADENCE_ALLOW_MULTI_USER_DEMO=true` — a
-   * public demo account must never become a path around invite-only registration.
+   * One-click demo login for the seeded demo account. Unconditionally disabled in `production`; otherwise ON in
+   * `development` (default) or `staging` only when explicitly enabled (plus `CADENCE_ALLOW_MULTI_USER_DEMO=true` for
+   * multi-user staging) so a public demo account can never bypass invite-only registration.
    */
   async loginDemoOwner(): Promise<SessionIssue> {
-    if (!this.#config.demoLoginEnabled) throw Errors.forbidden('Demo login is disabled on this instance');
+    if (this.#config.appEnv === 'production' || !this.#config.demoLoginEnabled) {
+      throw Errors.forbidden('Demo login is disabled on this instance');
+    }
     if (this.#config.mode === 'multi_user' && this.#config.appEnv !== 'development' && process.env.CADENCE_ALLOW_MULTI_USER_DEMO !== 'true') {
       throw Errors.forbidden('Demo login is disabled on multi-user instances');
     }

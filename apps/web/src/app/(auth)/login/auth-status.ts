@@ -29,7 +29,7 @@ export function normalizeAuthStatus(raw: unknown): AuthStatusDto {
   return {
     env,
     mode: r.mode === 'single_user' ? 'single_user' : 'multi_user',
-    demo_login_enabled: r.demo_login_enabled === true,
+    demo_login_enabled: env !== 'production' && r.demo_login_enabled === true,
     google_auth_enabled: r.google_auth_enabled === true,
     has_owner: r.has_owner !== false,
     registration_mode: registration,

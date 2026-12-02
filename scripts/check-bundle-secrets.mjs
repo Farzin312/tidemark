@@ -19,6 +19,7 @@ const forbiddenPatterns = [
   /farzin312/i,
   /mara936/i,
   /farzinshifat@gmail\.com/i,
+  /maramusat4us@gmail\.com/i,
 ];
 
 const violations = [];
