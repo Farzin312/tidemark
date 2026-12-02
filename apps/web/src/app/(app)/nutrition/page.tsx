@@ -10,7 +10,8 @@ import { addDays, fmt, fmtDate, SLOT_LABEL, slotForHour } from '../../../lib/cli
 import { useApi } from '../../../lib/client/hooks';
 import { mealsFromEntries } from '../../../lib/client/repeat';
 import { playSound } from '../../../lib/client/sound';
-import { energyValue, useUnits } from '../../../lib/client/units';
+import { energyValue, useSharedSettings, useUnits } from '../../../lib/client/units';
+import { TideMascot } from '../../../components/mascot/TideMascot';
 import { AddFoodSheet } from '../../../components/nutrition/AddFoodSheet';
 import { AliasManager } from '../../../components/nutrition/AliasManager';
 import { BarcodeModal, type ScanTab } from '../../../components/nutrition/BarcodeModal';
@@ -24,7 +25,7 @@ import { HydrationBar } from '../../../components/today/FuelDial';
 import { IconFuelFlame, IconNutritionist, MealSlotIcon } from '../../../components/ui/CadenceIcons';
 import { celebrateOnce } from '../../../components/ui/Celebrate';
 import { Num, TotalNum, totalsState, type CoreCode } from '../../../components/ui/Num';
-import { Card, cx, EmptyState, LoadError, Meter, PageHeader, SectionHead, Segmented, Skeleton, SkeletonRows, ViewTabs } from '../../../components/ui/kit';
+import { cx, EmptyState, LoadError, Meter, PageHeader, SectionHead, Segmented, Skeleton, SkeletonRows, ViewTabs } from '../../../components/ui/kit';
 import { useToast } from '../../../components/ui/Toast';
 
 const SLOT_ORDER = ['breakfast', 'lunch', 'dinner', 'snack', 'pre_workout', 'post_workout', 'other'] as const;
@@ -52,14 +53,13 @@ const MACROS: {
   label: string;
   unit: string;
   meterTone: 'accent' | 'coral' | 'gold' | 'cobalt';
-  surface: string;
   swatch: string;
   inkTone: string;
 }[] = [
-  { code: 'protein_g', label: 'Protein', unit: 'g', meterTone: 'accent', surface: 'bg-accent-soft border-accent/25', swatch: 'bg-accent', inkTone: 'text-accent-ink' },
-  { code: 'carbohydrate_g', label: 'Carbs', unit: 'g', meterTone: 'coral', surface: 'bg-coral-soft border-coral/25', swatch: 'bg-coral', inkTone: 'text-coral-ink' },
-  { code: 'fat_g', label: 'Fat', unit: 'g', meterTone: 'gold', surface: 'bg-gold-soft border-gold/25', swatch: 'bg-gold', inkTone: 'text-gold-ink' },
-  { code: 'fiber_g', label: 'Fiber', unit: 'g', meterTone: 'cobalt', surface: 'bg-cobalt-soft border-cobalt/25', swatch: 'bg-cobalt', inkTone: 'text-cobalt-ink' },
+  { code: 'protein_g', label: 'Protein', unit: 'g', meterTone: 'accent', swatch: 'bg-accent', inkTone: 'text-accent-ink' },
+  { code: 'carbohydrate_g', label: 'Carbs', unit: 'g', meterTone: 'coral', swatch: 'bg-coral', inkTone: 'text-coral-ink' },
+  { code: 'fat_g', label: 'Fat', unit: 'g', meterTone: 'gold', swatch: 'bg-gold', inkTone: 'text-gold-ink' },
+  { code: 'fiber_g', label: 'Fiber', unit: 'g', meterTone: 'cobalt', swatch: 'bg-cobalt', inkTone: 'text-cobalt-ink' },
 ];
 
 const TARGET_ROWS: { code: CoreCode; label: string; unit: string; meterTone: 'accent' | 'coral' | 'gold' | 'cobalt'; swatch: string; inkTone: string }[] = [
@@ -75,6 +75,7 @@ function mealSlotNow() {
 export default function NutritionPage() {
   const { date, today, setDate, markersByDate, onMonthChange } = useDayRoute();
   const units = useUnits();
+  const mascotOn = useSharedSettings()?.data?.preferences['ui.mascot_enabled'] !== false;
   const [bulk, setBulk] = useState(false);
   const [scan, setScan] = useState<{ tab: ScanTab; slot?: MealSlot } | null>(null);
   const [adding, setAdding] = useState<MealSlot | null>(null);
@@ -182,7 +183,10 @@ export default function NutritionPage() {
   const displayEnergyLeft = energyValue(energyLeft, units);
   const displayEnergyEst = energyValue(energyEst, units);
   const displayEnergyKnown = energyValue(energyKnown, units);
-  const yesterdayEntries = yesterdayDate && yesterday.data && yesterday.data.date === yesterdayDate ? yesterday.data.entries.filter((e) => e.status === 'active' && e.items.length > 0) : [];
+  const yesterdayEntries =
+    yesterdayDate && yesterday.data && yesterday.data.date === yesterdayDate
+      ? yesterday.data.entries.filter((e) => e.status === 'active' && e.items.length > 0)
+      : [];
   const repeatable = view ? empty.filter((slot) => yesterdayEntries.some((e) => e.meal_slot === slot)) : [];
 
   const repeatYesterday = async (slot: MealSlot) => {
@@ -208,7 +212,7 @@ export default function NutritionPage() {
     }
   };
 
-  // Slot energy summary for the companion rail card.
+  // Slot energy summary for the companion rail.
   const slotTotals = QUICK_SLOTS.map((slot) => {
     const entries = bySlot.get(slot) ?? [];
     const states = entries.map((e) => totalsState(e.totals, 'energy_kcal'));
@@ -238,20 +242,20 @@ export default function NutritionPage() {
         value={tab}
         onChange={setTab}
         options={[
-          { value: 'log', label: 'Log', badge: view ? active.length : undefined },
-          { value: 'targets', label: 'Targets' },
-          { value: 'recipes', label: 'Recipes & Shortcuts' },
+          { value: 'log', label: 'Diary', badge: view ? active.length : undefined },
+          { value: 'targets', label: 'Targets & Micros' },
+          { value: 'recipes', label: 'Recipes & Foods' },
         ]}
       />
 
       {tab === 'log' ? (
-        <div role="tabpanel" aria-label="Log" className="animate-enter space-y-5 pb-4 pt-5">
-          {/* ── Top Fuel & Macro Summary Card */}
+        <div role="tabpanel" aria-label="Diary" className="animate-enter space-y-6 pb-4 pt-5">
+          {/* ── Frameless Fuel & Macro Horizon (open on canvas — zero card-in-card nesting) */}
           <section aria-label="Fuel and macros">
             {day.error && !view ? (
               <LoadError error={day.error} what="this day's diary" onRetry={day.reload} />
             ) : (
-              <Card className="p-4 sm:p-6">
+              <div>
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
@@ -263,23 +267,25 @@ export default function NutritionPage() {
                         <button
                           type="button"
                           onClick={() => setTab('targets')}
-                          className={cx('chip', COMPLETENESS_CHIP[completeness].tone)}
-                          title="Manage day completeness under Targets"
+                          className="-my-2 inline-flex min-h-11 items-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:my-0 sm:min-h-0"
+                          title="Manage day completeness under Targets & Micros"
                         >
-                          {completeness === 'complete' ? <Check size={11} aria-hidden /> : null}
-                          {COMPLETENESS_CHIP[completeness].label}
+                          <span className={cx('chip', COMPLETENESS_CHIP[completeness].tone)}>
+                            {completeness === 'complete' ? <Check size={11} aria-hidden /> : null}
+                            {COMPLETENESS_CHIP[completeness].label}
+                          </span>
                         </button>
                       ) : view ? (
                         <button type="button" onClick={() => void setCompleteness('complete')} disabled={savingState !== null} className="group link-target" title="Mark this day complete">
-                          <span className="chip h-8 rounded-full px-2.5 text-[11.5px] group-hover:border-ink-3 group-hover:text-ink">Mark complete</span>
+                          <span className="chip h-7 px-2.5 text-[11.5px] group-hover:border-ink-3 group-hover:text-ink">Mark complete</span>
                         </button>
                       ) : null}
                     </div>
                     <div className="mt-2.5 flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-                      <div className="text-[42px] leading-[0.95] text-ink sm:text-[50px]">
-                        {view ? <TotalNum totals={view.totals} code="energy_kcal" decimals={0} className="kin" /> : <Skeleton className="inline-block h-10 w-28" />}
+                      <div className="text-[44px] leading-[0.95] text-ink sm:text-[52px]">
+                        {view ? <TotalNum totals={view.totals} code="energy_kcal" decimals={0} className="kin" /> : <Skeleton className="inline-block h-11 w-28" />}
                       </div>
-                      <span className="text-[13px] font-medium text-ink-3">
+                      <span className="text-[13.5px] font-medium text-ink-3">
                         of <Num value={displayEnergyTarget} unit={units.energy_unit} unknownTip="No target" />
                       </span>
                       {displayEnergyLeft !== null ? (
@@ -299,7 +305,7 @@ export default function NutritionPage() {
                 {/* Energy progress meter */}
                 <div className="mt-3.5">
                   <Meter value={energyState.value} max={energyTarget} tone={energyOver ? 'coral' : 'accent'} height={8} label="Energy toward target" />
-                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-ink-3">
+                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[12px] text-ink-3">
                     <span>
                       {displayEnergyEst !== null && displayEnergyEst > 0 && displayEnergyKnown !== null && displayEnergyKnown > 0 ? (
                         <>
@@ -319,32 +325,36 @@ export default function NutritionPage() {
                   </div>
                 </div>
 
-                {/* Crisp P/C/F/Fiber Macro Tiles (flat tinted surfaces inside the summary card — no nested card shadows) */}
-                <dl className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-3">
+                {/* Open Cobalt / Tangerine / Gold / Ocean Sky Macro Strip */}
+                <dl className="mt-5 grid grid-cols-2 gap-x-5 gap-y-4 border-t border-line pt-4 sm:grid-cols-4 sm:gap-x-6">
                   {MACROS.map((m) => {
                     const target = view?.targets?.[m.code] ?? null;
                     const state = totalsState(view?.totals, m.code);
                     const left = target !== null && state.value !== null ? target - state.value : null;
                     const reached = target !== null && state.value !== null && state.value >= target;
                     return (
-                      <div key={m.code} className={cx('flex min-w-0 flex-col rounded-xl border p-3', m.surface)}>
+                      <div key={m.code} className="flex min-w-0 flex-col">
                         <dt className={cx('flex items-center justify-between gap-1.5 text-[11px] font-bold uppercase tracking-[0.1em]', m.inkTone)}>
                           <span className="flex min-w-0 items-center gap-1.5 truncate">
-                            <span className={cx('h-2.5 w-2.5 shrink-0 rounded-[3px]', m.swatch)} aria-hidden />
+                            <span className={cx('h-[3px] w-3.5 shrink-0 rounded-[1px]', m.swatch)} aria-hidden />
                             <span className="truncate">{m.label}</span>
                           </span>
-                          {reached ? <Check size={12} className="shrink-0" aria-label={`${m.label} target reached`} /> : null}
+                          {reached ? <Check size={13} className="shrink-0" aria-label={`${m.label} target reached`} /> : null}
                         </dt>
                         <dd className="mt-2">
-                          <div className="truncate text-[22px] font-semibold leading-none tracking-[-0.03em] text-ink sm:text-[24px]">
-                            {view ? <TotalNum totals={view.totals} code={m.code} decimals={0} className="num-display" /> : <Skeleton className="inline-block h-6 w-12" />}
+                          <div className="flex items-baseline gap-1.5">
+                            <span className="truncate text-[24px] font-semibold leading-none tracking-[-0.03em] text-ink sm:text-[26px]">
+                              {view ? <TotalNum totals={view.totals} code={m.code} decimals={0} className="num-display" /> : <Skeleton className="inline-block h-6 w-12" />}
+                            </span>
+                            <span className="truncate text-[12px] text-ink-3">
+                              / <Num value={target} unit={m.unit} unknownTip="No target" />
+                            </span>
                           </div>
-                          <p className="mb-2 mt-1 truncate text-[11.5px] text-ink-3">
-                            of <Num value={target} unit={m.unit} unknownTip="No target" />
-                          </p>
-                          <Meter value={state.value} max={target} tone={m.meterTone} height={5} label={`${m.label} toward target`} />
+                          <div className="mt-2">
+                            <Meter value={state.value} max={target} tone={m.meterTone} height={5} label={`${m.label} toward target`} />
+                          </div>
                           {left !== null ? (
-                            <p className={cx('mt-1.5 truncate text-[11px] font-medium leading-tight', left < 0 ? 'text-gold-ink' : 'text-ink-2')}>
+                            <p className={cx('mt-1.5 truncate text-[12px] font-medium leading-tight', left < 0 ? 'text-coral-ink' : 'text-ink-2')}>
                               <span className="num">{Math.abs(Math.round(left))}</span>
                               {m.unit} {left < 0 ? 'over' : 'left'}
                             </p>
@@ -364,27 +374,34 @@ export default function NutritionPage() {
                     ))}
                   </ul>
                 ) : null}
-              </Card>
+              </div>
             )}
           </section>
 
           {/* ── Quick logging actions */}
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-2 border-y border-line py-3.5">
             <button type="button" className="btn min-h-[44px] shrink-0 sm:min-h-[40px]" onClick={() => setScan({ tab: 'barcode' })}>
               <ScanLine size={15} className="text-accent-ink" aria-hidden /> Scan &amp; Photo
             </button>
             <button type="button" className="btn min-h-[44px] shrink-0 sm:min-h-[40px]" onClick={() => setBulk(true)}>
               <Layers size={15} className="text-coral-ink" aria-hidden /> Bulk add
             </button>
-            <button type="button" className="btn min-h-[44px] shrink-0 sm:min-h-[40px]" onClick={() => { setTypeMeal(true); setAdding(nowSlot); }}>
+            <button
+              type="button"
+              className="btn min-h-[44px] shrink-0 sm:min-h-[40px]"
+              onClick={() => {
+                setTypeMeal(true);
+                setAdding(nowSlot);
+              }}
+            >
               <IconNutritionist size={17} tone="accent" /> Type / speak meal
             </button>
           </div>
 
           {/* ── Balanced Desktop 2-column grid / crisp single-column Mobile flow */}
-          <div className="grid grid-cols-1 gap-6 @3xl/nutrition:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] @3xl/nutrition:items-start">
+          <div className="grid grid-cols-1 gap-8 @3xl/nutrition:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] @3xl/nutrition:items-start">
             {/* Primary column: logged meal slots + collapsed empty slots + repeat yesterday */}
-            <section aria-label="Meals" className="min-w-0 space-y-4">
+            <section aria-label="Meals" className="min-w-0 space-y-5">
               {view ? (
                 <>
                   {filled.map((slot) => {
@@ -394,14 +411,14 @@ export default function NutritionPage() {
                     const kcal = states.reduce((sum, st) => sum + (st.value ?? 0), 0);
                     const slotEstimated = states.some((st) => st.estimated);
                     return (
-                      <section key={slot} aria-label={SLOT_LABEL[slot]} className="space-y-2.5">
+                      <section key={slot} aria-label={SLOT_LABEL[slot]} className="space-y-3">
                         <div className="flex min-h-[44px] items-center justify-between gap-3 border-b border-line pb-2">
-                          <h3 className="flex min-w-0 items-center gap-2.5 text-[15px] font-semibold tracking-[-0.01em] text-ink">
+                          <h3 className="flex min-w-0 items-center gap-2.5 text-[15.5px] font-semibold tracking-[-0.015em] text-ink">
                             <MealSlotIcon slot={slot} size={20} tone="accent" active />
                             <span className="truncate">{SLOT_LABEL[slot]}</span>
                           </h3>
                           <span className="flex shrink-0 items-center gap-2">
-                            <span className="text-[13px] font-medium text-ink-2">
+                            <span className="text-[13px] font-semibold text-ink-2">
                               <Num
                                 value={kcal === 0 && unknown > 0 ? null : energyValue(kcal, units)}
                                 unit={units.energy_unit}
@@ -434,12 +451,7 @@ export default function NutritionPage() {
                     <div className="flex min-h-[52px] flex-wrap items-center gap-2 border-y border-line py-2.5" role="group" aria-label="Add to an empty meal">
                       <span className="eyebrow shrink-0 pr-1">Quick add</span>
                       {empty.map((slot) => (
-                        <button
-                          key={slot}
-                          type="button"
-                          onClick={() => setAdding(slot)}
-                          className="pill min-h-[44px] shrink-0 px-3 sm:min-h-[34px]"
-                        >
+                        <button key={slot} type="button" onClick={() => setAdding(slot)} className="pill min-h-[44px] shrink-0 px-3 sm:min-h-[34px]">
                           <MealSlotIcon slot={slot} size={15} tone="accent" />
                           {SLOT_LABEL[slot]}
                         </button>
@@ -468,7 +480,7 @@ export default function NutritionPage() {
                           >
                             {repeating === slot ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <MealSlotIcon slot={slot} size={15} tone="coral" />}
                             <span>{SLOT_LABEL[slot]}</span>
-                            <span className="text-[11.5px] font-normal text-ink-3">
+                            <span className="text-[12px] font-normal text-ink-3">
                               <Num value={energyValue(kcal, units)} unit={units.energy_unit} estimated={st.some((x) => x.estimated)} unknownTip="Energy not reported" />
                             </span>
                           </button>
@@ -479,6 +491,7 @@ export default function NutritionPage() {
 
                   {filled.length === 0 ? (
                     <EmptyState
+                      art={mascotOn ? <TideMascot stage="steady" mood="fueling" size={92} ariaLabel="Tide, your training companion, fueling up" /> : undefined}
                       title={`Nothing logged ${date === today ? 'yet' : 'on this day'}`}
                       action={
                         <button type="button" className="btn btn-primary min-h-[44px] sm:min-h-[36px]" onClick={() => setAdding(nowSlot)}>
@@ -492,6 +505,7 @@ export default function NutritionPage() {
                 </>
               ) : day.error ? (
                 <EmptyState
+                  art={mascotOn ? <TideMascot stage="steady" mood="fueling" size={92} ariaLabel="Tide, your training companion, fueling up" /> : undefined}
                   title="Diary unavailable"
                   action={
                     <button type="button" className="btn btn-sm min-h-[44px] sm:min-h-[32px]" onClick={day.reload}>
@@ -504,59 +518,61 @@ export default function NutritionPage() {
               )}
             </section>
 
-            {/* Companion rail: Hydration + Slot distribution & Day status */}
-            <aside aria-label="Hydration and day summary" className="min-w-0 space-y-4">
+            {/* Companion rail: Water + frameless Meal Split & Day Status bands */}
+            <aside aria-label="Hydration and day summary" className="min-w-0 space-y-5">
               <div className="max-sm:[&_.pill]:min-h-11">
                 <HydrationBar key={date} date={date} hydration={hydration} />
               </div>
 
               {view ? (
-                <Card className="p-4 sm:p-5">
-                  <SectionHead
-                    title="Meal split"
-                    aside={
-                      <button type="button" className="link-target text-[12px] font-semibold text-accent-ink hover:text-ink" onClick={() => setTab('targets')}>
-                        Micros <ArrowRight size={13} aria-hidden />
-                      </button>
-                    }
-                  />
-                  <ul className="space-y-3">
-                    {slotTotals.map((s) => (
-                      <li key={s.slot} className="space-y-1">
-                        <div className="flex items-center justify-between gap-2 text-[12.5px]">
-                          <span className="flex min-w-0 items-center gap-2 font-semibold text-ink-2">
-                            <MealSlotIcon slot={s.slot} size={15} tone={s.count > 0 ? 'accent' : 'ink'} />
-                            <span className="truncate">{SLOT_LABEL[s.slot]}</span>
-                          </span>
-                          <span className="shrink-0 font-medium text-ink">
-                            {s.count > 0 ? (
-                              <Num
-                                value={energyValue(s.kcal, units)}
-                                unit={units.energy_unit}
-                                estimated={s.estimated}
-                                partial={s.unknown > 0 ? { known: s.count - s.unknown, total: s.count } : null}
-                                unknownTip="Energy not reported"
-                              />
-                            ) : (
-                              <span className="num text-ink-3">—</span>
-                            )}
-                          </span>
-                        </div>
-                        <Meter value={s.kcal ?? 0} max={slotDenom} tone={s.count > 0 ? 'accent' : 'ink'} height={4} label={`${SLOT_LABEL[s.slot]} share of daily fuel`} />
-                      </li>
-                    ))}
-                  </ul>
+                <>
+                  <section aria-label="Meal split" className="band !pb-0">
+                    <SectionHead
+                      title="Meal split"
+                      aside={
+                        <button type="button" className="link-target text-[12.5px] font-semibold text-accent-ink hover:text-ink" onClick={() => setTab('targets')}>
+                          Micros <ArrowRight size={13} aria-hidden />
+                        </button>
+                      }
+                    />
+                    <ul className="space-y-3">
+                      {slotTotals.map((s) => (
+                        <li key={s.slot} className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 text-[13px]">
+                            <span className="flex min-w-0 items-center gap-2 font-semibold text-ink-2">
+                              <MealSlotIcon slot={s.slot} size={15} tone={s.count > 0 ? 'accent' : 'ink'} />
+                              <span className="truncate">{SLOT_LABEL[s.slot]}</span>
+                            </span>
+                            <span className="shrink-0 font-semibold text-ink">
+                              {s.count > 0 ? (
+                                <Num
+                                  value={energyValue(s.kcal, units)}
+                                  unit={units.energy_unit}
+                                  estimated={s.estimated}
+                                  partial={s.unknown > 0 ? { known: s.count - s.unknown, total: s.count } : null}
+                                  unknownTip="Energy not reported"
+                                />
+                              ) : (
+                                <span className="num font-normal text-ink-3">—</span>
+                              )}
+                            </span>
+                          </div>
+                          <Meter value={s.kcal ?? 0} max={slotDenom} tone={s.count > 0 ? 'accent' : 'muted'} height={5} label={`${SLOT_LABEL[s.slot]} share of daily fuel`} />
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
 
-                  <div className="mt-4 border-t border-line pt-4">
+                  <section aria-label="Day status" className="band !pb-0">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="eyebrow">Day status</p>
-                      {savingState ? <span className="text-[11.5px] text-ink-3">Saving…</span> : null}
+                      {savingState ? <span className="text-[12px] text-ink-3">Saving…</span> : null}
                     </div>
-                    <div className="mt-2">
+                    <div className="mt-2.5">
                       <Segmented label="Logging completeness" value={completeness} onChange={(v) => void setCompleteness(v)} options={COMPLETENESS} tone="accent" size="sm" />
                     </div>
-                  </div>
-                </Card>
+                  </section>
+                </>
               ) : null}
             </aside>
           </div>
@@ -564,11 +580,11 @@ export default function NutritionPage() {
       ) : null}
 
       {tab === 'targets' ? (
-        <div role="tabpanel" aria-label="Targets" className="animate-enter space-y-6 pb-4 pt-5">
+        <div role="tabpanel" aria-label="Targets & Micros" className="animate-enter space-y-6 pb-4 pt-5">
           {view ? (
             <>
-              <div className="grid grid-cols-1 gap-5 @3xl/nutrition:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] @3xl/nutrition:items-start">
-                <Card className="p-4 sm:p-5">
+              <div className="grid grid-cols-1 gap-8 @3xl/nutrition:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] @3xl/nutrition:items-start">
+                <section aria-label="Today against target" className="min-w-0">
                   <SectionHead
                     title="Today against target"
                     aside={
@@ -577,7 +593,7 @@ export default function NutritionPage() {
                       </Link>
                     }
                   />
-                  <dl className="divide-y divide-line border-t border-line">
+                  <dl className="divide-y divide-line border-y border-line">
                     {TARGET_ROWS.map((row) => {
                       const target = view.targets?.[row.code] ?? null;
                       const state = totalsState(view.totals, row.code);
@@ -587,9 +603,9 @@ export default function NutritionPage() {
                       const left = isEnergyRow ? energyValue(rawLeft, units) : rawLeft;
                       const displayUnit = isEnergyRow ? units.energy_unit : row.unit;
                       return (
-                        <div key={row.code} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 py-3 @2xl/nutrition:grid-cols-[120px_minmax(0,1fr)_auto]">
+                        <div key={row.code} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 py-3.5 @2xl/nutrition:grid-cols-[120px_minmax(0,1fr)_auto]">
                           <dt className="flex items-center gap-2 text-[13.5px] font-semibold text-ink">
-                            <span className={cx('h-2.5 w-2.5 shrink-0 rounded-[3px]', row.swatch)} aria-hidden />
+                            <span className={cx('h-[3px] w-3.5 shrink-0 rounded-[1px]', row.swatch)} aria-hidden />
                             <span>{row.label}</span>
                           </dt>
                           <dd className="col-span-2 row-start-2 @2xl/nutrition:col-span-1 @2xl/nutrition:row-start-auto">
@@ -601,7 +617,7 @@ export default function NutritionPage() {
                             </span>{' '}
                             / <Num value={displayTarget} unit={displayUnit} unknownTip="No target" />
                             {left !== null ? (
-                              <span className={cx('ml-2 text-[11.5px] font-medium', left < 0 ? 'text-coral-ink' : 'text-ink-3')}>
+                              <span className={cx('ml-2 text-[12px] font-medium', left < 0 ? 'text-coral-ink' : 'text-ink-3')}>
                                 <span className="num">{Math.abs(Math.round(left)).toLocaleString('en-US')}</span> {left < 0 ? 'over' : 'left'}
                               </span>
                             ) : null}
@@ -611,11 +627,11 @@ export default function NutritionPage() {
                     })}
                   </dl>
                   {!view.targets ? <p className="mt-3 text-[12.5px] text-ink-3">No nutrition target is active, so nothing here is measured against one.</p> : null}
-                </Card>
+                </section>
 
-                <Card className="p-4 sm:p-5">
+                <section aria-label="Day status" className="min-w-0 border-t border-line pt-5 @3xl/nutrition:border-l @3xl/nutrition:border-t-0 @3xl/nutrition:pl-6 @3xl/nutrition:pt-0">
                   <SectionHead title="Day status" />
-                  <p className="text-[12.5px] text-ink-3">
+                  <p className="text-[13px] text-ink-3">
                     {savingState ? (
                       'Saving…'
                     ) : (
@@ -630,10 +646,10 @@ export default function NutritionPage() {
                   <div className="mt-3">
                     <Segmented label="Logging completeness" value={completeness} onChange={(v) => void setCompleteness(v)} options={COMPLETENESS} tone="accent" size="sm" />
                   </div>
-                  <p className="mt-3 text-[12px] leading-snug text-ink-3">
+                  <p className="mt-3 text-[12.5px] leading-snug text-ink-3">
                     Mark a day <span className="font-medium text-ink-2">Complete</span> when all meals are logged so adaptive TDEE uses it cleanly.
                   </p>
-                </Card>
+                </section>
               </div>
 
               <section aria-label="Micronutrient coverage" className="band">
@@ -650,17 +666,17 @@ export default function NutritionPage() {
       ) : null}
 
       {tab === 'recipes' ? (
-        <div role="tabpanel" aria-label="Recipes and shortcuts" className="animate-enter space-y-8 pb-4 pt-5">
+        <div role="tabpanel" aria-label="Recipes & Foods" className="animate-enter space-y-6 pb-4 pt-5">
           <section aria-label="Recipes">
             <SectionHead title="Recipes" />
             <RecipeLibrary date={date} slot={nowSlot} />
           </section>
-          <div className="grid grid-cols-1 gap-8 border-t border-line pt-6 @3xl/nutrition:grid-cols-2 @3xl/nutrition:items-start">
+          <div className="band grid grid-cols-1 gap-8 @3xl/nutrition:grid-cols-2 @3xl/nutrition:items-start">
             <section aria-label="Food shortcuts" className="min-w-0">
               <SectionHead title="Shortcuts" />
               <AliasManager />
             </section>
-            <section aria-label="Custom and estimated foods" className="min-w-0 border-t border-line pt-6 @3xl/nutrition:border-t-0 @3xl/nutrition:pt-0">
+            <section aria-label="Custom and estimated foods" className="min-w-0 border-t border-line pt-6 @3xl/nutrition:border-l @3xl/nutrition:border-t-0 @3xl/nutrition:pl-8 @3xl/nutrition:pt-0">
               <SectionHead title="Custom & estimated foods" />
               <CustomFoodsManager />
             </section>
@@ -672,7 +688,10 @@ export default function NutritionPage() {
       <AddFoodSheet
         open={adding !== null}
         initialTab={typeMeal ? 'quick' : 'recent'}
-        onClose={() => { setAdding(null); setTypeMeal(false); }}
+        onClose={() => {
+          setAdding(null);
+          setTypeMeal(false);
+        }}
         date={date}
         slot={adding ?? nowSlot}
         onScan={(scanTab, slot) => {

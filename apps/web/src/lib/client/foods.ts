@@ -81,3 +81,26 @@ export function isEstimatedItem(item: MealItemDto): boolean {
   const est = item.nutrients.estimated_totals;
   return est ? Object.values(est).some((v) => typeof v === 'number') : false;
 }
+
+const NON_COOKABLE_PREP_STATES = new Set(['ready_to_eat', 'prepared', 'packaged', 'as_packaged']);
+
+const NON_COOKABLE_FOOD =
+  /\b(beverages?|coffee|espresso|latte|cappuccino|americano|tea|matcha|milk|milkfat|cream|half[- ]and[- ]half|yogurt|yoghurt|skyr|kefir|cheeses?|butter|ghee|margarine|breads?|bagels?|toast|buns?|rolls?|muffins?|tortillas?|wraps?|pita|crackers?|cereal|granola|juices?|water|sodas?|sparkling|seltzer|electrolytes?|smoothies?|shakes?|whey|casein|protein powders?|protein bars?|energy bars?|candy|chocolate|cookies?|cakes?|ice cream|jams?|jell(?:y|ies)|honey|syrups?|oils?|vinegar|sauces?|ketchup|mustard|mayo|mayonnaise|dressings?|salsa|hummus|guacamole|peanut butter|almond butter|nut butter|nuts?|almonds?|walnuts?|cashews?|peanuts?|seeds?|chia|flax)\b/i;
+
+const COOKABLE_FOOD =
+  /\b(chicken|turkey|beef|steak|pork|lamb|veal|bison|venison|duck|fish|salmon|tuna|cod|tilapia|trout|halibut|shrimp|prawns?|scallops?|crab|lobster|meat|ground|breast|thigh|tenderloin|sirloin|ribeye|filet|fillet|rice|oats?|oatmeal|pasta|spaghetti|macaroni|penne|noodles?|ramen|udon|quinoa|barley|farro|couscous|bulgur|millet|polenta|grits|lentils?|beans?|chickpeas?|garbanzo|black beans?|kidney beans?|edamame|peas?|potato(?:es)?|sweet potato(?:es)?|yams?|spinach|broccoli|kale|cabbage|mushrooms?|zucchini|squash|carrots?|cauliflower|asparagus|green beans?|tofu|tempeh|seitan|eggs?)\b/i;
+
+/**
+ * Whether a logged or staged food item should display the `Cooked | Raw` preparation toggle.
+ * Items explicitly logged as `cooked` or `raw` always show it; packaged/ready-to-eat states,
+ * beverages, dairy, breads, spreads, bars, condiments, and unknown packaged foods do not.
+ */
+export function supportsCookedRawToggle(
+  item: Pick<MealItemDto, 'food_name'> & { preparation_state?: MealItemDto['preparation_state'] | (string & {}) | null },
+): boolean {
+  const state = item.preparation_state;
+  if (state === 'cooked' || state === 'raw') return true;
+  if (state && NON_COOKABLE_PREP_STATES.has(state)) return false;
+  if (NON_COOKABLE_FOOD.test(item.food_name)) return false;
+  return COOKABLE_FOOD.test(item.food_name);
+}

@@ -13,7 +13,7 @@ export interface MomentumDay {
 }
 
 /**
- * Seven days at a glance as rounded-square day tiles: a teal check = something was logged, a gold barbell = a
+ * Seven days at a glance as rounded-square day tiles: an Electric Cobalt check = something was logged, a gold barbell = a
  * workout, a shield = a recovery day. There is no streak counter and nothing ever "breaks". Frameless: the page
  * decides whether it sits in a card.
  *

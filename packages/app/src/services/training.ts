@@ -154,7 +154,10 @@ const EXERCISE_SYNONYMS: readonly [RegExp, string][] = [
   [/\bsldl\b/g, 'stiff legged deadlift'],
   [/\b(pull|chin|push)\s*ups?\b/g, '$1 up'],
   [/\bpull\s*downs?\b/g, 'pulldown'],
-  [/\b(curl|dip|row|squat|lunge|raise|extension|nordic)s\b/g, '$1'],
+  [/\b(curl|dip|row|squat|lunge|raise|extension|nordic|deadlift|shrug)s\b/g, '$1'],
+  [/\b(press|crunch)es\b/g, '$1'],
+  [/\bflies\b/g, 'fly'],
+  [/\bcalves\b/g, 'calf'],
   [/\bhamstring curl\b/g, 'leg curl'],
   [/\b(stiff|straight) legs?(?:ged)?\b/g, 'stiff legged'],
   [/\bsingle (arm|leg)\b/g, 'one $1'],
@@ -178,6 +181,12 @@ const IDENTITY_MODIFIERS = [
 const EQUIPMENT = /\b(?:dumbbell|barbell|cable|machine|smith|kettlebell|band|ez bar|trap bar|landmine)\b/g;
 const ANGLE = /\b(?:incline|decline|flat)\b/g;
 const POSTURE = /\b(?:seated|standing|lying|preacher)\b/g;
+const MOVEMENT_ACTION = /\b(?:curl|press|row|raise|fly|squat|lunge|deadlift|pulldown|pushdown|pull up|chin up|push up|extension|dip|shrug|calf|crunch)\b/g;
+const MOVEMENT_SUBTYPES: Readonly<Record<string, RegExp>> = {
+  curl: /\b(?:hammer|concentration|spider|drag|zottman|wrist|leg|cross body|bayesian)\b/g,
+  press: /\b(?:bench|chest|shoulder|overhead|military|arnold|floor|leg|push|squeeze|landmine)\b/g,
+  row: /\b(?:bent over|chest supported|inverted|upright|pendlay|meadows|renegade|seal|t bar|yates|high|low)\b/g,
+};
 
 const EXERCISE_MODIFIER_CONFLICTS: readonly [RegExp, RegExp][] = [
   [/\bfront\b/, /\b(?:back|hack|goblet|sissy)\b/],
@@ -205,10 +214,15 @@ export function hasExerciseModifierConflict(queryNorm: string, candidateText: st
 
 function acceptsExerciseFuzzyMatch(query: string, name: string) {
   const candidate = normalizeExerciseText(name);
+  const actions = query.match(MOVEMENT_ACTION) ?? [];
+  const candidateActions = new Set(candidate.match(MOVEMENT_ACTION));
+  if (actions.some((action) => !candidateActions.has(action))) return false;
+  const subtypes = actions.flatMap((action) => MOVEMENT_SUBTYPES[action] ?? []);
   return !hasExerciseModifierConflict(query, candidate)
-    && [EQUIPMENT, ANGLE, POSTURE].every((pattern) =>
-      !modifierSignature(query, pattern) || modifierSignature(query, pattern) === modifierSignature(candidate, pattern),
-    );
+    && [EQUIPMENT, ANGLE, POSTURE, ...subtypes].every((pattern) => {
+      const required = modifierSignature(query, pattern);
+      return !required || required === modifierSignature(candidate, pattern);
+    });
 }
 
 type ExerciseMatch = { match_type: 'exact' | 'alias' | 'partial'; match_reason: string };
@@ -224,23 +238,33 @@ function exerciseMatch(row: ScoredExercise, q: string): ExerciseMatch {
 
 const MATCH_PRIORITY = { exact: 0, alias: 1, partial: 2 } as const;
 
-async function exerciseCandidates(tx: UserTx, q: string, text: string, pattern?: string, equipment?: string) {
-  const { rows } = await tx.query<ScoredExercise>(
-    `SELECT ${EX_COLS},
-            CASE WHEN $2 = '' THEN 1 ELSE GREATEST(
-              similarity(e.search_text, $2), word_similarity($2, e.search_text),
-              COALESCE((SELECT max(word_similarity($2, lower(a))) FROM unnest(e.aliases) a), 0)
+async function exerciseCandidatesByQuery(
+  tx: UserTx, queries: readonly { normalized: string; text: string }[], pattern?: string, equipment?: string,
+) {
+  const { rows } = await tx.query<ScoredExercise & { query_index: number }>(
+    `SELECT ${EX_COLS}, (search.position - 1)::int AS query_index,
+            CASE WHEN search.normalized = '' THEN 1 ELSE GREATEST(
+              similarity(e.search_text, search.normalized), word_similarity(search.normalized, e.search_text),
+              COALESCE((SELECT max(word_similarity(search.normalized, lower(a))) FROM unnest(e.aliases) a), 0)
             ) END::float8 AS score,
-            (lower(e.name) = lower($3) OR e.search_text = $2) AS exact
-       FROM exercises e
+            (lower(e.name) = lower(search.original) OR e.search_text = search.normalized) AS exact
+       FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS search(normalized, original, position)
+       CROSS JOIN exercises e
       WHERE (e.user_id IS NULL OR e.user_id = $1) AND e.archived_at IS NULL
         AND ($4::text IS NULL OR e.movement_pattern = $4)
         AND ($5::text IS NULL OR $5 = ANY(e.equipment))
-      ORDER BY score DESC, CASE WHEN $2 <> '' THEN length(e.name) END, e.name, e.user_id NULLS LAST, e.id`,
-    [tx.userId, q, text.trim(), pattern ?? null, equipment ?? null],
+      ORDER BY search.position, score DESC, CASE WHEN search.normalized <> '' THEN length(e.name) END, e.name, e.user_id NULLS LAST, e.id`,
+    [tx.userId, queries.map((q) => q.normalized), queries.map((q) => q.text.trim()), pattern ?? null, equipment ?? null],
   );
-  return rows.map((row) => ({ row, ...exerciseMatch(row, q) }))
-    .sort((a, b) => MATCH_PRIORITY[a.match_type] - MATCH_PRIORITY[b.match_type]);
+  const groups = queries.map((): (ExerciseMatch & { row: ScoredExercise })[] => []);
+  for (const { query_index: index, ...row } of rows) {
+    groups[index]!.push({ row, ...exerciseMatch(row, queries[index]!.normalized) });
+  }
+  return groups.map((group) => group.sort((a, b) => MATCH_PRIORITY[a.match_type] - MATCH_PRIORITY[b.match_type]));
+}
+
+async function exerciseCandidates(tx: UserTx, normalized: string, text: string) {
+  return (await exerciseCandidatesByQuery(tx, [{ normalized, text }]))[0]!;
 }
 
 export async function resolveExercise(tx: UserTx, text: string): Promise<ExerciseRecord | null> {
@@ -382,29 +406,44 @@ export async function createExerciseVariant(tx: UserTx, ctx: ActorContext, exerc
 }
 
 export async function searchExercises(tx: UserTx, query: z.infer<typeof ExerciseSearchQuery>) {
-  const q = normalizeExerciseText(query.q ?? '');
-  const candidates = await exerciseCandidates(tx, q, query.q ?? '', query.movement_pattern, query.equipment);
-  const allVariants = q.includes(' ') ? await catalogVariants(tx) : [];
+  return (await searchExercisesByQuery(tx, [query.q ?? ''], query))[0]!;
+}
+
+export async function searchExercisesByQuery(
+  tx: UserTx, texts: readonly string[], filters: Omit<z.infer<typeof ExerciseSearchQuery>, 'q'> & { include_variants?: boolean },
+) {
+  const queries = texts.map((text) => ({ text, normalized: normalizeExerciseText(text) }));
+  const candidates = await exerciseCandidatesByQuery(tx, queries, filters.movement_pattern, filters.equipment);
+  const allVariants = queries.some(({ normalized }) => normalized.includes(' ')) ? await catalogVariants(tx) : null;
   const variantsByExercise = new Map<string, PlanVariant[]>();
-  for (const variant of allVariants) {
-    const existing = variantsByExercise.get(variant.exercise_id);
-    if (existing) existing.push(variant);
-    else variantsByExercise.set(variant.exercise_id, [variant]);
+  const indexVariants = (variants: readonly PlanVariant[]) => {
+    for (const variant of variants) {
+      const existing = variantsByExercise.get(variant.exercise_id);
+      if (existing) existing.push(variant);
+      else variantsByExercise.set(variant.exercise_id, [variant]);
+    }
+  };
+  if (allVariants) indexVariants(allVariants);
+  const groups = candidates.map((group, index) => {
+    const q = queries[index]!.normalized;
+    return group.flatMap((candidate) => {
+      const { row, match_type } = candidate;
+      if (!q || match_type !== 'partial') return [candidate];
+      const variant = q.includes(' ') && variantsByExercise.get(row.id)?.find((v) => variantLabels(row, v).includes(q));
+      if (variant) return [{ row, match_type: 'alias' as const, match_reason: `Matched variant "${variant.name}"` }];
+      return row.score > 0.35 && acceptsExerciseFuzzyMatch(q, row.name) ? [candidate] : [];
+    }).sort((a, b) => MATCH_PRIORITY[a.match_type] - MATCH_PRIORITY[b.match_type]).slice(0, filters.limit);
+  });
+  const ids = [...new Set(groups.flatMap((group) => group.map(({ row }) => row.id)))];
+  if (ids.length && allVariants === null && filters.include_variants !== false) {
+    const { rows } = await tx.query<PlanVariant>(
+      `SELECT id, exercise_id, name, slug, load_mode_override FROM exercise_variants
+        WHERE exercise_id = ANY($1::uuid[]) AND (user_id IS NULL OR user_id = $2) AND archived_at IS NULL
+        ORDER BY name, id`,
+      [ids, tx.userId],
+    );
+    indexVariants(rows);
   }
-  const rows = candidates.flatMap((candidate) => {
-    const { row, match_type } = candidate;
-    if (!q || match_type !== 'partial') return [candidate];
-    const variant = variantsByExercise.get(row.id)?.find((v) => variantLabels(row, v).includes(q));
-    if (variant) return [{ row, match_type: 'alias' as const, match_reason: `Matched variant "${variant.name}"` }];
-    return row.score > 0.35 && acceptsExerciseFuzzyMatch(q, row.name) ? [candidate] : [];
-  }).sort((a, b) => MATCH_PRIORITY[a.match_type] - MATCH_PRIORITY[b.match_type]).slice(0, query.limit);
-  const ids = rows.map(({ row }) => row.id);
-  const variants = ids.length
-    ? await tx.query<{ id: string; exercise_id: string; name: string; load_mode_override: LoadMode | null }>(
-        `SELECT id, exercise_id, name, load_mode_override FROM exercise_variants WHERE exercise_id = ANY($1::uuid[]) AND (user_id IS NULL OR user_id = $2) AND archived_at IS NULL`,
-        [ids, tx.userId],
-      )
-    : { rows: [] };
   const last = ids.length
     ? await tx.query<{ exercise_id: string; local_date: string; effective_load_kg: string | null; reps: number | null }>(
         `SELECT DISTINCT ON (s.exercise_id) s.exercise_id, w.local_date, s.effective_load_kg, s.reps
@@ -415,7 +454,7 @@ export async function searchExercises(tx: UserTx, query: z.infer<typeof Exercise
       )
     : { rows: [] };
   const lastBy = new Map(last.rows.map((l) => [l.exercise_id, l]));
-  return rows.map(({ row: r, match_type, match_reason }) => {
+  return groups.map((group) => group.map(({ row: r, match_type, match_reason }) => {
     const l = lastBy.get(r.id);
     return {
       exercise_id: r.id,
@@ -431,11 +470,10 @@ export async function searchExercises(tx: UserTx, query: z.infer<typeof Exercise
       match_reason,
       equipment: r.equipment,
       last_performed: l ? { local_date: l.local_date, effective_load_kg: l.effective_load_kg === null ? null : round(Number(l.effective_load_kg), 2), reps: l.reps } : null,
-      variants: variants.rows
-        .filter((v) => v.exercise_id === r.id)
+      variants: (filters.include_variants === false ? [] : variantsByExercise.get(r.id) ?? [])
         .map((v) => ({ variant_id: v.id, name: v.name, ...(v.load_mode_override ? { load_mode_override: v.load_mode_override } : {}) })),
     };
-  });
+  }));
 }
 
 // ─────────────────────────────────────────── bodyweight reference

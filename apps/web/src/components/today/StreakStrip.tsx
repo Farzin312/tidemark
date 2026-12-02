@@ -37,7 +37,7 @@ export function StreakStrip({
   return (
     <section aria-label="Streaks and consistency" className={cx('@container/streak', className)}>
       <div className="flex items-start gap-3">
-        <span aria-hidden className={cx('grid h-11 w-11 shrink-0 place-items-center rounded-xl border', streak > 0 ? 'border-coral/35 bg-coral-soft text-coral-ink' : 'border-line bg-surface text-ink-3')}>
+        <span aria-hidden className={cx('grid h-11 w-11 shrink-0 place-items-center rounded-xl', streak > 0 ? 'bg-coral-soft text-coral-ink' : 'bg-surface text-ink-3')}>
           <IconFuelFlame size={24} tone={streak > 0 ? 'coral' : 'ink'} strokeWidth={1.8} />
         </span>
         <div className="min-w-0">

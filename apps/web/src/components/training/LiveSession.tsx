@@ -534,17 +534,19 @@ export function LiveSession({ sessionId, onFinished, onReopened }: { sessionId: 
 
   const sheetTitle = !sheet ? '' : sheet.kind === 'finish' ? 'Finish the session' : sheet.kind === 'bulk' ? 'Bulk / paste sets' : sheet.kind === 'plates' ? 'Plate calculator' : sheet.swapIndex !== null ? 'Swap exercise' : sheet.create ? 'Create custom exercise' : 'Add exercise';
 
+  // The tools sheet portals outside the HUD and needs the same gym-floor touch targets.
+  const controlSizes = '[&_button]:min-h-11 [&_button]:min-w-11 [&_input]:min-h-11 [&_select]:min-h-11';
   return (
-    <div className="relative">
+    <div className={cx('relative', controlSizes)}>
       <RestAlert rest={rest} muted={muted} />
 
       {/* ── sticky session header: title, clock, totals, rest pill, keep awake, tools, Finish */}
-      <header className="sticky top-[calc(env(safe-area-inset-top)+3.5rem+1px)] z-20 rounded-2xl border border-line-strong bg-elevated px-3 shadow-[var(--shadow-lip)] sm:px-5">
+      <header className="sticky top-[calc(env(safe-area-inset-top)+3.5rem+1px)] z-20 rounded-xl border-t-[3px] border-coral bg-elevated px-3 shadow-[var(--shadow-lip)] sm:px-5">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 py-3">
           <div className="min-w-0 flex-1 basis-[250px]">
             <p className="eyebrow flex items-center gap-1.5 !text-[10px]">
-              <span className={cx('inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5', live ? 'border-ok/30 bg-ok-soft/70 text-ok' : 'border-line bg-surface text-ink-2')}>
-                {live ? <IconLiveBars size={16} tone="ok" /> : <IconBarbell size={16} tone="ink" />}
+              <span className={cx('inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5', live ? 'border-coral/35 bg-coral-soft text-coral-ink' : 'border-line bg-surface text-ink-2')}>
+                {live ? <IconLiveBars size={16} tone="coral" /> : <IconBarbell size={16} tone="ink" />}
                 {live ? 'Live session' : data.status}
               </span>
               {cycleLabel}
@@ -566,7 +568,7 @@ export function LiveSession({ sessionId, onFinished, onReopened }: { sessionId: 
               </span>
             </p>
           </div>
-          <div className="flex w-full items-center gap-1.5 sm:w-auto">
+          <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto">
             <RestPill rest={rest} preset={restLength} open={restOpen} controls={restId} onToggle={() => setRestOpen(!restOpen)} />
             {wake.supported && live ? (
               <button
@@ -648,7 +650,7 @@ export function LiveSession({ sessionId, onFinished, onReopened }: { sessionId: 
                   <span className="num shrink-0 text-xs text-ink-2">{finishedSets}/{plannedSets} sets</span>
                 </div>
               )}
-              <ul className="relative -mx-4 mt-2 flex gap-1.5 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0 @3xl/live:flex-wrap @3xl/live:overflow-visible">
+              <ul className="relative -mx-4 mt-2 flex gap-1.5 no-scrollbar overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0 sm:flex-wrap sm:overflow-visible">
                 {items.map((it, i) => {
                   const complete = it.done >= it.plan.sets;
                   const active = i === activeIndex;
@@ -668,13 +670,13 @@ export function LiveSession({ sessionId, onFinished, onReopened }: { sessionId: 
                         onClick={() => pickPlanned(i)}
                       >
                         <span className={cx('flex max-w-full items-center gap-1 text-[13px] font-semibold', complete && !active ? 'text-ink-2' : 'text-ink')}>
-                          {complete ? <Check size={13} strokeWidth={3} className="shrink-0 text-ok" aria-hidden /> : null}
+                          {complete ? <Check size={13} strokeWidth={3} className="shrink-0 text-accent-ink" aria-hidden /> : null}
                           <span className="num shrink-0 font-medium text-ink-3">{i + 1}.</span>
                           <span className="truncate">{sub ? sub.name : it.plan.variant_name ?? it.name}</span>
                           <span className="shrink-0 font-medium text-ink-3" aria-hidden>
                             ·
                           </span>
-                          <span className={cx('num shrink-0 font-medium', complete ? 'text-ok' : 'text-ink-2')}>
+                          <span className={cx('num shrink-0 font-medium', complete ? 'text-accent-ink' : 'text-ink-2')}>
                             {it.done}/{it.plan.sets}
                           </span>
                         </span>
@@ -720,13 +722,15 @@ export function LiveSession({ sessionId, onFinished, onReopened }: { sessionId: 
                 <button type="button" className="btn btn-sm" onClick={() => setSheet({ kind: 'add', create: false, swapIndex: null })}>
                   <Plus size={14} aria-hidden /> Add exercise
                 </button>
-                <button type="button" className="btn btn-quiet btn-sm" onClick={() => setSheet({ kind: 'add', create: true, swapIndex: null })}>
-                  Create custom exercise
-                </button>
+                {picked && (
+                  <button type="button" className="btn btn-quiet btn-sm" onClick={() => setSheet({ kind: 'add', create: true, swapIndex: null })}>
+                    Create custom exercise
+                  </button>
+                )}
               </div>
             </nav>
 
-            <div className="mt-4 rounded-2xl border border-line bg-elevated px-3.5 py-4 sm:px-5">
+            <div className="band mt-4">
               {picked ? (
                 <SetLogger
                   key={activeKey}
@@ -797,57 +801,59 @@ export function LiveSession({ sessionId, onFinished, onReopened }: { sessionId: 
 
       {/* ── on-demand tools (outside the container-query scope: a sheet is viewport-fixed) */}
       <Sheet open={sheet !== null} onClose={() => setSheet(null)} title={sheetTitle} eyebrow={sheet?.kind === 'finish' ? title : sheet?.kind === 'plates' && picked && sheet.rowKey ? picked.name : undefined}>
-        {sheet?.kind === 'finish' ? <FinishPanel session={data} units={units} onDone={finish} /> : null}
-        {sheet?.kind === 'bulk' ? (
-          <BulkSets
-            picked={picked}
-            seed={{ load: firstView?.load ?? null, reps: firstView?.reps ?? null, duration_s: firstView?.duration_s ?? activeItem?.plan.duration_s ?? null }}
-            unit={unit}
-            bar={bar}
-            sessionId={sessionId}
-            busy={busy}
-            onLog={(drafts) => logSets(drafts.map((draft) => ({ draft, side: 'both' as const })))}
-            onClose={() => setSheet(null)}
-          />
-        ) : null}
-        {sheet?.kind === 'plates' ? (
-          <div>
-            <PlateLoader
-              loadKg={sheet.kg}
-              onLoadKg={(kg) => {
-                setSheet({ ...sheet, kg });
-                if (sheet.exerciseId && sheet.rowKey) {
-                  const { exerciseId, rowKey } = sheet;
-                  const load = loadIn(kg, unit);
-                  setRowsBy((m) => ({ ...m, [exerciseId]: (m[exerciseId] ?? activeRows).map((r) => (r.key === rowKey ? { ...r, load, loadUnit: unit } : r)) }));
-                }
-              }}
-              bar={bar}
-              onBar={setStoredBar}
+        <div className={controlSizes}>
+          {sheet?.kind === 'finish' ? <FinishPanel session={data} units={units} onDone={finish} /> : null}
+          {sheet?.kind === 'bulk' ? (
+            <BulkSets
+              picked={picked}
+              seed={{ load: firstView?.load ?? null, reps: firstView?.reps ?? null, duration_s: firstView?.duration_s ?? activeItem?.plan.duration_s ?? null }}
               unit={unit}
-              reps={sheet.rowKey ? (firstView?.reps ?? null) : null}
+              bar={bar}
+              sessionId={sessionId}
+              busy={busy}
+              onLog={(drafts) => logSets(drafts.map((draft) => ({ draft, side: 'both' as const })))}
+              onClose={() => setSheet(null)}
             />
-            <p className="mt-4 text-[12.5px] leading-snug text-ink-3">{sheet.exerciseId && sheet.rowKey ? 'Changes here set the load of your next set.' : 'A standalone calculator. Open it from a barbell lift to set that lift’s next load.'}</p>
-            <button type="button" className="btn btn-primary tactile mt-4 w-full" onClick={() => setSheet(null)}>
-              Done
-            </button>
-          </div>
-        ) : null}
-        {sheet?.kind === 'add' ? (
-          <ExercisePicker
-            key={`${sheet.create}-${sheet.swapIndex}`}
-            startCreating={sheet.create}
-            onPick={(p) => {
-              const { swapIndex } = sheet;
-              setSheet(null);
-              if (swapIndex !== null) {
-                swapTo(p, swapIndex);
-                return;
-              }
-              select(fromCatalog(p));
-            }}
-          />
-        ) : null}
+          ) : null}
+          {sheet?.kind === 'plates' ? (
+            <div>
+              <PlateLoader
+                loadKg={sheet.kg}
+                onLoadKg={(kg) => {
+                  setSheet({ ...sheet, kg });
+                  if (sheet.exerciseId && sheet.rowKey) {
+                    const { exerciseId, rowKey } = sheet;
+                    const load = loadIn(kg, unit);
+                    setRowsBy((m) => ({ ...m, [exerciseId]: (m[exerciseId] ?? activeRows).map((r) => (r.key === rowKey ? { ...r, load, loadUnit: unit } : r)) }));
+                  }
+                }}
+                bar={bar}
+                onBar={setStoredBar}
+                unit={unit}
+                reps={sheet.rowKey ? (firstView?.reps ?? null) : null}
+              />
+              <p className="mt-4 text-[12.5px] leading-snug text-ink-3">{sheet.exerciseId && sheet.rowKey ? 'Changes here set the load of your next set.' : 'A standalone calculator. Open it from a barbell lift to set that lift’s next load.'}</p>
+              <button type="button" className="btn btn-primary tactile mt-4 w-full" onClick={() => setSheet(null)}>
+                Done
+              </button>
+            </div>
+          ) : null}
+          {sheet?.kind === 'add' ? (
+            <ExercisePicker
+              key={`${sheet.create}-${sheet.swapIndex}`}
+              startCreating={sheet.create}
+              onPick={(p) => {
+                const { swapIndex } = sheet;
+                setSheet(null);
+                if (swapIndex !== null) {
+                  swapTo(p, swapIndex);
+                  return;
+                }
+                select(fromCatalog(p));
+              }}
+            />
+          ) : null}
+        </div>
       </Sheet>
     </div>
   );

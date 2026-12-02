@@ -4,7 +4,7 @@ import { ArrowRight, BookmarkPlus, Check, CopyPlus, Loader2, Trash2, X } from 'l
 import { useState } from 'react';
 import type { MealEntryDto, MealItemDto, MealReviseChange, UndoRef } from '@cadence/contracts';
 import { api, notifyDataChanged, type FoodAliasDto, type FoodSearchResult, type RecipeInput } from '../../lib/client/api';
-import { ESTIMATED_TIP, isEstimatedItem } from '../../lib/client/foods';
+import { ESTIMATED_TIP, isEstimatedItem, supportsCookedRawToggle } from '../../lib/client/foods';
 import { fmt, fmtTime, SLOT_LABEL, toNumber } from '../../lib/client/format';
 import { mealsFromEntries } from '../../lib/client/repeat';
 import { playSound } from '../../lib/client/sound';
@@ -26,7 +26,7 @@ function undoFrom(res: unknown): UndoRef | null {
 
 /**
  * Logged meal with inline, reversible edits. Every edit creates a new immutable revision server-side.
- * A flat coastal-athletic tactile card with hairline item rows — solid tones, crisp swatches.
+ * A flat Cobalt & Tangerine Pop tactile card with hairline item rows — un-nested, solid tones, crisp typography.
  *
  * Pass the day on screen (`date`) and the server's `today`: on any other day the header offers
  * "Copy to today", which re-logs the meal today with a fresh nutrient snapshot.
@@ -150,7 +150,7 @@ export function MealCard({ entry, date, today, aliases }: { entry: MealEntryDto;
             <ChannelBadge channel={entry.source_channel} />
             {entry.revision_number > 1 ? <span className="chip num" data-tip="Edited — earlier revisions are kept">Rev #{entry.revision_number}</span> : null}
           </p>
-          <p className="mt-1 flex flex-wrap items-center gap-x-2.5 text-[12px] text-ink-3 sm:hidden">
+          <p className="mt-1 flex flex-wrap items-center gap-x-3 text-[12.5px] text-ink-2 sm:hidden">
             <span>
               <span className="font-semibold text-accent-ink">P</span> <TotalNum totals={entry.totals} code="protein_g" decimals={0} />
             </span>
@@ -162,7 +162,7 @@ export function MealCard({ entry, date, today, aliases }: { entry: MealEntryDto;
             </span>
           </p>
         </div>
-        <p className="flex shrink-0 items-baseline gap-3 text-[12.5px] text-ink-2">
+        <p className="flex shrink-0 items-baseline gap-3 text-[13px] text-ink-2">
           <span className="text-[17px] font-semibold tracking-[-0.02em] text-ink">
             <TotalNum totals={entry.totals} code="energy_kcal" unit="kcal" />
           </span>
@@ -253,7 +253,7 @@ function SavePreset({ entry, defaultName, onDone }: { entry: MealEntryDto; defau
       notifyDataChanged();
       toast.push({
         title: `Preset “${input.name}” saved`,
-        detail: phrase ? `Say “${phrase}” to log it` : `${ingredients.length} item${ingredients.length === 1 ? '' : 's'} · Recipes & Shortcuts`,
+        detail: phrase ? `Say “${phrase}” to log it` : `${ingredients.length} item${ingredients.length === 1 ? '' : 's'} · Recipes & Foods`,
         tone: 'ok',
       });
       onDone();
@@ -322,6 +322,7 @@ function ItemRow({
   const ratio = dirty && item.grams > 0 ? grams / item.grams : null;
   const scaled = (v: number | null) => (v === null || ratio === null ? null : v * ratio);
   const prep = item.preparation_state === 'cooked' || item.preparation_state === 'raw' ? item.preparation_state : null;
+  const showPrepToggle = supportsCookedRawToggle(item);
   const rowBusy = busy === item.id;
   const estimated = isEstimatedItem(item);
   // Verified + estimated energy, so scaling an estimated item previews a real number instead of "—".
@@ -352,11 +353,11 @@ function ItemRow({
   };
 
   return (
-    <li className="py-3 pl-4 pr-2 sm:pl-5 sm:pr-3">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
+    <li className="py-3.5 pl-4 pr-2 sm:pl-5 sm:pr-3">
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:gap-3">
         <div className="min-w-0 flex-1">
-          <p className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate text-[14px] font-medium text-ink">
+          <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 sm:flex-nowrap">
+            <span className="break-words text-[14.5px] font-semibold leading-snug text-ink sm:truncate">
               {item.food_name}
               {item.brand ? <span className="ml-1.5 text-[12.5px] font-normal text-ink-3">{item.brand}</span> : null}
             </span>
@@ -366,8 +367,8 @@ function ItemRow({
               </span>
             ) : null}
           </p>
-          <p className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[12px] text-ink-3">
-            <span className="font-medium text-ink-2">
+          <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[12.5px] text-ink-2">
+            <span className="font-semibold text-ink">
               <TotalNum totals={item.nutrients} code="energy_kcal" unit="kcal" />
             </span>
             <span>
@@ -380,14 +381,14 @@ function ItemRow({
               <span className="font-semibold text-gold-ink">F</span> <TotalNum totals={item.nutrients} code="fat_g" decimals={1} />
             </span>
             {item.completeness_core_pct !== null && item.completeness_core_pct < 100 ? (
-              <span className="num-frac !ml-0" data-tip="Share of core nutrients reported" data-tip-align="left" tabIndex={0}>
+              <span className="num-frac !ml-0 !text-[12px]" data-tip="Share of core nutrients reported" data-tip-align="left" tabIndex={0}>
                 {Math.round(item.completeness_core_pct)}% known
               </span>
             ) : null}
           </p>
         </div>
-        <div className="flex shrink-0 items-center justify-end gap-2">
-          <PrepToggle value={prep} onChange={(p) => void startSwap(p as 'cooked' | 'raw')} disabled={rowBusy} />
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+          {showPrepToggle ? <PrepToggle value={prep} onChange={(p) => void startSwap(p as 'cooked' | 'raw')} disabled={rowBusy} /> : null}
           <label className="flex items-center gap-1.5">
             <span className="sr-only">Grams of {item.food_name}</span>
             <input
@@ -402,7 +403,7 @@ function ItemRow({
               }}
               disabled={rowBusy}
             />
-            <span className="text-[11.5px] text-ink-3">g</span>
+            <span className="text-[12.5px] font-medium text-ink-3">g</span>
           </label>
           <button
             type="button"

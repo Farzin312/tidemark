@@ -17,7 +17,7 @@ export function AdherenceSummary({ adherence, plan }: { adherence: WorkoutAdhere
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <p className="eyebrow">Adherence</p>
         <p className="text-[13px] text-ink-2">
-          <span className="num text-[18px] font-semibold text-ink">
+          <span className="num text-[18px] font-semibold text-accent-ink">
             {adherence.required_compliant_sets}/{adherence.required_prescribed_sets}
           </span>{' '}
           required sets on target
@@ -29,7 +29,7 @@ export function AdherenceSummary({ adherence, plan }: { adherence: WorkoutAdhere
           ) : null}
         </p>
       </div>
-      {pct !== null && <div className="mt-2"><Meter value={adherence.required_compliant_sets} max={adherence.required_prescribed_sets} tone="ok" label="Required sets on target" /></div>}
+      {pct !== null && <div className="mt-2"><Meter value={adherence.required_compliant_sets} max={adherence.required_prescribed_sets} tone="accent" label="Required sets on target" /></div>}
       {adherence.movements.length > 0 ? (
         <ol className="mt-2 divide-y divide-line border-y border-line">
           {adherence.movements.map((m) => {

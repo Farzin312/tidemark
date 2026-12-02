@@ -216,7 +216,7 @@ export function ProgramsHub({ overview, onStarted }: { overview: TrainingOvervie
                       {plural(t.days.length, 'day')} · {plural(exerciseCount(t.days), 'exercise')} · {SCHEDULE_LABEL[t.schedule_mode]}
                     </p>
                   </div>
-                  <div className="-mx-1 flex shrink-0 gap-1 overflow-x-auto px-1">
+                  <div className="flex min-w-0 flex-wrap gap-1 sm:justify-end">
                     {!active ? (
                       <button
                         type="button"
@@ -253,7 +253,7 @@ export function ProgramsHub({ overview, onStarted }: { overview: TrainingOvervie
       {/* ── 3 · starter library */}
       <section aria-label="Starter programs" className="band pt-5">
         <SectionHead title="Starter programs" sub="Proven templates. Start as-is in one tap, or customize a copy first." aside={presets.length > 0 ? <span className="num text-[11.5px] text-ink-3">{presets.length} programs</span> : undefined} />
-        <div role="radiogroup" aria-label="Program category" className="-mx-1 mb-4 flex gap-1.5 overflow-x-auto px-1 pb-1">
+        <div role="radiogroup" aria-label="Program category" className="mb-4 flex flex-wrap gap-2">
           {CATEGORY_FILTERS.filter((c) => c === 'all' || presentCategories.size === 0 || presentCategories.has(c)).map((c) => (
             <button key={c} type="button" role="radio" aria-checked={category === c} data-on={category === c} data-tone="quiet" className="pill shrink-0" onClick={() => setCategory(c)}>
               {c === 'all' ? 'All' : CATEGORY_LABEL[c]}
@@ -267,11 +267,11 @@ export function ProgramsHub({ overview, onStarted }: { overview: TrainingOvervie
         ) : shownPresets.length === 0 ? (
           <p className="text-[13px] text-ink-3">{presets.length === 0 ? 'The starter library is not available on this server yet.' : 'No starter programs in this category.'}</p>
         ) : (
-          <ul className="grid gap-4 sm:grid-cols-2">
+          <ul className="grid gap-x-6 sm:grid-cols-2">
             {shownPresets.map((p) => {
               const mins = avgMinutes(p.days);
               return (
-                <li key={p.id} className="card flex min-w-0 flex-col p-4">
+                <li key={p.id} className="band flex min-w-0 flex-col">
                   <p className="eyebrow !text-[10px]">
                     {CATEGORY_LABEL[p.category] ?? titleCase(p.category)} · {LEVEL_LABEL[p.level] ?? titleCase(p.level)}
                   </p>

@@ -546,7 +546,7 @@ export function InvitesPanel({ instance, isOwner = false }: { instance: Settings
                       </button>
                     ) : null}
                   </div>
-                  <p className="mt-1 text-[11.5px] text-ink-3">
+                  <p className="mt-1 text-[12px] text-ink-3">
                     Created {fmtRelative(invite.created_at)}
                     {state === 'pending' ? ` · expires ${fmtDate(localDate(new Date(invite.expires_at)), { year: true })}` : ''}
                     {invite.consumed_at ? ` · accepted ${fmtRelative(invite.consumed_at)}` : ''}
@@ -560,7 +560,7 @@ export function InvitesPanel({ instance, isOwner = false }: { instance: Settings
                         <input className="input input-sm num min-w-0 flex-1 basis-[220px]" readOnly aria-label={`Invite link for ${invite.email}`} value={link} onFocus={(e) => e.currentTarget.select()} />
                         <CopyButton text={link} label="Copy link" />
                       </div>
-                      <p className="mt-1.5 text-[11.5px] text-ink-3">Shown once. Copy it now and send it yourself.</p>
+                      <p className="mt-1.5 text-[12px] text-ink-3">Shown once. Copy it now and send it yourself.</p>
                     </div>
                   ) : null}
                 </li>
@@ -624,7 +624,7 @@ export function MembersPanel({ currentUserId }: { currentUserId: string }) {
                 <span className={cx('chip', user.role === 'owner' && 'chip-accent')}>{user.role}</span>
                 <span className={cx('chip', status.cls)}>{status.label}</span>
               </p>
-              <p className="mt-1 break-all text-[11.5px] text-ink-3">
+              <p className="mt-1 break-all text-[12px] text-ink-3">
                 {secondary.map((line) => (
                   <span key={line}>{line} · </span>
                 ))}

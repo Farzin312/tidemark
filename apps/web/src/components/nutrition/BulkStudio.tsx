@@ -4,6 +4,7 @@ import { ClipboardPaste, CopyPlus, Layers, Loader2, ShoppingBasket, Trash2, Wand
 import { useMemo, useState } from 'react';
 import type { MealSlot, PrepState } from '@cadence/contracts';
 import { api, notifyDataChanged, runUndo, type FoodSearchResult, type MealInput } from '../../lib/client/api';
+import { supportsCookedRawToggle } from '../../lib/client/foods';
 import { addDays, fmtDate, SLOT_LABEL, slotForHour, toNumber, uuid } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
 import { copyDay, mealsFromEntries } from '../../lib/client/repeat';
@@ -219,13 +220,17 @@ function CartTab({ date }: { date: string }) {
         {cart.length === 0 ? (
           <p className="py-2 text-[12.5px] text-ink-3">Search and tap Add to stage items across slots.</p>
         ) : (
-          <ul className="space-y-2.5">
+          <ul className="divide-y divide-line border-y border-line">
             {computed.map(({ row, grams, macros }) => {
               const basisMismatch = row.prep !== 'unspecified' && row.food.preparation_state !== 'unspecified' && row.prep !== row.food.preparation_state;
+              const showPrep = supportsCookedRawToggle({
+                food_name: row.food.name,
+                preparation_state: row.prep !== 'unspecified' ? row.prep : row.food.preparation_state,
+              });
               return (
-                <li key={row.id} className="rounded-2xl border border-line bg-surface/65 px-3.5 py-3">
+                <li key={row.id} className="py-3.5">
                   <div className="flex items-start gap-2">
-                    <p className="min-w-0 flex-1 text-[13.5px] font-semibold leading-snug text-ink">
+                    <p className="min-w-0 flex-1 text-[14px] font-semibold leading-snug text-ink">
                       {row.food.name}
                       {row.food.brand ? <span className="ml-1.5 font-normal text-ink-3">{row.food.brand}</span> : null}
                     </p>
@@ -248,7 +253,7 @@ function CartTab({ date }: { date: string }) {
                         </button>
                       ))}
                     </div>
-                    <PrepToggle value={row.prep === 'unspecified' ? null : row.prep} onChange={(p) => patch(row.id, { prep: p })} />
+                    {showPrep ? <PrepToggle value={row.prep === 'unspecified' ? null : row.prep} onChange={(p) => patch(row.id, { prep: p })} /> : null}
                     <select className="input input-sm !w-auto" aria-label="Meal slot" value={row.slot} onChange={(e) => patch(row.id, { slot: e.target.value as MealSlot })}>
                       {SLOTS.map((s) => (
                         <option key={s} value={s}>
@@ -257,7 +262,7 @@ function CartTab({ date }: { date: string }) {
                       ))}
                     </select>
                   </div>
-                  <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-ink-2">
+                  <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-ink-2">
                     <span className="text-ink-3">
                       <Num value={grams.grams} unit="g" estimated={grams.estimated} why={grams.note ?? undefined} unknownTip={grams.note ?? 'Enter a quantity'} />
                     </span>

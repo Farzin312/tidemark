@@ -30,15 +30,15 @@ function Region({ muscle, sets, max, selected, onSelect, children }: RegionProps
   };
   return (
     <g
-      className="muscle hover:!transform-none focus-visible:!transform-none motion-reduce:transition-none"
+      className="muscle data-[on=true]:stroke-coral-ink data-[on=true]:stroke-[2.5] hover:!transform-none focus-visible:!transform-none motion-reduce:transition-none"
       role="button"
       tabIndex={0}
       aria-pressed={on}
       aria-label={`${MUSCLE_LABEL[muscle]}: ${n} set${n === 1 ? '' : 's'} in the last 7 days`}
       data-on={on}
       fill={heat(n, max)}
-      stroke={on ? 'var(--ink)' : n > 0 ? 'color-mix(in oklab, var(--accent) 68%, var(--ink))' : 'var(--line-strong)'}
-      strokeWidth={on ? 2 : 1}
+      stroke={n > 0 ? 'color-mix(in oklab, var(--accent) 68%, var(--ink))' : 'var(--line-strong)'}
+      strokeWidth={1}
       strokeDasharray={n > 0 || on ? undefined : '2.5 2.5'}
       onClick={toggle}
       onKeyDown={onKey}

@@ -2,7 +2,7 @@
 
 import { CloudOff, RefreshCw, ServerOff, X } from 'lucide-react';
 import Link from 'next/link';
-import { useLayoutEffect, useId, useRef, type HTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type TouchEvent } from 'react';
+import { useEffect, useLayoutEffect, useId, useRef, type HTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type TouchEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useMounted } from '../../lib/client/hooks';
 import { ApiError, errorMessage } from '../../lib/client/api';
@@ -34,10 +34,10 @@ export function SectionHead({
     <header className={cx('flex items-end justify-between gap-3 pb-3', className)}>
       <div className="min-w-0">
         <h2 className="eyebrow flex items-center gap-2 !text-ink-2">
-          <span className="h-[3px] w-3.5 shrink-0 rounded-full bg-accent" aria-hidden />
+          <span className="h-[3px] w-4 shrink-0 rounded-[2px] bg-accent" aria-hidden />
           <span className="min-w-0">{title}</span>
         </h2>
-        {sub ? <p className="mt-1 text-[12.5px] text-ink-3">{sub}</p> : null}
+        {sub ? <p className="mt-1.5 max-w-[62ch] text-[12.5px] leading-snug text-ink-3">{sub}</p> : null}
       </div>
       {aside ? <div className="flex min-w-0 shrink-0 items-center gap-2">{aside}</div> : null}
     </header>
@@ -59,23 +59,24 @@ export function PageHeader({
   art?: ReactNode;
 }) {
   return (
-    <header className="flex flex-col gap-3.5 pb-5 pt-1 md:flex-row md:items-end md:justify-between md:gap-6">
-      <div className={cx('min-w-0', art ? 'flex items-center gap-3.5' : null)}>
+    <header className="flex flex-col gap-4 pb-6 pt-1 md:flex-row md:items-end md:justify-between md:gap-6">
+      <div className={cx('min-w-0', art ? 'flex items-center gap-4' : null)}>
         {art ? <div className="shrink-0">{art}</div> : null}
         <div className="min-w-0">
-          {eyebrow && <p className="eyebrow mb-1.5">{eyebrow}</p>}
-          <h1 className="text-[26px] font-semibold leading-[1.12] tracking-[-0.03em] text-ink sm:text-[30px] md:text-[34px]">{title}</h1>
-          {lede ? <p className="mt-2 max-w-[62ch] text-[14px] leading-snug text-ink-3">{lede}</p> : null}
+          {eyebrow && <p className="eyebrow mb-2 !text-accent-ink">{eyebrow}</p>}
+          <h1 className="text-[27px] font-semibold leading-[1.08] tracking-[-0.035em] text-ink sm:text-[31px] md:text-[35px]">{title}</h1>
+          {lede ? <p className="mt-2 max-w-[62ch] text-[14px] leading-snug text-ink-2">{lede}</p> : null}
         </div>
       </div>
-      {actions ? <div className="flex min-w-0 flex-wrap items-center gap-2 md:justify-end">{actions}</div> : null}
+      {actions ? <div className="no-scrollbar flex min-w-0 flex-wrap items-center gap-2 md:justify-end">{actions}</div> : null}
     </header>
   );
 }
 
 // ─────────────────────────────────────────────────────────────── cards
 
-export type CardTone = 'accent' | 'coral' | 'gold' | 'cobalt' | 'sunken';
+/** Brand tints for a tactile card. `ok` is Electric Cobalt (the palette carries no second success hue). */
+export type CardTone = 'accent' | 'coral' | 'gold' | 'cobalt' | 'violet' | 'ok' | 'attn' | 'err' | 'sunken';
 
 /**
  * The tactile card: a flat elevated tile with a hairline and a solid 2px lip. Reserved, like `.panel`, for a
@@ -127,14 +128,14 @@ export function StatCard({
   const body = (
     <>
       <div className="flex items-center justify-between gap-2">
-        <p className="eyebrow min-w-0 truncate">{label}</p>
+        <p className="eyebrow min-w-0 truncate !text-ink-2">{label}</p>
         {icon ? <span className="shrink-0 text-ink-2">{icon}</span> : null}
       </div>
-      <p className="mt-2 flex items-baseline gap-1.5">
-        <span className="num num-display text-[26px] font-semibold leading-none text-ink">{value}</span>
+      <p className="mt-2.5 flex items-baseline gap-1.5">
+        <span className="num num-display text-[28px] font-semibold leading-none text-ink">{value}</span>
         {unit ? <span className="text-[12.5px] font-medium text-ink-3">{unit}</span> : null}
       </p>
-      {sub ? <p className="mt-1.5 text-[12px] leading-snug text-ink-3">{sub}</p> : null}
+      {sub ? <p className="mt-2 text-[12px] leading-snug text-ink-3">{sub}</p> : null}
     </>
   );
   if (href) {
@@ -197,6 +198,55 @@ export function Segmented<T extends string>({
   );
 }
 
+/**
+ * The on/off switch: a 44 × 26 Electric Cobalt track inside a 44 × 44 touch target on phones. Name it with
+ * `label` (visible elsewhere? pass `labelledBy` instead). The thumb is a flat disc on a solid lip, no blur.
+ */
+export function Switch({
+  on,
+  onChange,
+  disabled,
+  label,
+  labelledBy,
+  describedBy,
+  className,
+}: {
+  on: boolean;
+  onChange: (next: boolean) => void;
+  disabled?: boolean;
+  label?: string;
+  labelledBy?: string;
+  describedBy?: string;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={labelledBy ? undefined : label}
+      aria-labelledby={labelledBy}
+      aria-describedby={describedBy}
+      disabled={disabled}
+      onClick={() => onChange(!on)}
+      className={cx('inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full disabled:cursor-not-allowed sm:min-h-[32px]', className)}
+    >
+      <span
+        aria-hidden
+        className={cx(
+          'relative inline-flex h-[26px] w-[44px] items-center rounded-full border transition-colors duration-200 ease-out',
+          disabled ? 'border-line bg-surface' : on ? 'border-accent bg-accent' : 'border-line-strong bg-sunken',
+        )}
+      >
+        <span
+          className="pointer-events-none block h-[20px] w-[20px] rounded-full bg-elevated transition-transform duration-200 ease-out"
+          style={{ transform: on ? 'translateX(20px)' : 'translateX(2px)', boxShadow: '0 1.5px 0 var(--line-strong)' }}
+        />
+      </span>
+    </button>
+  );
+}
+
 export interface ViewTab<T extends string> {
   value: T;
   label: ReactNode;
@@ -226,6 +276,18 @@ export function ViewTabs<T extends string>({
 }) {
   const listRef = useRef<HTMLDivElement>(null);
 
+  // Keep the active tab inside the sideways-scrolling bar (e.g. landing on `?tab=awards` on a phone). Only the bar
+  // scrolls — never the page — so a deep link doesn't jump the viewport.
+  useEffect(() => {
+    const list = listRef.current;
+    const el = list?.querySelector<HTMLElement>(`[data-tab="${CSS.escape(value)}"]`);
+    if (!list || !el || list.scrollWidth <= list.clientWidth) return;
+    const box = list.getBoundingClientRect();
+    const tab = el.getBoundingClientRect();
+    if (tab.left < box.left) list.scrollLeft += tab.left - box.left;
+    else if (tab.right > box.right) list.scrollLeft += tab.right - box.right;
+  }, [value]);
+
   const select = (next: T, focus: boolean) => {
     onChange(next);
     const el = listRef.current?.querySelector<HTMLElement>(`[data-tab="${CSS.escape(next)}"]`);
@@ -245,7 +307,7 @@ export function ViewTabs<T extends string>({
   };
 
   return (
-    <div ref={listRef} role="tablist" aria-label={label} className={cx('tabs', className)} onKeyDown={onKeyDown}>
+    <div ref={listRef} role="tablist" aria-label={label} className={cx('tabs no-scrollbar', className)} onKeyDown={onKeyDown}>
       {options.map((opt) => {
         const on = opt.value === value;
         return (
@@ -286,13 +348,24 @@ export function Meter({
 }: {
   value: number | null;
   max: number | null;
-  tone?: 'accent' | 'ink' | 'muted' | 'ok' | 'gold' | 'cobalt' | 'coral';
+  tone?: 'accent' | 'ink' | 'muted' | 'ok' | 'gold' | 'cobalt' | 'coral' | 'violet' | 'attn' | 'err';
   height?: number;
   label?: string;
 }) {
   const known = value !== null && max !== null && max > 0;
   const pct = known ? Math.min(100, Math.max(0, (value / max) * 100)) : 0;
-  const color = { accent: 'var(--accent)', ink: 'var(--ink)', muted: 'var(--line-strong)', ok: 'var(--ok)', gold: 'var(--gold-bright)', cobalt: 'var(--cobalt)', coral: 'var(--coral)' }[tone];
+  const color = {
+    accent: 'var(--accent)',
+    ink: 'var(--ink)',
+    muted: 'var(--line-strong)',
+    ok: 'var(--ok)',
+    gold: 'var(--gold-bright)',
+    cobalt: 'var(--cobalt)',
+    coral: 'var(--coral)',
+    violet: 'var(--violet)',
+    attn: 'var(--gold)',
+    err: 'var(--err)',
+  }[tone];
   return (
     <div
       role="progressbar"
@@ -336,15 +409,15 @@ export function SkeletonRows({ rows = 3, className }: { rows?: number; className
 
 /**
  * Open, frameless empty state: typography on the canvas, so it never draws a box inside a section. `art` puts
- * a small piece of artwork (Tide, a locked medal) above the title.
+ * a piece of artwork above the title: a Tide pose (`<TideMascot size={96} … />`), a locked medal.
  */
-export function EmptyState({ title, children, action, art }: { title: string; children?: ReactNode; action?: ReactNode; art?: ReactNode }) {
+export function EmptyState({ title, children, action, art, className }: { title: string; children?: ReactNode; action?: ReactNode; art?: ReactNode; className?: string }) {
   return (
-    <div className="px-4 py-9 text-center">
-      {art ? <div className="mb-3 flex justify-center">{art}</div> : null}
-      <p className="text-[16px] font-semibold tracking-[-0.01em] text-ink">{title}</p>
-      {children ? <p className="mx-auto mt-1 max-w-[44ch] text-[13px] leading-snug text-ink-3">{children}</p> : null}
-      {action ? <div className="mt-3.5 flex flex-wrap justify-center gap-2">{action}</div> : null}
+    <div className={cx('flex flex-col items-center px-4 py-10 text-center', className)}>
+      {art ? <div className="mb-4 flex justify-center">{art}</div> : null}
+      <p className="text-[16.5px] font-semibold leading-tight tracking-[-0.015em] text-ink">{title}</p>
+      {children ? <p className="mx-auto mt-1.5 max-w-[44ch] text-[13.5px] leading-snug text-ink-3">{children}</p> : null}
+      {action ? <div className="mt-4 flex flex-wrap justify-center gap-2">{action}</div> : null}
     </div>
   );
 }

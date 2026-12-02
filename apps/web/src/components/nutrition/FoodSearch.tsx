@@ -326,7 +326,7 @@ export function FoodSearch({
       ) : null}
 
       {response?.match_quality === 'generic_fallback' || response?.match_quality === 'ambiguous' ? (
-        <p role="status" className="mt-3 rounded-xl border border-line bg-surface/65 px-3 py-2 text-[12.5px] text-ink-2">
+        <p role="status" className="mt-3 border-l-2 border-gold bg-surface/45 py-2 pl-3 pr-2 text-[12.5px] text-ink-2">
           {response.match_quality === 'generic_fallback' ? 'Only generic substitutes were found' : 'Several products could match'} for “{q}”.
         </p>
       ) : null}
@@ -446,7 +446,7 @@ export function FoodSearch({
       ) : browsingLoading ? (
         <SkeletonRows rows={3} className="mt-3" />
       ) : noMatch ? (
-        <div role="status" className="mt-3 rounded-2xl border border-line bg-surface/65 px-4 py-4">
+        <div role="status" className="mt-3 border-l-2 border-accent bg-surface/45 py-3 pl-4 pr-3">
           <p className="text-[13.5px] font-semibold text-ink">No local match for “{q}”</p>
           <p className="mt-1 text-[12.5px] text-ink-3">
             {sourceFilter !== 'all'
@@ -474,7 +474,7 @@ export function FoodSearch({
       ) : browsingCustom && customFoods.data?.length === 0 ? (
         <p className="mt-3 text-[12.5px] text-ink-3">No custom foods saved yet. Tap “Create a custom food” above to add one.</p>
       ) : browsingRecipes && savedRecipes.data?.length === 0 ? (
-        <p className="mt-3 text-[12.5px] text-ink-3">No saved recipes yet. Build one under Nutrition → Recipes &amp; Shortcuts.</p>
+        <p className="mt-3 text-[12.5px] text-ink-3">No saved recipes yet. Build one under Nutrition → Recipes &amp; Foods.</p>
       ) : showRecent && recents.data ? (
         <p className="mt-3 text-[12.5px] text-ink-3">
           {recents.data.length === 0
@@ -487,7 +487,7 @@ export function FoodSearch({
 
       {/* Prompt to expand into USDA / Open Food Facts when local results exist */}
       {searching && !wantsExternal && !noMatch && response != null && !results.loading ? (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-line bg-surface/55 px-3.5 py-2.5">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5 border-b border-line pb-3">
           <p className="min-w-0 text-[12.5px] text-ink-2">Not seeing the exact product? Search online databases.</p>
           <button type="button" className="btn btn-sm min-h-[44px] shrink-0 sm:min-h-[34px]" onClick={enableExternalSearch}>
             <Globe size={13} className="text-accent-ink" aria-hidden /> Search USDA &amp; Open Food Facts
@@ -497,7 +497,7 @@ export function FoodSearch({
 
       {/* Online Catalogues (USDA FDC / Open Food Facts) section */}
       {searching && (externalCandidates.length > 0 || wantsExternal) ? (
-        <section aria-label="Online Catalogues (USDA / Open Food Facts)" className="mt-4 rounded-2xl border border-line bg-surface/55 p-3.5 sm:p-4">
+        <section aria-label="Online Catalogues (USDA / Open Food Facts)" className="mt-4 border-t border-line pt-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="flex items-center gap-2 text-[13px] font-semibold text-ink">
               <Globe size={14} className="text-accent-ink" aria-hidden />

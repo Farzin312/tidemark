@@ -156,7 +156,7 @@ function AddFoodBody({ date, slot: initialSlot, onClose, onScan, initialTab }: {
                 <span className="num">{picked.length}</span> item{picked.length === 1 ? '' : 's'} ·{' '}
                 <Num value={energyValue(sum.totals.energy_kcal, units)} unit={units.energy_unit} partial={{ known: sum.known.energy_kcal, total: sum.count }} />
               </p>
-              <p className="mt-0.5 flex flex-wrap items-center gap-x-2.5 text-[11.5px] text-ink-3">
+              <p className="mt-0.5 flex flex-wrap items-center gap-x-2.5 text-[12px] text-ink-2">
                 <span>
                   <span className="font-semibold text-accent-ink">P</span> <Num value={sum.totals.protein_g} decimals={0} unit="g" partial={{ known: sum.known.protein_g, total: sum.count }} />
                 </span>
@@ -220,20 +220,20 @@ function AddFoodBody({ date, slot: initialSlot, onClose, onScan, initialTab }: {
                   Clear
                 </button>
               </div>
-              <ul className="mt-2 space-y-2.5">
+              <ul className="mt-2 divide-y divide-line border-y border-line">
                 {picked.map((p) => {
                   const macros = macrosFor(p.food.per_100g as MacroLine, p.grams);
                   const est = isEstimatedFood(p.food);
                   const presets = presetsFor(p.food);
                   return (
-                    <li key={p.id} className="rounded-2xl border border-line bg-surface/65 p-3">
+                    <li key={p.id} className="py-3">
                       <div className="flex items-start gap-2.5">
                         <div className="min-w-0 flex-1">
-                          <p className="break-words text-[13.5px] font-semibold text-ink">
+                          <p className="break-words text-[14px] font-semibold leading-snug text-ink">
                             {p.food.name}
                             {p.food.brand ? <span className="ml-1.5 text-[12px] font-normal text-ink-3">{p.food.brand}</span> : null}
                           </p>
-                          <p className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12px] text-ink-3">
+                          <p className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12.5px] text-ink-2">
                             <span className="font-semibold text-ink">
                               <Num value={energyValue(macros.energy_kcal, units)} unit={units.energy_unit} estimated={est} why={est ? 'Your estimate — not lab-verified' : undefined} />
                             </span>
@@ -359,7 +359,7 @@ function SavedPanel({
       <div className="border-y border-line py-6 text-center">
         <p className="text-[14px] font-semibold text-ink">Nothing saved yet</p>
         <p className="mx-auto mt-1 max-w-[42ch] text-[12.5px] leading-snug text-ink-3">
-          Give a food a shortcut phrase (“my coffee”) when you create it, or under Nutrition → Recipes &amp; Shortcuts. Recipes you build appear here too.
+          Give a food a shortcut phrase (“my coffee”) when you create it, or under Nutrition → Recipes &amp; Foods. Recipes you build appear here too.
         </p>
         <button type="button" className="btn btn-sm mt-3 min-h-[44px] sm:min-h-[32px]" onClick={onBrowse}>
           Search foods
@@ -421,7 +421,7 @@ function SavedPanel({
             <LoadError error={recipes.error} what="recipes" onRetry={recipes.reload} compact />
           </div>
         ) : recipeList.length === 0 ? (
-          <p className="mt-1.5 text-[12.5px] text-ink-3">No recipes yet — build one under Nutrition → Recipes &amp; Shortcuts.</p>
+          <p className="mt-1.5 text-[12.5px] text-ink-3">No recipes yet — build one under Nutrition → Recipes &amp; Foods.</p>
         ) : (
           <ul className="mt-1 divide-y divide-line border-y border-line">
             {recipeList.map((r) => {

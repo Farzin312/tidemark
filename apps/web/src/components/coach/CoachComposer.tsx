@@ -238,7 +238,7 @@ export function CoachComposer({ variant = 'drawer', className }: { variant?: 'dr
       ) : null}
 
       <MenuSurface menu={modeMenu} label="Coach mode">
-        <p className="px-2.5 pb-1 pt-1.5 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-3">Mode</p>
+        <p className="px-2.5 pb-1 pt-1.5 text-[12px] font-semibold uppercase tracking-[0.12em] text-ink-3">Mode</p>
         {COACH_MODES.map((m) => {
           const Icon = MODE_ICON[m.id];
           const on = m.id === mode;
@@ -258,7 +258,7 @@ export function CoachComposer({ variant = 'drawer', className }: { variant?: 'dr
               <Icon size={17} tone={on ? 'terracotta' : 'ink'} className="shrink-0" />
               <span className="min-w-0 flex-1">
                 <span className="block text-[13.5px] font-medium text-ink">{m.label}</span>
-                <span className="block truncate text-[11.5px] text-ink-3">{m.blurb}</span>
+                <span className="block truncate text-[12px] text-ink-3">{m.blurb}</span>
               </span>
               {on ? <Check size={14} className="shrink-0 text-ink" aria-hidden /> : null}
             </button>
@@ -269,7 +269,7 @@ export function CoachComposer({ variant = 'drawer', className }: { variant?: 'dr
       <MenuSurface menu={toolMenu} label="Coach tools">
         {TOOL_GROUPS.map((group) => (
           <div key={group.label} className="pb-1">
-            <p className="px-2.5 pb-1 pt-1.5 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-3">{group.label}</p>
+            <p className="px-2.5 pb-1 pt-1.5 text-[12px] font-semibold uppercase tracking-[0.12em] text-ink-3">{group.label}</p>
             <div className="grid grid-cols-2 gap-0.5">
               {group.tools.map((t) => (
                 <button
@@ -369,9 +369,9 @@ export function CoachComposer({ variant = 'drawer', className }: { variant?: 'dr
       </div>
 
       {voiceMeta ? (
-        <p className="mt-1.5 px-1 text-[11.5px] text-ink-3">Voice transcript — review, then send.</p>
+        <p className="mt-1.5 px-1 text-[12px] text-ink-3">Voice transcript — review, then send.</p>
       ) : variant === 'page' ? (
-        <p className="mt-1.5 hidden items-center justify-center gap-1.5 text-[11px] text-ink-3 sm:flex">
+        <p className="mt-1.5 hidden items-center justify-center gap-1.5 text-[12px] text-ink-3 sm:flex">
           <Kbd>↵</Kbd> send <span aria-hidden>·</span> <Kbd>⇧↵</Kbd> new line
         </p>
       ) : null}

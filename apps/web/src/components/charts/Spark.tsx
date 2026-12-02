@@ -6,9 +6,9 @@ import { cx } from '../ui/kit';
 import { pathLength, ScrubChart, useContainerWidth } from './Scrub';
 
 /**
- * Trend sparkline. `trend` is the smoothed series (line + flat translucent area wash); `raw` are individual
- * observations (hollow geometric circles). Measures its own width via ResizeObserver so circles never
- * distort into ovals at wide desktop widths.
+ * Trend sparkline. `trend` is the smoothed series (solid line + flat translucent area wash, zero gradients);
+ * `raw` are individual observations drawn as crisp hollow geometric diamonds. Measures its own width via
+ * ResizeObserver so marks stay sharp and undistorted from 390px phones to 1920px desktop.
  */
 export function Spark({
   trend,
@@ -34,8 +34,8 @@ export function Spark({
   const w = Math.max(120, measuredW);
   const n = Math.max(trend.length, raw?.length ?? 0);
   const [lo, hi] = extent([...trend, ...(raw ?? [])], 0.14, 0.4);
-  const x = linear([0, Math.max(1, n - 1)], [6, w - 6]);
-  const y = linear([lo, hi], [height - 6, 6]);
+  const x = linear([0, Math.max(1, n - 1)], [8, w - 8]);
+  const y = linear([lo, hi], [height - 7, 7]);
   const pts = trend.flatMap((v, i) => (v === null ? [] : [{ x: x(i), y: y(v) }]));
   const last = pts[pts.length - 1];
   const empty = pts.length === 0 && !(raw ?? []).some((v) => v !== null);
@@ -50,29 +50,41 @@ export function Spark({
     const at = active !== null ? (trend[active] ?? raw?.[active] ?? null) : null;
     return (
       <>
-        {empty ? <line x1={6} x2={w - 6} y1={height / 2} y2={height / 2} stroke="var(--line-strong)" strokeDasharray="2 5" /> : null}
-        {area ? <path d={area} fill={stroke} fillOpacity={0.09} /> : null}
-        {active !== null ? <line x1={x(active)} x2={x(active)} y1={2} y2={height - 2} stroke="var(--ink)" strokeWidth={1} opacity={0.28} /> : null}
-        {(raw ?? []).map((v, i) =>
-          v === null ? null : (
-            <circle
+        {empty ? (
+          <line x1={8} x2={w - 8} y1={height / 2} y2={height / 2} stroke="var(--line-strong)" strokeDasharray="3 5" />
+        ) : null}
+        {area ? <path d={area} fill={stroke} fillOpacity={0.1} /> : null}
+        {active !== null ? (
+          <line x1={x(active)} x2={x(active)} y1={2} y2={height - 2} stroke="var(--ink)" strokeWidth={1} strokeDasharray="2 3" opacity={0.32} />
+        ) : null}
+        {(raw ?? []).map((v, i) => {
+          if (v === null) return null;
+          const cxPos = x(i);
+          const cyPos = y(v);
+          const hot = active === i;
+          const half = hot ? 2.8 : 2.1;
+          return (
+            <rect
               key={i}
-              cx={x(i)}
-              cy={y(v)}
-              r={active === i ? 3.2 : 2.1}
-              fill="var(--elevated)"
-              stroke={active === i ? 'var(--ink)' : 'var(--ink-3)'}
-              strokeWidth={1.1}
+              x={cxPos - half}
+              y={cyPos - half}
+              width={half * 2}
+              height={half * 2}
+              rx={0.6}
+              transform={`rotate(45 ${cxPos.toFixed(2)} ${cyPos.toFixed(2)})`}
+              fill={hot ? 'var(--ink)' : 'var(--elevated)'}
+              stroke={hot ? 'var(--ink)' : 'var(--ink-3)'}
+              strokeWidth={1.15}
             />
-          ),
-        )}
+          );
+        })}
         {line ? (
           <path
             className="arc-draw"
             d={line}
             fill="none"
             stroke={stroke}
-            strokeWidth={2}
+            strokeWidth={2.2}
             strokeLinecap="round"
             strokeLinejoin="round"
             strokeDasharray={`${len} ${len}`}
@@ -82,13 +94,13 @@ export function Spark({
         ) : null}
         {active !== null && at !== null ? (
           <g>
-            <circle cx={x(active)} cy={y(at)} r={8.5} fill={stroke} opacity={0.2} />
-            <circle cx={x(active)} cy={y(at)} r={3.8} fill={stroke} stroke="var(--bg)" strokeWidth={1.6} />
+            <rect x={x(active) - 7} y={y(at) - 7} width={14} height={14} rx={3} fill={stroke} fillOpacity={0.18} />
+            <rect x={x(active) - 3.6} y={y(at) - 3.6} width={7.2} height={7.2} rx={1.5} fill={stroke} stroke="var(--bg)" strokeWidth={1.6} />
           </g>
         ) : last ? (
           <g>
-            <circle cx={last.x} cy={last.y} r={6.5} fill={stroke} opacity={0.16} />
-            <circle cx={last.x} cy={last.y} r={3.3} fill={stroke} stroke="var(--bg)" strokeWidth={1.5} />
+            <rect x={last.x - 6} y={last.y - 6} width={12} height={12} rx={2.5} fill={stroke} fillOpacity={0.16} />
+            <rect x={last.x - 3.2} y={last.y - 3.2} width={6.4} height={6.4} rx={1.4} fill={stroke} stroke="var(--bg)" strokeWidth={1.5} />
           </g>
         ) : null}
       </>

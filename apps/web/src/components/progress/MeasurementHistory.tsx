@@ -8,6 +8,7 @@ import { useUnits, type Units, cmToDisplay, displayToCm, kgToDisplay, displayToK
 import { fmtDate, fmtTrim, localDate, titleCase } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
 import { ChannelBadge } from '../activity/Receipts';
+import { TideMascot } from '../mascot/TideMascot';
 import { Num } from '../ui/Num';
 import { useToast } from '../ui/Toast';
 import { EmptyState, Segmented } from '../ui/kit';
@@ -259,10 +260,11 @@ export function MeasurementHistory({
     return (
       <EmptyState
         title="No measurements recorded in this range"
+        art={<TideMascot stage="steady" mood="idle" size={88} />}
         action={
           onOpenLog ? (
-            <button type="button" className="btn btn-sm tactile" onClick={onOpenLog}>
-              <Plus size={13} /> Log measurement
+            <button type="button" className="btn btn-primary btn-sm tactile" onClick={onOpenLog}>
+              <Plus size={14} /> Log measurement
             </button>
           ) : undefined
         }
@@ -289,45 +291,47 @@ export function MeasurementHistory({
         </div>
       ) : null}
 
-      <ul className="grid gap-2 @3xl/progress:grid-cols-2">
+      <ul className="divide-y divide-line border-t border-line">
         {visible.map((row) => {
           const label = METRIC_LABEL[row.metric] ?? titleCase(row.metric);
           const display = measurementDisplay(row.value, row.unit, units);
           const decimals = row.unit === 'bpm' ? 0 : 1;
           const isDeleting = deletingKey === row.key;
           return (
-            <li key={row.key} className="card grid min-w-0 grid-cols-[minmax(0,1fr)_auto_44px] items-center gap-x-2 px-3 py-2.5 sm:px-4">
-              <span className="num col-start-1 row-start-1 text-xs text-ink-3">
-                {fmtDate(row.local_date, { year: row.local_date.slice(0, 4) !== currentYear })}
-              </span>
-              <div className="col-start-1 row-start-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                <span className="truncate text-[13.5px] font-semibold text-ink">{label}</span>
-                {row.excluded_from_trend ? (
-                  <span className="chip chip-dashed" title="Excluded from Kalman trend">
-                    spike
-                  </span>
-                ) : null}
-                {isKnownChannel(row.source) ? (
-                  <ChannelBadge channel={row.source} />
-                ) : row.source ? (
-                  <span className="chip">{titleCase(row.source)}</span>
-                ) : null}
+            <li key={row.key} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_44px] items-center gap-x-3 py-3">
+              <div className="min-w-0">
+                <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="truncate text-[14px] font-semibold text-ink">{label}</span>
+                  {row.excluded_from_trend ? (
+                    <span className="chip chip-attn" title="Excluded from Kalman trend">
+                      spike
+                    </span>
+                  ) : null}
+                  {isKnownChannel(row.source) ? (
+                    <ChannelBadge channel={row.source} />
+                  ) : row.source ? (
+                    <span className="chip">{titleCase(row.source)}</span>
+                  ) : null}
+                </div>
+                <span className="num mt-0.5 block text-[12px] text-ink-3">
+                  {fmtDate(row.local_date, { year: row.local_date.slice(0, 4) !== currentYear })}
+                </span>
               </div>
-              <span className="num col-start-2 row-span-2 row-start-1 text-right text-lg font-semibold text-ink">
+              <span className="num num-display text-right text-[18px] font-semibold text-ink">
                 <Num value={display.value} decimals={decimals} unit={display.unit} />
               </span>
               {row.id ? (
                 <button
                   type="button"
-                  className="btn btn-quiet btn-icon tactile col-start-3 row-span-2 row-start-1 min-h-11 min-w-11 text-ink-3 hover:text-err"
+                  className="btn btn-quiet btn-icon tactile min-h-11 min-w-11 text-ink-3 hover:text-err"
                   aria-label={`Remove ${label.toLowerCase()} measurement from ${fmtDate(row.local_date)}`}
                   disabled={isDeleting || deletingKey !== null}
                   onClick={() => void handleRemove(row)}
                 >
-                  {isDeleting ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
+                  {isDeleting ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
                 </button>
               ) : (
-                <span className="col-start-3 row-span-2 row-start-1 w-11" aria-hidden />
+                <span className="w-11" aria-hidden />
               )}
             </li>
           );

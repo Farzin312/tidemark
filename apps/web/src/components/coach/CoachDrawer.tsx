@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { IconCoach } from '../ui/CadenceIcons';
 import { cx } from '../ui/kit';
+import { AutoLogToggle } from './AutoLogToggle';
 import { EngineBadge } from './Cards';
 import { CoachComposer } from './CoachComposer';
 import { useCoach } from './CoachProvider';
@@ -12,7 +13,7 @@ import { CoachEmptyState, CoachThread } from './CoachThread';
 
 /**
  * The Coach drawer: the same frameless thread and composer as `/coach`, on the open canvas. One header row
- * (Coach · engine · Expand · Clear · Dock · Close) — no mode strip, no starter scroller.
+ * (Coach · engine · Auto-log · Expand · Clear · Dock · Close) — no mode strip, no starter scroller.
  */
 export function CoachDrawer() {
   const { open, setOpen, thread, engine, clear, docked, setDocked } = useCoach();
@@ -54,6 +55,7 @@ export function CoachDrawer() {
           <div className="ml-1 min-w-0 flex-1">
             <EngineBadge engine={engine} />
           </div>
+          <AutoLogToggle compact className="mr-1" />
           <Link href="/coach" onClick={close} className="btn btn-quiet btn-icon shrink-0" title="Open full Coach" aria-label="Open the full Coach page">
             <Maximize2 size={15} />
           </Link>
@@ -106,9 +108,9 @@ export function CoachOrb() {
       title="Coach  ⌘K"
       className={cx('orb fixed bottom-[calc(env(safe-area-inset-bottom)+70px)] right-4 z-[45] md:bottom-6 md:right-6', !waiting && 'md:hidden')}
     >
-      <IconCoach size={22} tone="ink" />
+      <IconCoach size={22} tone="accent" />
       {needsYou || unread > 0 ? (
-        <span className={cx('num absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full border-2 border-bg px-1 text-[10.5px] font-bold', needsYou ? 'bg-ink text-bg' : 'bg-accent text-on-accent')}>
+        <span className={cx('num absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full border-2 border-bg px-1 text-[12px] font-bold', needsYou ? 'bg-ink text-bg' : 'bg-accent text-on-accent')}>
           {needsYou ? '!' : unread}
         </span>
       ) : null}

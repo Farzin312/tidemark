@@ -14,11 +14,14 @@ import {
   FoodKind,
   GenericObject,
   GoalKind,
+  HydrationInput,
   IdempotencyKey,
   Instant,
   LoadMode,
   LoadUnit,
   LocalDate,
+  MacroRemainingDto,
+  MacroTargetsDto,
   MassOrHouseholdUnit,
   MealSlot,
   NullableNumber,
@@ -321,6 +324,8 @@ export const MealsCommitLogSuccess = z.strictObject({
   items: z.array(CommittedMealItem).optional(),
   totals: NutrientTotals.optional(),
   day_totals: NutrientTotals.optional(),
+  day_targets: MacroTargetsDto.nullable().optional(),
+  day_remaining: MacroRemainingDto.optional(),
   undo: UndoRef.optional(),
   web_url: z.string().optional().describe('Tidemark food diary for the logged day.'),
 });
@@ -579,39 +584,41 @@ export const TrackingType = z.enum(['load_reps', 'reps_only', 'duration', 'dista
 
 export const ExercisesSearchInput = z.strictObject({
   query: z.string().max(120).optional(),
+  queries: z.array(z.string().trim().min(1).max(120)).min(1).max(15).optional(),
   movement_pattern: z.string().max(40).optional(),
   equipment: z.string().max(40).optional(),
   include_variants: z.boolean().default(true),
   limit: z.number().int().min(1).max(25).default(10),
 });
 
+const ExerciseSearchResult = z.strictObject({
+  exercise_id: Uuid,
+  name: z.string(),
+  slug: z.string().optional(),
+  movement_pattern: z.string().optional(),
+  secondary_muscles: z.array(z.string()).optional(),
+  match_type: z.enum(['exact', 'alias', 'partial']).optional(),
+  match_reason: z.string().optional(),
+  tracking_type: TrackingType,
+  default_load_mode: LoadMode,
+  bodyweight_fraction: NullableNumber.optional(),
+  primary_muscles: z.array(z.string()).optional(),
+  equipment: z.array(z.string()).optional(),
+  last_performed: GenericObject.nullable().optional(),
+  variants: z
+    .array(
+      z.strictObject({
+        variant_id: Uuid,
+        name: z.string(),
+        load_mode_override: LoadMode.optional(),
+      }),
+    )
+    .optional(),
+});
+
 export const ExercisesSearchSuccess = z.strictObject({
-  results: z.array(
-    z.strictObject({
-      exercise_id: Uuid,
-      name: z.string(),
-      slug: z.string().optional(),
-      movement_pattern: z.string().optional(),
-      secondary_muscles: z.array(z.string()).optional(),
-      match_type: z.enum(['exact', 'alias', 'partial']).optional(),
-      match_reason: z.string().optional(),
-      tracking_type: TrackingType,
-      default_load_mode: LoadMode,
-      bodyweight_fraction: NullableNumber.optional(),
-      primary_muscles: z.array(z.string()).optional(),
-      equipment: z.array(z.string()).optional(),
-      last_performed: GenericObject.nullable().optional(),
-      variants: z
-        .array(
-          z.strictObject({
-            variant_id: Uuid,
-            name: z.string(),
-            load_mode_override: LoadMode.optional(),
-          }),
-        )
-        .optional(),
-    }),
-  ),
+  results: z.array(ExerciseSearchResult),
+  results_by_query: z.array(z.strictObject({ query: z.string(), results: z.array(ExerciseSearchResult) })).optional(),
 });
 export const ExercisesSearchOutput = withError(ExercisesSearchSuccess);
 
@@ -1067,9 +1074,12 @@ export const PreferenceUndoRef = z.strictObject({
 });
 export type PreferenceUndoRef = z.infer<typeof PreferenceUndoRef>;
 
+const PreferenceAction = z.enum(['get', 'list_aliases', 'set', 'update_profile', 'propose_alias', 'log_hydration']);
+const { target_ml: _hydrationTarget, ...hydrationLogFields } = HydrationInput.shape;
+
 export const PreferencesManageInput = z
   .strictObject({
-    action: z.enum(['get', 'list_aliases', 'set', 'update_profile', 'propose_alias']),
+    action: PreferenceAction,
     keys: z.array(z.string().max(96)).max(50).optional(),
     key: z
       .enum(MCP_SETTABLE_PREFERENCE_KEYS)
@@ -1084,6 +1094,7 @@ export const PreferencesManageInput = z
     food_id: Uuid.optional(),
     default_grams: z.number().gt(0).max(5000).optional(),
     default_preparation_state: PrepState.optional(),
+    ...hydrationLogFields,
     idempotency_key: IdempotencyKey.optional(),
     confirm_token: ConfirmToken.describe('Second call of a Tier-2 set, update_profile or (MCP) propose_alias: resend identical arguments with this token.').optional(),
   })
@@ -1118,11 +1129,18 @@ export const PreferencesManageInput = z
       }
     }
     if (v.action === 'propose_alias') requireFields(ctx, v, ['alias', 'food_id', 'idempotency_key'], "action='propose_alias'");
+    if (v.action === 'log_hydration') {
+      requireFields(ctx, v, ['idempotency_key'], "action='log_hydration'");
+      const hydration = HydrationInput.safeParse(v);
+      if (!hydration.success) {
+        for (const issue of hydration.error.issues) ctx.addIssue(issue);
+      }
+    }
   });
 
 export const PreferencesManageSuccess = z.strictObject({
   status: z.enum(['ok', 'committed', 'confirmation_required', 'proposal_created']),
-  action: z.enum(['get', 'list_aliases', 'set', 'update_profile', 'propose_alias']).optional(),
+  action: PreferenceAction.optional(),
   key: z.string().optional(),
   label: z.string().optional(),
   before: z.unknown().optional().describe('Stored value before the change (null = unset, the default applies).'),
@@ -1137,6 +1155,14 @@ export const PreferencesManageSuccess = z.strictObject({
   preferences: GenericObject.optional(),
   profile_changes: GenericObject.optional(),
   preference_changes: GenericObject.optional(),
+  hydration: z.strictObject({
+    date: LocalDate,
+    water_ml: z.number().nonnegative(),
+    sodium_mg: z.number().nonnegative(),
+    potassium_mg: z.number().nonnegative(),
+    magnesium_mg: z.number().nonnegative(),
+    target_ml: z.number().positive(),
+  }).optional(),
   alias: z.string().optional().describe('propose_alias preview: the alias the user is asked to confirm.'),
   food_id: Uuid.optional(),
   food_name: z.string().optional(),
@@ -1641,7 +1667,7 @@ export const TOOLS = {
   exercises_search: defineTool({
     name: 'exercises_search',
     title: 'Search exercises',
-    description: 'Search the exercise catalogue (global + your custom exercises) with load modes, bodyweight fractions and variants.',
+    description: 'Search the exercise catalogue (global + your custom exercises). Pass query for one search or queries for up to 15 searches with shared filters and a per-query limit. Batches return results_by_query and deduplicated results. Hits include load modes, bodyweight fractions and optional variants.',
     input: ExercisesSearchInput,
     output: ExercisesSearchOutput,
     requiredScopes: ['training:read'],
@@ -1741,7 +1767,7 @@ export const TOOLS = {
     name: 'preferences_manage',
     title: 'Read or update profile, onboarding stats, units, coaching context & food aliases',
     description:
-      'Read profile, onboarding status, body stats, units, preferences and food aliases (profile:read); update onboarding/body stats/units/day-boundary/coaching context with action update_profile (Tier 2 confirmation, scopes per field); set allow-listed nutrition display keys (Tier 1) or confirmed keys (hydration.target_ml, training.rest_timer_default_s, units.fluid_unit, coach_profile.*; Tier 2); or propose a food alias (on MCP Tier 2: preview, ask the user, then repeat with confirm_token to save).',
+      'Read profile, onboarding status, body stats, units, preferences and food aliases (profile:read); update onboarding/body stats/units/day-boundary/coaching context with action update_profile (Tier 2 confirmation, scopes per field); set allow-listed nutrition display keys (Tier 1) or confirmed keys (hydration.target_ml, training.rest_timer_default_s, units.fluid_unit, coach_profile.*; Tier 2); propose a food alias (on MCP Tier 2: preview, ask the user, then repeat with confirm_token to save); or use log_hydration to log a water increment, absolute daily total or electrolytes (Tier 1, nutrition:write, requires idempotency_key).',
     input: PreferencesManageInput,
     output: PreferencesManageOutput,
     requiredScopes: ['profile:read'],
@@ -1749,6 +1775,7 @@ export const TOOLS = {
       if (input.action === 'get' || input.action === 'list_aliases') return ['profile:read'];
       if (input.action === 'update_profile') return profileUpdateRequiredScopes(input);
       if (input.action === 'set') return [scopeForPreferenceKey(input.key)];
+      // propose_alias and log_hydration both write nutrition data.
       return ['nutrition:write'];
     },
     annotations: {
@@ -1762,6 +1789,7 @@ export const TOOLS = {
       if (input.action === 'get' || input.action === 'list_aliases') return 0;
       if (input.action === 'update_profile') return 2;
       if (input.action === 'set') return isConfirmedPreferenceKey(input.key) ? 2 : 1;
+      if (input.action === 'log_hydration') return 1;
       // propose_alias: external MCP assistants preview, ask the user, then save with confirm_token (Tier 2).
       return ctx.channel === 'mcp' ? 2 : 1;
     },

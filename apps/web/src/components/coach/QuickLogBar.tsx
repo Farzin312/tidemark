@@ -268,7 +268,7 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
       ) : null}
 
       <form
-        className="aurora-focus flex h-[52px] items-center gap-0.5 rounded-2xl pl-3.5 pr-1 sm:h-12"
+        className="aurora-focus flex h-[52px] items-center gap-0.5 rounded-2xl pl-3.5 pr-1 focus-within:!border-accent focus-within:!shadow-[0_2px_0_var(--accent-lip),0_0_0_3px_var(--accent-soft)] sm:h-12"
         onSubmit={(e) => {
           e.preventDefault();
           if (photo) void readPhoto();
@@ -276,7 +276,7 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
         }}
       >
         <label htmlFor={inputId} className="shrink-0">
-          <IconSpark size={17} />
+          <IconSpark size={17} tone="accent" />
           <span className="sr-only">Quick log</span>
         </label>
         <input
@@ -352,7 +352,7 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
             </>
           ) : (
             units.ready && preset.chips.map((chip) => (
-              <button key={chip} type="button" className="pill shrink-0 !min-h-8 !border-line/80 !font-medium !text-ink-3 hover:!text-ink" onClick={() => pickChip(chip)}>
+              <button key={chip} type="button" className="pill tactile shrink-0 !min-h-8 !border-line !bg-elevated !font-medium !text-ink-2 hover:!border-accent/50 hover:!text-accent-ink" onClick={() => pickChip(chip)}>
                 {chip}
               </button>
             ))
@@ -558,7 +558,7 @@ function Receipt({ outcome, date, busy, onReplace, onChoose }: { date: string; o
         <p className={cx('text-[13.5px] font-medium', undone ? 'text-ink-3 line-through' : 'text-ink')}>{reviewing ? 'Review proposed changes' : outcome.title}</p>
         {outcome.detail ? <p className="mt-0.5 whitespace-pre-line text-[12.5px] leading-snug text-ink-2">{outcome.detail}</p> : null}
         {r?.proposals.map((proposal) => <ProposalCard key={proposal.id} proposal={proposal} runId={r.run_id} />)}
-        {r?.warnings.length ? <p className="mt-1 text-[11.5px] text-attn">{r.warnings.map((w) => w.message).join(' ')}</p> : null}
+        {r?.warnings.length ? <p className="mt-1 text-[12px] text-attn">{r.warnings.map((w) => w.message).join(' ')}</p> : null}
         {r?.coach_cards?.map((card, i) => (
           <div key={i} className="mt-2 border-l-2 border-line-strong pl-2.5">
             <p className="text-[12px] font-semibold text-ink">{card.title}</p>

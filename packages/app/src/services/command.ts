@@ -311,6 +311,7 @@ function confirmedMessage(toolName: ToolName, result: Record<string, unknown> | 
     const n = Array.isArray(r.diff) ? r.diff.length : 0;
     return `Saved profile${n ? ` (${n} setting${n === 1 ? '' : 's'})` : ''}.`;
   }
+  if (toolName === 'preferences_manage' && r.action === 'log_hydration') return 'Saved hydration.';
   if (toolName === 'preferences_manage' && typeof r.key === 'string') {
     const unit = typeof r.unit === 'string' ? ` ${r.unit}` : '';
     const label = typeof r.label === 'string' ? r.label : r.key;
@@ -328,7 +329,7 @@ function confirmedMessage(toolName: ToolName, result: Record<string, unknown> | 
 
 // ─────────────────────────────────────────── BYOM planner
 
-/** Domains with no MCP/agent tool (hydration, sleep, steps) always run through the deterministic grammar. */
+/** Hydration, sleep and step clauses are routed through the deterministic grammar. */
 const DETERMINISTIC_ONLY: readonly ClauseDomain[] = ['hydration'];
 
 function isDeterministicOnly(c: { domain: ClauseDomain; text: string }): boolean {

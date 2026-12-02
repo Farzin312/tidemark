@@ -46,127 +46,138 @@
   --color-cobalt: var(--cobalt);
   --color-cobalt-ink: var(--cobalt-ink);
   --color-cobalt-soft: var(--cobalt-soft);
+  --color-violet: var(--violet);
+  --color-violet-ink: var(--violet-ink);
+  --color-violet-soft: var(--violet-soft);
   --color-amber: var(--amber);
 }
 
-/* ───────────────────────────────────────────────────────────── Sea Salt (light)
-   One flat, mascot-driven palette for every route: sea-salt neutrals, Tide's harbour teal as the accent, and
-   coral / gold / cobalt as supporting brand tones. Surfaces are solid colours; depth comes from hairlines and
-   a 2px bottom lip, never from a colour ramp or a blurred glow.
+/* ───────────────────────────────────────────────────────────── Cobalt & Tangerine Pop (light)
+   One flat, mascot-driven palette for every route: cool paper neutrals, Electric Cobalt as the accent (Tide's
+   kit), Tangerine coral for warm brand moments, and gold / sky cobalt / violet as supporting tones.
+   Success (`--ok`) is Electric Cobalt too. Surfaces are solid colours; depth comes from
+   hairlines and a 2px bottom lip, never from a colour ramp or a blurred glow.
 
    Text contrast (WCAG 2.2 AA, >= 4.5:1 on --bg, --surface and --elevated): --ink, --ink-2, --ink-3, --accent,
-   --accent-ink, --cobalt, --ok, --err, --attn and every `-ink` tone. --coral and --gold are brand fills
-   (>= 3:1, for icons, rules and large numerals): set running text in --coral-ink / --gold-ink instead. Muted
-   copy uses --ink-3 at full strength: never dilute it with an opacity modifier (`text-ink-3/70`). */
+   --accent-ink, --err, --attn and every `-ink` tone. --coral, --gold, --cobalt and --violet are brand fills
+   (>= 3:1, for icons, rules and large numerals): set running text in their `-ink` tone instead. Muted copy uses
+   --ink-3 at full strength: never dilute it with an opacity modifier (`text-ink-3/70`). */
 :root {
   color-scheme: light;
-  --bg: #f7fafa;
+  --bg: #f5f7fc;
   --elevated: #ffffff;
-  --surface: #edf4f3;
-  --sunken: #e2eceb;
-  --line: #d5e2e1;
-  --line-strong: #b4c9c7;
-  --ink: #0f1f21;
-  --ink-2: #3a5154;
-  --ink-3: #5a7275;
-  --accent: #0d7a6f;
-  --accent-ink: #095c54;
-  --accent-soft: #e6f5f3;
+  --surface: #ecf1fa;
+  --sunken: #e1e8f5;
+  --line: #d7e0f0;
+  --line-strong: #b5c4df;
+  --ink: #0f172a;
+  --ink-2: #334155;
+  --ink-3: #5b6b82;
+  --accent: #2563eb;
+  --accent-ink: #1d4ed8;
+  --accent-soft: #ebf2ff;
   --on-accent: #ffffff;
-  --coral: #d94e2a;
-  --coral-ink: #a83619;
-  --coral-soft: #fcece7;
-  --gold: #b4690e;
-  --gold-ink: #8c4e07;
-  --gold-soft: #fdf4de;
+  --coral: #ff4f28;
+  --coral-ink: #c23616;
+  --coral-soft: #fff0ec;
+  --gold: #d97706;
+  --gold-ink: #9a4e04;
+  --gold-soft: #fef6e4;
   /* The bright medal gold: a fill only, always paired with --on-gold text. */
-  --gold-bright: #e8a317;
-  --on-gold: #1c1506;
-  --cobalt: #1d5fd6;
-  --cobalt-ink: #1649a8;
-  --cobalt-soft: #e8f0fe;
-  --ok: #15803d;
-  --ok-soft: #e6f6ec;
-  /* Caution copy is body-size text, so it takes the AA-safe gold ink (6.2:1); #b4690e alone is 4.0:1. */
-  --attn: #8c4e07;
-  --err: #c82828;
+  --gold-bright: #f59e0b;
+  --on-gold: #1c1204;
+  --cobalt: #0284c7;
+  --cobalt-ink: #0369a1;
+  --cobalt-soft: #e8f5fe;
+  --violet: #7c3aed;
+  --violet-ink: #6d28d9;
+  --violet-soft: #f3eeff;
+  /* Success is Electric Cobalt, like the accent. */
+  --ok: #2563eb;
+  --ok-soft: #ebf2ff;
+  /* Caution copy is body-size text, so it takes the AA-safe gold ink. */
+  --attn: #9a4e04;
+  --err: #dc2626;
   /* Deprecated alias: resolves to the caution tone. */
   --amber: var(--attn);
-  /* Heart-rate zones: fills that carry a --zone-ink label at >= 5:1. */
-  --zone-1: #586b75;
-  --zone-2: #2a6f5e;
-  --zone-3: #8f6108;
-  --zone-4: #b84e0a;
-  --zone-5: #b33422;
+  /* Heart-rate zones: slate → sky → cobalt → gold → tangerine, each carrying a --zone-ink label. */
+  --zone-1: #64748b;
+  --zone-2: #0284c7;
+  --zone-3: #2563eb;
+  --zone-4: #d97706;
+  --zone-5: #ff4f28;
   --zone-ink: #ffffff;
-  --scrim: rgb(15 31 33 / 0.4);
+  --scrim: rgb(15 23 42 / 0.45);
   /* The darker edge under a filled button. */
-  --accent-lip: #095c54;
-  --ink-lip: #3a5154;
-  /* Counter badges: white on the deep coral is 6.9:1 (white on --coral is only 4.1:1). */
+  --accent-lip: #1d4ed8;
+  --ink-lip: #334155;
+  /* Counter badges: white on the deep tangerine ink. */
   --badge-bg: var(--coral-ink);
   --badge-ink: #ffffff;
   /* Flat depth: a hairline plus a solid bottom lip. No blur anywhere. */
   --shadow-lip: 0 2px 0 var(--line);
   --shadow-lip-strong: 0 2px 0 var(--line-strong);
-  --shadow-pill: 0 0 0 1px var(--line-strong), 0 3px 0 rgb(15 31 33 / 0.14);
+  --shadow-pill: 0 0 0 1px var(--line-strong), 0 3px 0 rgb(15 23 42 / 0.14);
   --shadow-sheet: 0 0 0 1px var(--line-strong);
   --shadow-panel: 0 2px 0 var(--line);
   --glow-strength: 6%;
   --seg-on: var(--elevated);
   /* Diagonal hatch for "unknown": a crisp SVG tile (data URIs cannot read tokens, so each theme carries its own). */
-  --hatch: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='6'%3E%3Cpath d='M-1 1l2-2M0 6l6-6M5 7l2-2' stroke='%23b4c9c7' stroke-width='1.3'/%3E%3C/svg%3E");
+  --hatch: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='6'%3E%3Cpath d='M-1 1l2-2M0 6l6-6M5 7l2-2' stroke='%23b5c4df' stroke-width='1.3'/%3E%3C/svg%3E");
   /* A one-colour image: lets the range track fill to `--fill` with `background-size`, so no colour ramp is needed. */
-  --range-fill: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='100%25' height='100%25' fill='%230d7a6f'/%3E%3C/svg%3E");
+  --range-fill: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='100%25' height='100%25' fill='%232563eb'/%3E%3C/svg%3E");
 }
 
-/* ───────────────────────────────────────────────────────────── Deep Harbour (dark) */
+/* ───────────────────────────────────────────────────────────── Cobalt & Tangerine Pop (dark): midnight canvas */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #0b1315;
-  --elevated: #121e21;
-  --surface: #17262a;
-  --sunken: #0e181b;
-  --line: #223539;
-  --line-strong: #314b51;
-  --ink: #f0f7f7;
-  --ink-2: #b4caca;
-  --ink-3: #83a0a2;
-  --accent: #2dd4bf;
-  --accent-ink: #5eead4;
-  --accent-soft: #112a29;
-  --on-accent: #071918;
-  --coral: #fb714e;
-  --coral-ink: #fda085;
-  --coral-soft: #2d1814;
-  --gold: #f5b731;
-  --gold-ink: #fcd34d;
-  --gold-soft: #2b210e;
-  --gold-bright: #f5b731;
-  --on-gold: #1c1506;
-  --cobalt: #60a5fa;
-  --cobalt-ink: #93c5fd;
-  --cobalt-soft: #13233a;
-  --ok: #4ade80;
-  --ok-soft: #10291b;
-  --attn: #f5b731;
+  --bg: #0b0e18;
+  --elevated: #131828;
+  --surface: #1a2136;
+  --sunken: #0e1220;
+  --line: #26314d;
+  --line-strong: #3a4970;
+  --ink: #f4f7ff;
+  --ink-2: #bac6df;
+  --ink-3: #8394b8;
+  --accent: #4f8bff;
+  --accent-ink: #7ca9ff;
+  --accent-soft: #162447;
+  --on-accent: #071022;
+  --coral: #ff6b47;
+  --coral-ink: #ff957a;
+  --coral-soft: #311712;
+  --gold: #fbbf24;
+  --gold-ink: #fde047;
+  --gold-soft: #2d210b;
+  --gold-bright: #fbbf24;
+  --on-gold: #1c1204;
+  --cobalt: #38bdf8;
+  --cobalt-ink: #7dd3fc;
+  --cobalt-soft: #0f253a;
+  --violet: #a78bfa;
+  --violet-ink: #c4b5fd;
+  --violet-soft: #22183e;
+  --ok: #4f8bff;
+  --ok-soft: #162447;
+  --attn: #fbbf24;
   --err: #f87171;
-  --zone-1: #8aa0ab;
-  --zone-2: #5eb8a2;
-  --zone-3: #e0ad48;
-  --zone-4: #ee8838;
-  --zone-5: #e56a54;
-  --zone-ink: #0b1315;
-  --scrim: rgb(0 0 0 / 0.62);
-  --accent-lip: #14917f;
-  --ink-lip: #83a0a2;
+  --zone-1: #94a3b8;
+  --zone-2: #38bdf8;
+  --zone-3: #4f8bff;
+  --zone-4: #fbbf24;
+  --zone-5: #ff6b47;
+  --zone-ink: #0b0e18;
+  --scrim: rgb(5 8 18 / 0.68);
+  --accent-lip: #2563eb;
+  --ink-lip: #8394b8;
   --badge-bg: var(--coral);
-  --badge-ink: var(--coral-soft);
+  --badge-ink: #1c0c09;
   --shadow-pill: 0 0 0 1px var(--line-strong), 0 3px 0 rgb(0 0 0 / 0.5);
   --glow-strength: 9%;
-  --seg-on: #223539;
-  --hatch: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='6'%3E%3Cpath d='M-1 1l2-2M0 6l6-6M5 7l2-2' stroke='%23314b51' stroke-width='1.3'/%3E%3C/svg%3E");
-  --range-fill: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='100%25' height='100%25' fill='%232dd4bf'/%3E%3C/svg%3E");
+  --seg-on: #26314d;
+  --hatch: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='6'%3E%3Cpath d='M-1 1l2-2M0 6l6-6M5 7l2-2' stroke='%233a4970' stroke-width='1.3'/%3E%3C/svg%3E");
+  --range-fill: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='100%25' height='100%25' fill='%234f8bff'/%3E%3C/svg%3E");
 }
 
 /* ───────────────────────────────────────────────────────────── Base
@@ -305,7 +316,7 @@
     box-shadow: var(--shadow-lip);
   }
   /* The tactile card: a flat elevated tile with a hairline and a solid 2px lip. `data-tone` tints it for a
-     brand moment (accent / coral / gold / cobalt); `.card-press` makes it give under the finger. */
+     brand moment (accent / coral / gold / cobalt / violet); `.card-press` makes it give under the finger. */
   .card {
     position: relative;
     border: 1px solid var(--line);
@@ -332,6 +343,26 @@
     background: var(--cobalt-soft);
     border-color: color-mix(in oklab, var(--cobalt) 32%, var(--line));
     box-shadow: 0 2px 0 color-mix(in oklab, var(--cobalt) 32%, var(--line));
+  }
+  .card[data-tone="violet"] {
+    background: var(--violet-soft);
+    border-color: color-mix(in oklab, var(--violet) 32%, var(--line));
+    box-shadow: 0 2px 0 color-mix(in oklab, var(--violet) 32%, var(--line));
+  }
+  .card[data-tone="ok"] {
+    background: var(--ok-soft);
+    border-color: color-mix(in oklab, var(--ok) 32%, var(--line));
+    box-shadow: 0 2px 0 color-mix(in oklab, var(--ok) 32%, var(--line));
+  }
+  .card[data-tone="attn"] {
+    background: var(--gold-soft);
+    border-color: color-mix(in oklab, var(--attn) 36%, var(--line));
+    box-shadow: 0 2px 0 color-mix(in oklab, var(--attn) 36%, var(--line));
+  }
+  .card[data-tone="err"] {
+    background: color-mix(in oklab, var(--err) 7%, var(--elevated));
+    border-color: color-mix(in oklab, var(--err) 34%, var(--line));
+    box-shadow: 0 2px 0 color-mix(in oklab, var(--err) 34%, var(--line));
   }
   .card[data-tone="sunken"] {
     background: var(--surface);
@@ -722,8 +753,9 @@
     border-color: color-mix(in oklab, var(--accent) 40%, var(--line));
     background: var(--accent-soft);
   }
+  /* Done / healthy: Electric Cobalt on its soft tint. */
   .chip-ok {
-    color: color-mix(in oklab, var(--ok) 84%, var(--ink));
+    color: var(--accent-ink);
     border-color: color-mix(in oklab, var(--ok) 40%, var(--line));
     background: var(--ok-soft);
   }
@@ -750,6 +782,11 @@
     color: var(--cobalt-ink);
     border-color: color-mix(in oklab, var(--cobalt) 40%, var(--line));
     background: var(--cobalt-soft);
+  }
+  .chip-violet {
+    color: var(--violet-ink);
+    border-color: color-mix(in oklab, var(--violet) 40%, var(--line));
+    background: var(--violet-soft);
   }
 
   /* ── Inputs */
@@ -909,8 +946,10 @@
     scrollbar-width: thin;
     scrollbar-color: var(--line-strong) transparent;
   }
+  /* Sideways chip and pill strips: they scroll, but never draw a scrollbar through their buttons. */
   .no-scrollbar {
     scrollbar-width: none;
+    -ms-overflow-style: none;
   }
   .no-scrollbar::-webkit-scrollbar {
     display: none;
@@ -1369,6 +1408,53 @@
   .tide-wave-bar:nth-child(3) {
     animation-delay: -600ms;
   }
+  /* The studio Fox/Shiba artwork (`<img>`): crisp at every size, never dragged or selected. */
+  .tide-art {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    user-select: none;
+    -webkit-user-drag: none;
+    pointer-events: none;
+  }
+  .tide-stage {
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+  }
+  /* Tap-to-cheer sparkles: flat 4-point stars, solid fills only. Hidden until a cheer pops them. */
+  .tide-spark {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+  /* The segmented loader: flat cobalt and tangerine blocks on a sunken track. No ramp, no glow. */
+  .tide-wave-track {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    gap: 4px;
+    width: 100%;
+    height: 8px;
+    padding: 2px;
+    border-radius: 6px;
+    background: var(--sunken);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .tide-wave-track > .tide-wave-bar {
+    display: block;
+    height: 100%;
+    border-radius: 2px;
+    background: var(--accent);
+    transform-origin: 50% 50%;
+    animation: none;
+  }
+  .tide-wave-track > .tide-wave-bar:nth-child(3n + 2) {
+    background: var(--coral);
+  }
+  .tide-wave-track > .tide-wave-bar:nth-child(3n) {
+    background: var(--gold-bright);
+  }
   /* ── Medals (components/gamification/MedalArt.tsx): one flat sheen band crosses an earned medal once, and
      again on hover. It rests outside the medal's clip, so a still medal shows no band. */
   .medal-art {
@@ -1616,6 +1702,102 @@
   }
 }
 
+/* Playful flat motion for Tide and the route gaps (loading, not-found, error). Every rule lives under
+   `no-preference`, so a reduced-motion visitor sees Tide standing still and a full, static loader. */
+@media (prefers-reduced-motion: no-preference) {
+  .tide-float {
+    animation: tide-float 3.2s ease-in-out infinite;
+  }
+  .tide-hop {
+    transform-origin: 50% 100%;
+    animation: tide-hop 1.1s var(--ease-out) infinite;
+  }
+  /* A single hop for tap-to-cheer (the looping `.tide-hop` is for loaders). */
+  .tide-hop-once {
+    transform-origin: 50% 100%;
+    animation: tide-hop 720ms var(--ease-out) both;
+  }
+  .tide-spark[data-on="true"] {
+    animation: tide-spark 760ms var(--ease-out) both;
+  }
+  .tide-spark[data-on="true"]:nth-of-type(2n) {
+    animation-delay: 60ms;
+  }
+  .tide-spark[data-on="true"]:nth-of-type(3n) {
+    animation-delay: 120ms;
+  }
+  .tide-wave-track > .tide-wave-bar {
+    animation: tide-wave-seg 1.2s ease-in-out infinite;
+  }
+  .tide-wave-track > .tide-wave-bar:nth-child(2) { animation-delay: 100ms; }
+  .tide-wave-track > .tide-wave-bar:nth-child(3) { animation-delay: 200ms; }
+  .tide-wave-track > .tide-wave-bar:nth-child(4) { animation-delay: 300ms; }
+  .tide-wave-track > .tide-wave-bar:nth-child(5) { animation-delay: 400ms; }
+  .tide-wave-track > .tide-wave-bar:nth-child(6) { animation-delay: 500ms; }
+  .tide-wave-track > .tide-wave-bar:nth-child(7) { animation-delay: 600ms; }
+  .tide-wave-track > .tide-wave-bar:nth-child(8) { animation-delay: 700ms; }
+  .tide-phrase {
+    animation: tide-phrase 360ms var(--ease-out) both;
+  }
+}
+@keyframes tide-float {
+  0%,
+  100% {
+    transform: translateY(3px);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}
+@keyframes tide-hop {
+  0%,
+  100% {
+    transform: translateY(0) scale(1, 1);
+  }
+  14% {
+    transform: translateY(0) scale(1.04, 0.95);
+  }
+  42% {
+    transform: translateY(-14px) scale(0.98, 1.03);
+  }
+  66% {
+    transform: translateY(0) scale(1.03, 0.97);
+  }
+  80% {
+    transform: translateY(0) scale(1, 1);
+  }
+}
+@keyframes tide-spark {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0) scale(0.3) rotate(0deg);
+  }
+  35% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--dx, 0), var(--dy, -18px)) scale(1) rotate(45deg);
+  }
+}
+@keyframes tide-wave-seg {
+  0%,
+  100% {
+    opacity: 0.28;
+    transform: scaleY(0.6);
+  }
+  40% {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+@keyframes tide-phrase {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
 /* Reduced motion: nothing animates and nothing is left frozen mid-keyframe. This switches off every keyframe
    above, including tide-breathe, tide-cheer, tide-flex, tide-blink, tide-wave-bar, medal-shine and burst-pop. */
 @media (prefers-reduced-motion: reduce) {
@@ -1651,6 +1833,11 @@
   }
   .tide-wave-bar:nth-child(3) {
     transform: scaleY(0.44) !important;
+  }
+  /* The segmented loader holds every block solid and full height. */
+  .tide-wave-track > .tide-wave-bar:nth-child(n) {
+    transform: none !important;
+    opacity: 1 !important;
   }
 }
 

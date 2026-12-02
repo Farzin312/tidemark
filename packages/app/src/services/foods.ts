@@ -118,6 +118,18 @@ const QUERY_UNIT_WORDS = new Set([
 
 const INLINE_QTY_UNIT_RE = /^\d+(?:\.\d+)?(?:g|grams?|kg|oz|lbs?|ml|l|cups?|tbsps?|tsps?|slices?|pieces?|servings?|scoops?)$/;
 
+const FOOD_AMOUNT_ANNOTATION = /\b\d+(?:,\d{3})*(?:\.\d+)?\s*(?:(?:g|mg|grams?|milligrams?)\b(?:\s+(?:of\s+)?(?:protein|carbs?|carbohydrates?|fat|fib(?:er|re)|sugars?|sodium|potassium|magnesium)\b)?|(?:kcal|cal(?:ories?)?|oz|ml|lbs?|kg)\b)/gi;
+
+// Strip quantities before normalization so decimal amounts and the product's punctuation survive correctly.
+function stripFoodAnnotations(text: string): string {
+  const stripped = text.replace(FOOD_AMOUNT_ANNOTATION, ' ');
+  if (stripped === text) return text;
+  return stripped
+    .replace(/\([\s,;/·]*\)|\[[\s,;/·]*\]/g, ' ')
+    .replace(/^[\s,;/·]+|[\s,;/·]+$/g, '')
+    .replace(/\s+/g, ' ');
+}
+
 const SHORTHAND_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
   pb: ['peanut', 'butter'],
   evoo: ['olive', 'oil'],
@@ -276,7 +288,7 @@ export interface QueryAnalysis {
 }
 
 export function analyzeFoodQuery(text: string): QueryAnalysis {
-  const normalized = normalizeFoodText(text);
+  const normalized = normalizeFoodText(stripFoodAnnotations(text));
   const rawTokens = normalized.split(' ').filter(Boolean);
   const tokens: string[] = [];
   for (let i = 0; i < rawTokens.length; i++) {
@@ -482,9 +494,9 @@ export async function rankFoods(
   text: string,
   opts: { limit?: number; prepState?: PrepState | null; sources?: readonly ('user' | 'usda' | 'open_food_facts')[]; mealSlot?: MealSlot | null; now?: Date } = {},
 ): Promise<RankedFood[]> {
-  const q = normalizeFoodText(text);
-  if (!q) return [];
   const analysis = analyzeFoodQuery(text);
+  const q = analysis.normalized;
+  if (!q) return [];
   const qRecall = analysis.cleanQuery || q;
   const limit = opts.limit ?? 10;
   const sources = opts.sources ?? null;
@@ -872,7 +884,7 @@ async function searchLocal(tx: UserTx, q: FoodSearchQuery, now: Date): Promise<F
       return toSearchHit(f, 1, 'barcode', tx.userId, def ? { label: def.label, grams: def.gramWeight } : null, { match_quality: 'exact', missing_brand_or_product: false }, histMap.get(f.id) ?? null);
     });
   }
-  const text = q.q ?? '';
+  const text = stripFoodAnnotations(q.q ?? '');
   const hits: FoodSearchHit[] = [];
   const seen = new Set<string>();
   const alias = await tx.query<{ food_id: string; alias_text: string; alias_normalized: string; similarity: number }>(
@@ -1130,7 +1142,8 @@ async function externalCandidates(
   q: FoodSearchQuery,
   warnings: Warning[],
 ): Promise<{ candidates: ExternalFoodCandidate[]; offline: boolean }> {
-  const text = q.q!;
+  const text = stripFoodAnnotations(q.q!);
+  if (!text) return { candidates: [], offline: false };
   const analysis = analyzeFoodQuery(text);
   const wanted = (s: ExternalSource) => q.sources === undefined || q.sources.includes(s);
   const sources = ([['usda', deps.usda], ['open_food_facts', deps.off]] as const).filter(([s, client]) => client && wanted(s)).map(([s]) => s);

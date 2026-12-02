@@ -157,7 +157,7 @@ export function QuickCustomFood({
 
   return (
     <form
-      className={cx('animate-enter rounded-2xl border border-line border-l-[3px] border-l-accent bg-surface/65 p-3.5 sm:p-4', className)}
+      className={cx('animate-enter border-l-2 border-accent bg-surface/45 py-3.5 pl-4 pr-3', className)}
       aria-label={estimate ? 'Quick estimate' : 'Custom food from label'}
       onSubmit={(e) => {
         e.preventDefault();
@@ -256,7 +256,9 @@ export function QuickCustomFood({
                   ? 'text-coral-ink'
                   : f.code === 'fat_g'
                     ? 'text-gold-ink'
-                    : 'text-ink-2';
+                    : f.code === 'fiber_g'
+                      ? 'text-cobalt-ink'
+                      : 'text-ink-2';
             return (
               <label key={f.code} className="block" htmlFor={id(f.code)}>
                 <span className={cx('mb-1 block text-[11.5px] font-semibold', labelTone)}>

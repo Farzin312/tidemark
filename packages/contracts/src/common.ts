@@ -86,6 +86,41 @@ export type SourceChannel = z.infer<typeof SourceChannel>;
 /** `null` = unknown (never coerced to 0). */
 export const NullableNumber = z.number().nullable().describe('null = unknown (never coerced to 0).');
 
+export const MacroRemainingDto = z.strictObject({
+  energy_kcal: NullableNumber,
+  protein_g: NullableNumber,
+  carbohydrate_g: NullableNumber,
+  fat_g: NullableNumber,
+});
+export type MacroRemainingDto = z.infer<typeof MacroRemainingDto>;
+
+export const MacroTargetsDto = MacroRemainingDto.extend({
+  goal_id: Uuid.nullable(),
+  fiber_g: NullableNumber,
+});
+export type MacroTargetsDto = z.infer<typeof MacroTargetsDto>;
+
+export const HydrationTargetInput = z.number().int().min(500).max(10000);
+
+export const HydrationInput = z
+  .object({
+    date: LocalDate.optional(),
+    water_ml: z.number().min(0).max(10000).describe('Water to add to the day, in ml.').optional(),
+    set_total_ml: z.number().min(0).max(100000).describe('New absolute water total for the day, in ml. Use this or water_ml.').optional(),
+    target_ml: HydrationTargetInput.optional(),
+    sodium_mg: z.number().min(0).max(20000).optional(),
+    potassium_mg: z.number().min(0).max(20000).optional(),
+    magnesium_mg: z.number().min(0).max(5000).optional(),
+    note: z.string().max(120).optional(),
+  })
+  .refine((v) => [v.water_ml, v.set_total_ml, v.target_ml, v.sodium_mg, v.potassium_mg, v.magnesium_mg].some((value) => value !== undefined), {
+    message: 'Provide a hydration amount or target',
+  })
+  .refine((v) => v.set_total_ml === undefined || v.water_ml === undefined, {
+    message: 'Provide a water increment or an absolute total', path: ['set_total_ml'],
+  });
+export type HydrationInput = z.infer<typeof HydrationInput>;
+
 export const NutrientCoverage = z.strictObject({
   known_sum: NullableNumber.optional(),
   estimated_sum: NullableNumber.optional(),

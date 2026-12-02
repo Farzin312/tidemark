@@ -144,10 +144,14 @@ describe('food search precision (seeded catalogue)', () => {
     const greek = await app.db.withUserTransaction(user, (tx) => resolveFoodText(tx, 'greek yogurt'));
     expect(greek).toMatchObject({ ambiguous: false, matchQuality: 'strong', food: { name: GREEK } });
     const product = await api.createFood(user, { name: 'Light + Fit Greek Yogurt', brand: 'Dannon', per_100g: { energy_kcal: 53, protein_g: 9.4 } });
-    const exact = await api.searchFoods(user, { q: 'Dannon Light + Fit Greek yogurt' });
+    const exact = await api.searchFoods(user, { q: 'Dannon Light + Fit Greek yogurt 12g protein' });
     expect(exact.results[0]).toMatchObject({ food_id: product.id });
     expect(exact.matches?.[0]).toMatchObject({ match_quality: 'exact', missing_brand_or_product: false });
     expect(exact.results.map((r) => r.name)).not.toContain(TUNA);
+    await api.upsertFoodAlias(user, { alias: 'my weekday yogurt', food_id: product.id });
+    const alias = await api.searchFoods(user, { q: 'my weekday yogurt 150 kcal, 12 g protein' });
+    expect(alias.results[0]).toMatchObject({ food_id: product.id, match: { method: 'alias' } });
+    expect(alias.matches?.[0]).toMatchObject({ match_quality: 'exact' });
     const prepared = await app.db.withUserTransaction(user, (tx) => prepareSpecs(tx, [{ text: 'Dannon Light + Fit Greek yogurt', quantity: 150, unit: 'g' }]));
     expect(prepared).toMatchObject({ unresolved: [], items: [{ foodId: product.id, grams: 150, matchQuality: 'exact', missingBrandOrProduct: false }] });
   });

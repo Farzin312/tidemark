@@ -7,7 +7,7 @@ import { api, notifyDataChanged, type TrainingOverviewDto, type WorkoutFinishedD
 import { fmtDate, fmtDuration } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
 import { groupsForExercise, MUSCLE_LABEL, type Muscle } from '../../lib/client/muscles';
-import { formatVolume, useUnits } from '../../lib/client/units';
+import { formatVolume, useSharedSettings, useUnits } from '../../lib/client/units';
 import { useSession } from '../shell/ShellFrame';
 import { TideMascot } from '../mascot/TideMascot';
 import { PR_LABEL, PrMedal } from '../ui/CadenceIcons';
@@ -224,6 +224,7 @@ export function SessionRecapSheet({ result, onClose }: { result: WorkoutFinished
   const session = result?.session ?? null;
   const stats = session ? sessionRecapStats(session) : null;
   const units = useUnits();
+  const mascotOn = useSharedSettings()?.data?.preferences['ui.mascot_enabled'] !== false;
   // Finishing returns the bare session; adherence against the plan comes with the session view. Optional: the recap never waits on it.
   const view = useApi(session ? `workout-recap:${session.id}` : null, (signal) => api.workouts.get(session?.id ?? '', signal));
   const adherence = view.data && view.data.id === session?.id ? (view.data.adherence ?? null) : null;
@@ -242,8 +243,8 @@ export function SessionRecapSheet({ result, onClose }: { result: WorkoutFinished
     >
       {session && stats ? (
         <div className="space-y-6">
-          <div className="card flex flex-wrap items-center justify-center gap-4 p-4 sm:p-5">
-            <TideMascot stage="rookie" mood="celebrating" size={124} ariaLabel="Tide celebrating the workout" />
+          <div className="flex flex-wrap items-center gap-4 border-b border-line pb-5">
+            {mascotOn && <TideMascot stage="forged" mood="celebrating" size={88} ariaLabel="Tide, your training companion, celebrating" />}
             <dl className="grid min-w-[11rem] flex-1 grid-cols-2 gap-x-3 gap-y-4">
               <RecapStat label="Tonnage" value={formatVolume(session.summary.volume_kg, units, { unit: false })} unit={units.load_unit} />
               <RecapStat label="Sets logged" value={String(session.summary.set_count)} />
@@ -326,7 +327,7 @@ function RecapStat({ label, value, unit, gold }: { label: string; value: string 
   return (
     <div className="min-w-0">
       <dt className="eyebrow !text-[10px]">{label}</dt>
-      <dd className={cx('kin mt-1 break-words text-[30px] leading-none sm:text-[34px]', gold && 'text-gold-ink')} style={{ fontVariantNumeric: 'tabular-nums' }}>
+      <dd className={cx('kin mt-1 break-words text-[30px] leading-none sm:text-[34px]', gold ? 'text-gold-ink' : 'text-accent-ink')} style={{ fontVariantNumeric: 'tabular-nums' }}>
         {value === null ? <Num value={null} unknownTip="No duration recorded" /> : value}
         {unit && value !== null ? <span className="text-[13px] text-ink-3"> {unit}</span> : null}
       </dd>

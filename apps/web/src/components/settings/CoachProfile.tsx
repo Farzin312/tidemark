@@ -136,9 +136,19 @@ export function CoachProfilePanel({ preferences, busy, onSave }: { preferences: 
   );
 }
 
+/** The four Setup Studio steps on Today, each one tap away (`/?setup=1&step=N`). */
+export const SETUP_STEPS = [
+  { step: 0, label: '1. Body & units', hint: 'Units, day boundary, height & weight' },
+  { step: 1, label: '2. Goals & targets', hint: 'Daily energy and macro targets' },
+  { step: 2, label: '3. Routine & diet', hint: 'Training days, equipment, how you eat' },
+  { step: 3, label: '4. AI & apps', hint: 'Coach model, Auto-log, ChatGPT or Claude' },
+] as const;
+
 /**
- * Re-opens first-time setup on Today: clears the server's completion time and this device's own flag. Nothing
- * that was saved is cleared; the guide opens pre-filled with it.
+ * Guided Setup & Quick Jump. Each step button opens that step of the Setup Studio on Today straight away
+ * without touching `onboarding_completed_at`. The quiet secondary action re-opens the whole first-run
+ * checklist: it clears the server's completion time and this device's own flag. Nothing that was saved is
+ * cleared; the guide opens pre-filled with it.
  */
 export function RerunOnboarding() {
   const router = useRouter();
@@ -150,7 +160,7 @@ export function RerunOnboarding() {
     try {
       await api.settings.patchProfile({ onboarding_completed_at: null });
     } catch (error) {
-      toast.fail("The guide wasn't re-opened", error);
+      toast.fail("The checklist wasn't re-opened", error);
       setBusy(false);
       return;
     }
@@ -160,11 +170,30 @@ export function RerunOnboarding() {
   };
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2.5">
-      <p className="min-w-0 max-w-[58ch] text-[12.5px] leading-snug text-ink-3">Walk through body stats, daily targets, coaching context and apps again on Today. It opens filled in with what you already saved, and changes nothing until you save a step.</p>
-      <button type="button" className="btn tactile shrink-0" disabled={busy} onClick={() => void rerun()}>
-        {busy ? <Loader2 size={14} className="animate-spin" /> : <RotateCcw size={14} />} Re-run onboarding guide
-      </button>
+    <div className="min-w-0">
+      <p className="max-w-[60ch] text-[13px] leading-snug text-ink-3">Jump straight to any setup step on Today. Each opens filled in with what you already saved and changes nothing until you save.</p>
+      <ul className="mt-3 grid gap-2 sm:grid-cols-2" aria-label="Setup steps">
+        {SETUP_STEPS.map((s) => (
+          <li key={s.step}>
+            <Link
+              href={`/?setup=1&step=${s.step}`}
+              className="tactile group flex min-h-11 w-full items-center gap-3 rounded-xl border border-line bg-elevated px-3.5 py-2.5 text-left transition-colors duration-150 hover:border-accent/50"
+            >
+              <span className="min-w-0 flex-1">
+                <span className="block text-[13.5px] font-semibold tracking-[-0.01em] text-ink">{s.label}</span>
+                <span className="mt-0.5 block text-[12px] leading-snug text-ink-3">{s.hint}</span>
+              </span>
+              <ArrowRight size={15} className="shrink-0 text-ink-3 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-accent-ink" aria-hidden />
+            </Link>
+          </li>
+        ))}
+      </ul>
+      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <button type="button" className="btn btn-quiet btn-sm -ml-2 shrink-0" disabled={busy} onClick={() => void rerun()}>
+          {busy ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <RotateCcw size={14} aria-hidden />} Re-open first-run checklist
+        </button>
+        <span className="text-[12px] text-ink-3">Walks every step again from the start.</span>
+      </div>
     </div>
   );
 }

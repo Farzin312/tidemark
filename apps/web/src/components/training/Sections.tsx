@@ -29,6 +29,12 @@ export function plannedOf(day: { planned_exercises: unknown[] }): PlannedExercis
   return readPlan(day.planned_exercises);
 }
 
+export function sessionStartDetail(session: WorkoutSessionDto): string {
+  if (readPlan(session.plan).length > 0) return 'Your plan is loaded. Log the first set when you are ready.';
+  if (session.blocks.length > 0) return 'Your exercises are loaded.';
+  return 'Add an exercise to log your first set.';
+}
+
 /** Day-level deload flag, tolerant of older servers that never send it. */
 export function isDeloadDay(day: object | null | undefined): boolean {
   return day !== null && day !== undefined && (day as { is_deload?: unknown }).is_deload === true;
@@ -200,7 +206,7 @@ export function StartCard({
   const lastDone = overview.recent_sessions.find((s) => s.status === 'completed') ?? null;
   const isBackdated = workoutDate !== today;
   const saved = useSavedTemplates(overview);
-  const splitDays = (overview.template?.days ?? []).filter((d) => d.id !== next?.template_day_id).sort((a, b) => a.cycle_position - b.cycle_position);
+  const splitDays = [...(overview.template?.days ?? [])].sort((a, b) => a.cycle_position - b.cycle_position);
   const savedInput = (t: SavedTemplateRef): Parameters<typeof api.workouts.start>[0] | null =>
     t.template_day_id ? { template_day_id: t.template_day_id } : t.source_session_id ? { clone_session_id: t.source_session_id } : null;
   const bump = overload ?? steps.small;
@@ -211,7 +217,8 @@ export function StartCard({
       const payload: Parameters<typeof api.workouts.start>[0] = isBackdated ? { ...input, started_at: `${workoutDate}T12:00:00.000Z` } : input;
       const res = await api.workouts.start(payload);
       notifyDataChanged();
-      toast.push({ title, detail: isBackdated ? `Backdated to ${fmtDate(workoutDate)}` : 'Your plan is loaded. Log the first set when you are ready.', tone: 'ok' });
+      const detail = sessionStartDetail(res.session);
+      toast.push({ title, detail: isBackdated ? `Backdated to ${fmtDate(workoutDate)}. ${detail}` : detail, tone: 'ok' });
       onStarted(res.session.id);
     } catch (error) {
       toast.fail("Couldn't start the session", error);
@@ -223,9 +230,9 @@ export function StartCard({
   if (!units.ready) return <Skeleton className="h-[300px] w-full rounded-2xl" />;
 
   return (
-    <section className="card @container/start overflow-hidden text-ink" aria-label="Start a session">
+    <section className="@container/start border-y border-line text-ink" aria-label="Start a session">
       <div className="grid @3xl/start:grid-cols-12">
-        <div className="min-w-0 px-4 py-5 sm:px-7 sm:py-6 @3xl/start:col-span-7">
+        <div className="min-w-0 py-5 @3xl/start:col-span-7 @3xl/start:pr-7">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="eyebrow flex flex-wrap items-center gap-x-2 gap-y-1">
               <IconBarbell size={20} tone="accent" />
@@ -287,12 +294,12 @@ export function StartCard({
           {splitDays.length > 0 || saved.length > 0 ? (
             <div className="mt-5 border-t border-line pt-4">
               <p className="eyebrow !text-[10px]">Quick start</p>
-              <div className="-mx-4 mt-2 flex gap-1.5 overflow-x-auto px-4 pb-1 sm:-mx-7 sm:px-7" role="group" aria-label="Quick start a split day or saved template">
+              <div className="no-scrollbar -mx-1 mt-2 flex min-w-0 gap-2 overflow-x-auto px-1 pt-1 pb-1.5 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0" role="group" aria-label="Quick start a split day or saved template">
                 {splitDays.map((d) => (
                   <button
                     key={d.id}
                     type="button"
-                    className="pill tactile shrink-0"
+                    className="pill tactile min-h-11 max-w-full shrink-0 whitespace-normal text-left [overflow-wrap:anywhere]"
                     data-tone="quiet"
                     disabled={busy !== null}
                     title={`${overview.template?.name ?? 'Rotation'} · ${d.focus ?? 'No focus set'}`}
@@ -301,14 +308,14 @@ export function StartCard({
                     {busy === `day:${d.id}` ? <Loader2 size={13} className="animate-spin" /> : <span className="num text-ink-3">{d.cycle_position}.</span>} {d.name}
                   </button>
                 ))}
-                {splitDays.length > 0 && saved.length > 0 ? <span className="mx-1 h-6 w-px shrink-0 self-center bg-line" aria-hidden /> : null}
+                {splitDays.length > 0 && saved.length > 0 ? <span className="mx-1 h-6 w-px shrink-0 self-center bg-line sm:hidden" aria-hidden /> : null}
                 {saved.map((t) => {
                   const input = savedInput(t);
                   return (
                     <button
                       key={t.id}
                       type="button"
-                      className="pill tactile shrink-0"
+                      className="pill tactile min-h-11 max-w-full shrink-0 whitespace-normal text-left [overflow-wrap:anywhere]"
                       data-tone="quiet"
                       disabled={busy !== null || input === null}
                       title={input === null ? 'This template has no session to start from yet' : `Start “${t.name}”`}
@@ -323,7 +330,7 @@ export function StartCard({
           ) : null}
         </div>
 
-        <div className="min-w-0 border-t border-line bg-surface px-4 py-5 sm:px-7 sm:py-6 @3xl/start:col-span-5 @3xl/start:border-l @3xl/start:border-t-0">
+        <div className="min-w-0 border-t border-line py-5 @3xl/start:col-span-5 @3xl/start:pl-7 @3xl/start:border-l @3xl/start:border-t-0">
           {planned.length > 0 ? (
             <>
               <p className="eyebrow">On the plan</p>
@@ -648,7 +655,7 @@ export function CyclePlanner({
               {overview.active_session ? null : (
                 <button
                   type="button"
-                  className="btn btn-ink tactile"
+                  className="btn btn-primary tactile"
                   disabled={busy !== null}
                   onClick={() =>
                     void act(
@@ -1043,19 +1050,19 @@ export function RecentSessions({ overview, onStarted }: { overview: TrainingOver
   if (overview.recent_sessions.length === 0) return <EmptyState title="No sessions yet">Finished sessions appear here.</EmptyState>;
   return (
     <>
-      <ul className="divide-y divide-line border-y border-line">
+      <ul className="grid grid-cols-[auto_auto_auto_1fr_15px] gap-x-4 divide-y divide-line border-y border-line sm:grid-cols-[minmax(0,1fr)_auto_auto_auto_auto_15px] sm:gap-x-5">
         {overview.recent_sessions.map((s) => {
           const completed = s.status === 'completed';
           const content = (
             <>
-              <div className="flex min-w-0 flex-1 items-baseline justify-between gap-3 sm:items-center sm:justify-start sm:gap-5">
+              <div className="col-span-full flex min-w-0 items-baseline justify-between gap-3 sm:col-span-1 sm:items-center sm:justify-start sm:gap-5">
                 <span className="num order-2 shrink-0 text-[12px] text-ink-3 sm:order-1 sm:w-[88px] sm:text-[12.5px]">{fmtDate(s.local_date)}</span>
                 <span className="order-1 min-w-0 flex-1 truncate text-[14.5px] font-semibold text-ink sm:order-2">
                   {s.title ?? 'Session'}
                   {!completed ? <span className="chip ml-2 align-middle">{s.status.replace(/_/g, ' ')}</span> : null}
                 </span>
               </div>
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 sm:shrink-0 sm:gap-x-5">
+              <div className="col-span-5 grid grid-cols-subgrid items-center">
                 <span className="num text-[12.5px] text-ink-2 sm:text-[13px]">
                   {s.set_count} <span className="text-[10.5px] text-ink-3">sets</span>
                 </span>
@@ -1063,32 +1070,32 @@ export function RecentSessions({ overview, onStarted }: { overview: TrainingOver
                   {formatVolume(s.volume_kg, units, { unit: false })} <span className="text-[10.5px] text-ink-3">{units.load_unit}</span>
                 </span>
                 <span className="num text-[12.5px] text-ink-2 sm:w-[62px] sm:text-right sm:text-[13px]">
-                  {s.duration_s ? fmtDuration(s.duration_s) : <Num value={null} unknownTip="No duration recorded" />}
+                  {s.duration_s !== null ? fmtDuration(s.duration_s) : <Num value={null} unknownTip="No duration recorded" />}
                 </span>
                 {s.pr_count > 0 ? (
-                  <span className="chip chip-gold num">
+                  <span className="chip chip-gold num justify-self-start">
                     <IconTrophyCrest size={15} tone="gold" /> {s.pr_count}
                   </span>
                 ) : (
-                  <span className="hidden sm:inline-block sm:w-[46px]" aria-hidden />
+                  <span className="sm:min-w-[46px]" aria-hidden />
                 )}
-                {completed ? <ChevronRight size={15} className="ml-auto shrink-0 text-ink-3 sm:ml-0" aria-hidden /> : null}
+                {completed && <ChevronRight size={15} className="text-ink-3" aria-hidden />}
               </div>
             </>
           );
 
           return (
-            <li key={s.id}>
+            <li key={s.id} className="col-span-full grid grid-cols-subgrid">
               {completed ? (
                 <button
                   type="button"
                   onClick={() => setInspectedId(s.id)}
-                  className="-mx-2 flex w-[calc(100%+1rem)] flex-col gap-1.5 rounded-xl px-2 py-3 text-left transition-colors hover:bg-surface/65 sm:flex-row sm:items-center sm:gap-x-5 sm:py-2.5"
+                  className="col-span-full grid grid-cols-subgrid items-center gap-y-1.5 rounded-xl py-3 text-left transition-colors hover:bg-surface/65 sm:py-2.5"
                 >
                   {content}
                 </button>
               ) : (
-                <div className="flex flex-col gap-1.5 py-3 sm:flex-row sm:items-center sm:gap-x-5 sm:py-2.5">{content}</div>
+                <div className="col-span-full grid grid-cols-subgrid items-center gap-y-1.5 py-3 sm:py-2.5">{content}</div>
               )}
             </li>
           );
@@ -1152,7 +1159,7 @@ function SessionInspectorSheet({
       notifyDataChanged();
       toast.push({
         title: `Cloned ${session.title ?? 'session'}${overload > 0 ? ` at +${fmtTrim(overload, 1)} ${unit}` : ''}`,
-        detail: 'Your plan is loaded. Log the first set when you are ready.',
+        detail: sessionStartDetail(res.session),
         tone: 'ok',
       });
       handleClose();

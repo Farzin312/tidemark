@@ -14,6 +14,8 @@ import {
   Instant,
   LoadMode,
   LocalDate,
+  MacroRemainingDto,
+  MacroTargetsDto,
   MealSlot,
   NullableNumber,
   NutrientTotals,
@@ -34,15 +36,7 @@ export { TemplateDayDto, WorkoutTemplateDto } from './training-programs';
 
 // ─────────────────────────────────────────────────────────────── shared building blocks
 
-export const MacroTargetsDto = z.strictObject({
-  goal_id: Uuid.nullable(),
-  energy_kcal: NullableNumber,
-  protein_g: NullableNumber,
-  carbohydrate_g: NullableNumber,
-  fat_g: NullableNumber,
-  fiber_g: NullableNumber,
-});
-export type MacroTargetsDto = z.infer<typeof MacroTargetsDto>;
+export { MacroTargetsDto } from './common';
 
 export const MealItemDto = z.strictObject({
   id: Uuid,
@@ -349,12 +343,7 @@ export const TodayDashboardDto = z.strictObject({
   nutrition: z.strictObject({
     totals: NutrientTotals,
     targets: MacroTargetsDto.nullable(),
-    remaining: z.strictObject({
-      energy_kcal: NullableNumber,
-      protein_g: NullableNumber,
-      carbohydrate_g: NullableNumber,
-      fat_g: NullableNumber,
-    }),
+    remaining: MacroRemainingDto,
     logging_completeness: LoggingCompleteness,
     diary_coverage: NullableNumber,
     meals: z.array(MealEntryDto),

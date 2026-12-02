@@ -8,8 +8,8 @@
   "display": "standalone",
   "display_override": ["standalone", "minimal-ui"],
   "orientation": "portrait-primary",
-  "background_color": "#0B1315",
-  "theme_color": "#0D7A6F",
+  "background_color": "#0B0E18",
+  "theme_color": "#2563EB",
   "categories": ["health", "fitness", "lifestyle"],
   "icons": [
     { "src": "/favicon-32x32.png", "sizes": "32x32", "type": "image/png", "purpose": "any" },

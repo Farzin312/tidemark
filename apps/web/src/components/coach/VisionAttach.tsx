@@ -165,7 +165,7 @@ export function AttachmentPreview({ photo, onRemove, busy = false, hint, classNa
       </span>
       <div className="min-w-0 flex-1">
         <p className="truncate text-[12.5px] font-semibold text-ink">{photo.file.name || 'Photo'}</p>
-        <p className="truncate text-[11.5px] text-ink-3">{hint ?? <span className="num">{fileSize(photo.file.size)}</span>}</p>
+        <p className="truncate text-[12px] text-ink-3">{hint ?? <span className="num">{fileSize(photo.file.size)}</span>}</p>
       </div>
       <button type="button" className="btn btn-quiet btn-icon btn-sm shrink-0" onClick={onRemove} disabled={busy} aria-label="Remove photo">
         <X size={14} aria-hidden />
@@ -317,7 +317,7 @@ export function VisionGateNotice({
         <button type="button" className="btn btn-sm" disabled={busy} onClick={onRetry}>
           <RotateCcw size={13} aria-hidden /> Try again
         </button>
-        <span className="text-[11.5px] text-ink-3">Nothing was logged.</span>
+        <span className="text-[12px] text-ink-3">Nothing was logged.</span>
       </div>
     </div>
   );
@@ -346,7 +346,7 @@ export function VisionSummary({ result, className }: { result: VisionAnalysisDto
           ))}
         </ul>
       ) : null}
-      <p className="mt-1.5 text-[11px] text-ink-3">
+      <p className="mt-1.5 text-[12px] text-ink-3">
         Estimated by <span className="num">{result.model_id}</span> — check before logging.
       </p>
     </div>
@@ -522,7 +522,7 @@ function LabelQuickSave({ label }: { label: VisionLabel }) {
           </button>
         )}
       </div>
-      {!food && state !== 'done' ? <p className="mt-1.5 text-[11.5px] text-attn">{name.trim() === '' ? 'Name the food to save it.' : 'Enter the serving weight in grams — label values are per serving.'}</p> : null}
+      {!food && state !== 'done' ? <p className="mt-1.5 text-[12px] text-attn">{name.trim() === '' ? 'Name the food to save it.' : 'Enter the serving weight in grams — label values are per serving.'}</p> : null}
     </div>
   );
 }
@@ -567,7 +567,7 @@ function WorkoutAction({ workout, onNavigate }: { workout: VisionWorkout; onNavi
           </li>
         ))}
       </ul>
-      {workout.exercises.length > 8 ? <p className="mt-1 text-[11.5px] text-ink-3">+{workout.exercises.length - 8} more</p> : null}
+      {workout.exercises.length > 8 ? <p className="mt-1 text-[12px] text-ink-3">+{workout.exercises.length - 8} more</p> : null}
       <div className="mt-2.5 flex flex-wrap items-center gap-3">
         {state === 'done' ? (
           <Link href="/training" onClick={onNavigate} className="btn btn-sm">
@@ -578,7 +578,7 @@ function WorkoutAction({ workout, onNavigate }: { workout: VisionWorkout; onNavi
             {state === 'busy' ? <Loader2 size={13} className="animate-spin" aria-hidden /> : null} Start workout
           </button>
         )}
-        <span className="text-[11.5px] text-ink-3">
+        <span className="text-[12px] text-ink-3">
           <span className="num">{workout.exercises.length}</span> exercise{workout.exercises.length === 1 ? '' : 's'} · <span className="num">{total}</span> set{total === 1 ? '' : 's'}
         </span>
       </div>

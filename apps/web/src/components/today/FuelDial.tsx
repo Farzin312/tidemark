@@ -4,13 +4,13 @@ import { Check, Copy, Layers, Loader2 } from 'lucide-react';
 import { useState, type CSSProperties } from 'react';
 import type { MealEntryDto, TodayDashboardDto } from '@cadence/contracts';
 import { api, isQueued, notifyDataChanged, type HydrationDay } from '../../lib/client/api';
-import { fmt, SLOT_LABEL } from '../../lib/client/format';
+import { fmt, partialTip, SLOT_LABEL } from '../../lib/client/format';
 import { arcLength, arcPath, polar } from '../../lib/client/geometry';
 import type { ApiState } from '../../lib/client/hooks';
 import { energyValue, fluidLabel, fluidName, fluidPours, fluidValue, formatFluid, kcalToDisplay, useUnits } from '../../lib/client/units';
 import { AnimatedNumber } from '../ui/AnimatedNumber';
 import { IconDrop, IconElectrolyte, MealSlotIcon } from '../ui/CadenceIcons';
-import { Num, TotalNum, totalsState, type CoreCode } from '../ui/Num';
+import { Num, totalsState, type CoreCode } from '../ui/Num';
 import { cx, Meter, QueuedChip, Skeleton } from '../ui/kit';
 import { useQueuedWater } from './HydrationStrip';
 import { useToast } from '../ui/Toast';
@@ -20,12 +20,52 @@ type Nutrition = TodayDashboardDto['nutrition'];
 const SWEEP = 270;
 const START = 225;
 const SLOT_ORDER = ['breakfast', 'lunch', 'dinner', 'snack'] as const;
-const SLOT_TINT: Record<string, number> = { breakfast: 0.92, lunch: 0.66, dinner: 0.42, snack: 0.24 };
+/** One solid fill per meal slot: Electric Cobalt, Tangerine, Sunburst Gold, then quiet ink for snacks. */
+const SLOT_FILL: Record<(typeof SLOT_ORDER)[number], string> = { breakfast: 'var(--accent)', lunch: 'var(--coral)', dinner: 'var(--gold-bright)', snack: 'var(--ink-2)' };
 
 /**
- * The hero fuel dial: a solid coral energy arc over a solid teal protein ring, set in a flat surface well, the
- * same two hues as Tide's Fuel and Protein rings. Every piece is one flat fill: no colour ramps, no glow. The
- * centre number rolls up in the condensed athletic face (`.kin`, Barlow Condensed).
+ * A total in the honest grammar without the inline `known/total` fraction: `~` for estimates, `≥` for a lower
+ * bound, `—` for unknown. Coverage ("4/5 items reported") moves into the tooltip so headline numbers never
+ * crowd or wrap. Energy reads in the athlete's unit (kcal or kJ).
+ */
+export function CleanTotal({ totals, code, decimals, unit, className, unknownTip }: { totals: Nutrition['totals']; code: CoreCode; decimals?: number; unit?: string; className?: string; unknownTip?: string }) {
+  const units = useUnits();
+  const state = totalsState(totals, code);
+  const isEnergy = code === 'energy_kcal';
+  const value = isEnergy ? energyValue(state.value, units) : state.value;
+  const d = decimals ?? (isEnergy ? 0 : 1);
+  const shownUnit = isEnergy && unit ? units.energy_unit : unit;
+  if (value === null) return <Num value={null} unknownTip={unknownTip ?? 'Not reported for the logged items'} className={className} />;
+  const coverage = state.partial ? partialTip(state.partial.known, state.partial.total) : null;
+  const tip = [state.estimated ? (state.why ?? 'Includes estimates') : null, coverage].filter(Boolean).join(' · ');
+  const label = `${state.partial ? 'at least ' : ''}${state.estimated ? 'about ' : ''}${fmt(value, d)}${shownUnit ? ` ${shownUnit}` : ''}${tip ? `. ${tip}` : ''}`;
+  return (
+    <span className={cx('num', state.estimated && 'num-est', className)} data-tip={tip || undefined} tabIndex={tip ? 0 : undefined} aria-label={label}>
+      {state.partial ? (
+        <span className="num-gte" aria-hidden>
+          ≥
+        </span>
+      ) : null}
+      {state.estimated ? (
+        <span className="tilde" aria-hidden>
+          ~
+        </span>
+      ) : null}
+      <span aria-hidden>{fmt(value, d)}</span>
+      {shownUnit ? (
+        <span aria-hidden className="ml-[0.22em] text-[max(11px,0.74em)] font-medium tracking-normal text-ink-3">
+          {shownUnit}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/**
+ * The hero fuel dial: a solid Tangerine energy arc over a solid Electric Cobalt protein ring, set in a flat
+ * surface well, the same two hues as Tide's Fuel and Protein rings. Every piece is one flat fill: no colour
+ * ramps, no glow. The centre numeral rolls up in the condensed athletic face (`.kin`, Barlow Condensed) and
+ * counts known + estimated energy, so an estimated meal moves the dial too.
  */
 export function FuelDial({ nutrition, size = 260 }: { nutrition: Nutrition; size?: number }) {
   const units = useUnits();
@@ -35,9 +75,10 @@ export function FuelDial({ nutrition, size = 260 }: { nutrition: Nutrition; size
   const proteinTarget = nutrition.targets?.protein_g ?? null;
   const eaten = energy.value;
   const frac = target && eaten !== null ? Math.min(1, Math.max(0, eaten / target)) : 0;
-  const over = target !== null && eaten !== null && eaten > target;
-  const pFrac = proteinTarget && protein.value !== null ? Math.min(1, Math.max(0, protein.value / proteinTarget)) : 0;
+  // The server's remaining already counts known + estimated energy (and is null when items are unreported).
   const remaining = nutrition.remaining.energy_kcal;
+  const over = target !== null && ((remaining !== null && remaining < 0) || (eaten !== null && eaten > target));
+  const pFrac = proteinTarget && protein.value !== null ? Math.min(1, Math.max(0, protein.value / proteinTarget)) : 0;
   const displayRemaining = energyValue(remaining, units);
 
   const c = 150;
@@ -55,7 +96,7 @@ export function FuelDial({ nutrition, size = 260 }: { nutrition: Nutrition; size
         viewBox="0 0 300 300"
         className="block w-full overflow-visible"
         role="img"
-        aria-label={target !== null && eaten !== null ? `${fmt(kcalToDisplay(eaten, units.energy_unit))} of ${fmt(kcalToDisplay(target, units.energy_unit))} ${units.energy_unit === 'kJ' ? 'kilojoules' : 'kilocalories'} eaten` : 'Energy today'}
+        aria-label={target !== null && eaten !== null ? `${energy.estimated ? 'About ' : ''}${fmt(kcalToDisplay(eaten, units.energy_unit))} of ${fmt(kcalToDisplay(target, units.energy_unit))} ${units.energy_unit === 'kJ' ? 'kilojoules' : 'kilocalories'} eaten` : 'Energy today'}
       >
         {/* Flat well: one solid surface disc with a hairline, then the tick ring of the dial face. */}
         <circle cx={c} cy={c} r={94} fill="var(--surface)" stroke="var(--line)" strokeWidth={1} />
@@ -66,7 +107,7 @@ export function FuelDial({ nutrition, size = 260 }: { nutrition: Nutrition; size
           return <line key={i} x1={o.x} y1={o.y} x2={n.x} y2={n.y} stroke="var(--line-strong)" strokeWidth={i % 5 === 0 ? 2 : 1.25} strokeLinecap="round" />;
         })}
 
-        {/* energy */}
+        {/* energy: Vibrant Tangerine */}
         {target === null ? (
           <path d={track} fill="none" stroke="var(--line-strong)" strokeWidth={13} strokeDasharray="2 7" />
         ) : (
@@ -92,7 +133,7 @@ export function FuelDial({ nutrition, size = 260 }: { nutrition: Nutrition; size
           </>
         )}
 
-        {/* protein */}
+        {/* protein: Electric Cobalt */}
         <path d={innerTrack} fill="none" stroke="var(--line)" strokeWidth={7} strokeLinecap="round" />
         <path
           className="arc-draw"
@@ -111,20 +152,27 @@ export function FuelDial({ nutrition, size = 260 }: { nutrition: Nutrition; size
       <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center pb-2 text-center">
         <p className="pointer-events-auto text-[58px] leading-[0.9] text-ink sm:text-[64px]">
           {target === null ? (
-            <TotalNum totals={nutrition.totals} code="energy_kcal" className="kin" />
+            <CleanTotal totals={nutrition.totals} code="energy_kcal" className="kin" />
           ) : displayRemaining === null ? (
             <Num value={null} unknownTip="Energy not reported for logged items" />
           ) : (
-            <AnimatedNumber value={Math.abs(displayRemaining)} className="kin" />
+            <span className="inline-flex items-baseline">
+              {energy.estimated ? (
+                <span className="kin text-[0.6em] text-ink-3" aria-hidden>
+                  ~
+                </span>
+              ) : null}
+              <AnimatedNumber value={Math.abs(displayRemaining)} className="kin" />
+            </span>
           )}
         </p>
         <p className="eyebrow mt-2">{target === null ? `${units.energy_unit} eaten` : over ? `${units.energy_unit} over` : `${units.energy_unit} left`}</p>
-        <p className="pointer-events-auto mt-1.5 text-[12px] text-ink-3">
+        <p className="pointer-events-auto mt-1.5 text-[12.5px] text-ink-2">
           {target === null ? (
             'No target'
           ) : (
             <>
-              <TotalNum totals={nutrition.totals} code="energy_kcal" /> of <span className="num">{fmt(kcalToDisplay(target, units.energy_unit))}</span>
+              <CleanTotal totals={nutrition.totals} code="energy_kcal" /> <span className="text-ink-3">of</span> <span className="num">{fmt(kcalToDisplay(target, units.energy_unit))}</span>
             </>
           )}
         </p>
@@ -133,34 +181,45 @@ export function FuelDial({ nutrition, size = 260 }: { nutrition: Nutrition; size
   );
 }
 
-/** Three macro columns with flat meters. Protein's teal meter matches the dial's inner ring. */
+const MACRO_ROWS: { code: CoreCode; label: string; bar: string; tone: 'accent' | 'coral' | 'gold'; key: 'protein_g' | 'carbohydrate_g' | 'fat_g' }[] = [
+  { code: 'protein_g', key: 'protein_g', label: 'Protein', bar: 'bg-accent', tone: 'accent' },
+  { code: 'carbohydrate_g', key: 'carbohydrate_g', label: 'Carbs', bar: 'bg-coral', tone: 'coral' },
+  { code: 'fat_g', key: 'fat_g', label: 'Fat', bar: 'bg-gold', tone: 'gold' },
+];
+
+/**
+ * Three full-width macro rows, open on the canvas (no framed mini-cards): the full label with its 3px swatch on
+ * the left, `29 g / 150 g` on the right, a 6px flat meter below. Protein's Electric Cobalt matches the dial's
+ * inner ring; carbs read Tangerine and fat Sunburst Gold. Coverage lives in the value's tooltip.
+ */
 export function MacroColumns({ nutrition }: { nutrition: Nutrition }) {
-  const rows: { code: CoreCode; label: string; target: number | null }[] = [
-    { code: 'protein_g', label: 'Protein', target: nutrition.targets?.protein_g ?? null },
-    { code: 'carbohydrate_g', label: 'Carbs', target: nutrition.targets?.carbohydrate_g ?? null },
-    { code: 'fat_g', label: 'Fat', target: nutrition.targets?.fat_g ?? null },
-  ];
   return (
-    <div className="grid grid-cols-3 gap-2 sm:gap-3">
-      {rows.map((row) => {
+    <ul className="grid min-w-0 content-center gap-4" aria-label="Macros">
+      {MACRO_ROWS.map((row) => {
         const state = totalsState(nutrition.totals, row.code);
+        const target = nutrition.targets?.[row.key] ?? null;
         return (
-          <div key={row.code} className="min-w-0 rounded-xl border border-line bg-surface px-3 py-2.5">
-            <p className="eyebrow flex items-center gap-1.5">
-              <span aria-hidden className={cx('h-[3px] w-2.5 shrink-0 rounded-[1px]', MACRO_BAR[row.code])} />
-              <span className="truncate">{row.label}</span>
-            </p>
-            <p className="mt-1 text-[20px] font-medium leading-none tracking-[-0.03em] text-ink">
-              <TotalNum totals={nutrition.totals} code={row.code} decimals={0} className="num-display" />
-            </p>
-            <p className="mb-1.5 mt-1 text-[11.5px] text-ink-3">
-              of <Num value={row.target} unit="g" unknownTip="No target" />
-            </p>
-            <Meter value={state.value} max={row.target} tone={MACRO_TONE[row.code]} height={4} label={`${row.label} toward target`} />
-          </div>
+          <li key={row.code} className="min-w-0">
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="flex min-w-0 items-center gap-2 text-[13.5px] font-semibold text-ink">
+                <span aria-hidden className={cx('h-[3px] w-3.5 shrink-0 rounded-[1px]', row.bar)} />
+                {row.label}
+              </span>
+              <span className="shrink-0 whitespace-nowrap text-[14px] text-ink">
+                <CleanTotal totals={nutrition.totals} code={row.code} decimals={0} unit="g" className="font-semibold" />
+                <span className="text-ink-3"> / </span>
+                <span className="text-ink-2">
+                  <Num value={target} unit="g" unknownTip="No target set" />
+                </span>
+              </span>
+            </div>
+            <div className="mt-2">
+              <Meter value={state.value} max={target} tone={row.tone} height={6} label={`${row.label} toward target`} />
+            </div>
+          </li>
         );
       })}
-    </div>
+    </ul>
   );
 }
 
@@ -181,30 +240,41 @@ export function MealSlotBar({ meals, target }: { meals: readonly MealEntryDto[];
   const denom = Math.max(target ?? 0, total, 1);
   return (
     <div className="@container">
-      <div className="flex h-2 w-full overflow-hidden rounded-full bg-line" role="img" aria-label="Energy by meal slot">
+      <div className="flex h-2 w-full overflow-hidden rounded-[3px] bg-line" role="img" aria-label="Energy by meal slot">
         {SLOT_ORDER.map((slot) => {
           const s = bySlot.get(slot);
           if (!s) return null;
           return (
             <span key={slot} className="flex h-full">
-              {s.kcal > 0 ? <span className="h-full border-r border-bg" style={{ width: `${(s.kcal / denom) * 100}%`, background: 'var(--ink)', opacity: SLOT_TINT[slot], minWidth: 3 }} /> : null}
-              {s.unknown > 0 ? <span className="hatch h-full w-4 border-r border-bg" title="Energy not reported" /> : null}
+              {s.kcal > 0 ? <span className="h-full border-r-2 border-bg" style={{ width: `${(s.kcal / denom) * 100}%`, background: SLOT_FILL[slot], minWidth: 3 }} /> : null}
+              {s.unknown > 0 ? <span className="hatch h-full w-4 border-r-2 border-bg" title="Energy not reported" /> : null}
             </span>
           );
         })}
       </div>
-      <ul className="mt-3 grid grid-cols-1 gap-x-4 gap-y-2 @[240px]:grid-cols-2 @[384px]:grid-cols-4">
+      <ul className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2.5 @[420px]:grid-cols-4">
         {SLOT_ORDER.map((slot) => {
           const s = bySlot.get(slot);
+          const lowerBound = s !== undefined && s.unknown > 0 && s.kcal > 0;
           return (
-            <li key={slot} className="flex min-w-0 items-center justify-between gap-2 @[384px]:block">
-              <p className="flex min-w-0 items-center gap-1.5 text-[11.5px] font-medium text-ink-2">
+            <li key={slot} className="min-w-0">
+              <p className="flex min-w-0 items-center gap-1.5 text-[12.5px] font-medium text-ink-2">
+                <span aria-hidden className="h-[3px] w-2.5 shrink-0 rounded-[1px]" style={{ background: SLOT_FILL[slot] }} />
                 <MealSlotIcon slot={slot} size={14} tone="ink" className="shrink-0 text-ink-3" />
                 <span className="truncate">{SLOT_LABEL[slot]}</span>
               </p>
-              <p className="text-[13px] text-ink @[384px]:mt-0.5">
+              <p className="mt-0.5 text-[14px] font-medium text-ink">
                 {s ? (
-                  <Num value={s.kcal === 0 && s.unknown > 0 ? null : energyValue(s.kcal, units)} partial={s.unknown > 0 ? { known: s.count - s.unknown, total: s.count } : null} />
+                  lowerBound ? (
+                    <span className="num" data-tip={partialTip(s.count - s.unknown, s.count)} tabIndex={0}>
+                      <span className="num-gte" aria-label="at least">
+                        ≥
+                      </span>
+                      {fmt(energyValue(s.kcal, units) ?? 0)}
+                    </span>
+                  ) : (
+                    <Num value={s.kcal === 0 && s.unknown > 0 ? null : energyValue(s.kcal, units)} unknownTip="Energy not reported" />
+                  )
                 ) : (
                   <span className="num text-ink-3" aria-label="Nothing logged">
                     —
@@ -218,9 +288,6 @@ export function MealSlotBar({ meals, target }: { meals: readonly MealEntryDto[];
     </div>
   );
 }
-
-const MACRO_TONE: Partial<Record<CoreCode, 'accent' | 'gold' | 'cobalt'>> = { protein_g: 'accent', carbohydrate_g: 'gold', fat_g: 'cobalt' };
-const MACRO_BAR: Partial<Record<CoreCode, string>> = { protein_g: 'bg-accent', carbohydrate_g: 'bg-gold', fat_g: 'bg-cobalt' };
 
 const REFERENCE_ML = 2500;
 
@@ -267,8 +334,8 @@ export function HydrationBar({ date, hydration }: { date: string; hydration: Api
               <span className="text-[24px] font-semibold leading-none"><Num value={fluidValue(total, units)} unit={unit} unknownTip="Couldn't load water" /></span>
               {day && <span className="num text-[13px] text-ink-2">of {formatFluid(denom, units)}{goal === null && ' reference'}</span>}
               {total !== null && goal !== null && (
-                <span className="chip num self-center border-cobalt/30 text-cobalt">
-                  {reached && <Check size={12} aria-label="Target reached" />} {fmt(total / goal * 100)}%
+                <span className="chip num self-center border-cobalt/35 bg-cobalt-soft text-cobalt-ink">
+                  {reached && <Check size={12} className="text-accent-ink" aria-label="Target reached" />} {fmt(total / goal * 100)}%
                 </span>
               )}
               {queuedMl > 0 && <QueuedChip />}
@@ -280,16 +347,16 @@ export function HydrationBar({ date, hydration }: { date: string; hydration: Api
             <button key={p.ml} type="button" className="pill num min-h-11 sm:min-h-9" disabled={loading}
               aria-label={`Add ${p.amount} ${fluidName(units)}`} onClick={() => void add(p.ml)}>{p.label}</button>
           ))}
-          <button type="button" aria-pressed={electrolyte} className={cx('pill min-h-11 sm:min-h-9', electrolyte && '!border-cobalt !bg-cobalt/5 !text-cobalt')}
+          <button type="button" aria-pressed={electrolyte} className={cx('pill min-h-11 sm:min-h-9', electrolyte && '!border-cobalt !bg-cobalt-soft !text-cobalt-ink')}
             onClick={() => setElectrolyte((v) => !v)}>
             <IconElectrolyte size={14} tone="cobalt" /> Electrolyte
           </button>
         </div>}
       </div>
-      <div className={cx('relative mt-4 h-2.5 w-full overflow-hidden rounded-full bg-surface', total === null && 'hatch')} role="progressbar"
+      <div className={cx('relative mt-4 h-2.5 w-full overflow-hidden rounded-[4px] bg-surface', total === null && 'hatch')} role="progressbar"
         aria-label={goal === null ? 'Water against reference' : 'Water against daily target'} aria-valuemin={0} aria-valuemax={100}
         aria-valuenow={total === null ? undefined : Math.round(level * 100)} aria-valuetext={total === null ? 'Unknown' : formatFluid(total, units)}>
-        <div className="h-full origin-left rounded-full bg-cobalt transition-transform duration-500 motion-reduce:transition-none" style={{ transform: `scaleX(${level})` }} />
+        <div className={cx('h-full origin-left transition-transform duration-500 motion-reduce:transition-none', reached ? 'bg-accent' : 'bg-cobalt')} style={{ transform: `scaleX(${level})` }} />
         {[25, 50, 75].map((percent) => <span key={percent} aria-hidden className="absolute inset-y-0 w-px bg-ink/20" style={{ left: `${percent}%` }} />)}
       </div>
     </section>

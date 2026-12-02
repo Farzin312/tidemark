@@ -5,12 +5,13 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { api, notifyDataChanged, type WorkoutFinishedDto } from '../../../lib/client/api';
 import { useApi } from '../../../lib/client/hooks';
+import { useSharedSettings } from '../../../lib/client/units';
 import { MUSCLE_LABEL, type Muscle } from '../../../lib/client/muscles';
 import { QuickLogBar } from '../../../components/coach/QuickLogBar';
 import { TideAvatar } from '../../../components/mascot/TideMascot';
 import { LiveSession } from '../../../components/training/LiveSession';
 import { ProgramsHub } from '../../../components/training/ProgramsHub';
-import { MuscleSection, RecentSessions, StartCard, TrophyShelf } from '../../../components/training/Sections';
+import { MuscleSection, RecentSessions, sessionStartDetail, StartCard, TrophyShelf } from '../../../components/training/Sections';
 import { SessionRecapSheet } from '../../../components/training/SessionRecap';
 import { AnimatedNumber } from '../../../components/ui/AnimatedNumber';
 import { Num } from '../../../components/ui/Num';
@@ -24,6 +25,7 @@ export default function TrainingPage() {
   const toast = useToast();
   const overview = useApi('training-overview', (signal) => api.training.overview(signal));
   const data = overview.data;
+  const mascotOn = useSharedSettings()?.data?.preferences['ui.mascot_enabled'] !== false;
   // A session this tab just started, shown immediately while the overview catches up.
   const [startedId, setStartedId] = useState<string | null>(null);
   const [finish, setFinish] = useState<{ id: string; overview: typeof data } | null>(null);
@@ -64,7 +66,7 @@ export default function TrainingPage() {
         setStartedId(res.session.id);
         setShowHistoryWhileLive(false);
         notifyDataChanged();
-        toast.push({ title: `${res.session.title ?? 'Session'} started`, detail: 'Your plan is loaded. Log the first set when you are ready.', tone: 'ok' });
+        toast.push({ title: `${res.session.title ?? 'Session'} started`, detail: sessionStartDetail(res.session), tone: 'ok' });
       })
       .catch((error: unknown) => toast.fail("Couldn't start the session", error));
   }, [data, router, toast]);
@@ -82,11 +84,11 @@ export default function TrainingPage() {
           <PageHeader
             eyebrow="Strength"
             title="Training"
-            art={<TideAvatar mood="training" size={54} />}
+            art={mascotOn && <TideAvatar mood="training" size={54} />}
             actions={
               data ? (
                 <p className="text-[12.5px] text-ink-2">
-                  <AnimatedNumber value={data.sessions_last_7d} className="text-[22px] font-semibold text-ink" />
+                  <AnimatedNumber value={data.sessions_last_7d} className="num kin text-[30px] font-semibold text-accent-ink" />
                   <span className="mx-1 text-ink-3">/</span>
                   <Num value={data.sessions_target_per_week} unknownTip="No weekly session target set" /> <span className="text-ink-3">sessions · 7d</span>
                 </p>

@@ -205,7 +205,7 @@ function ShortcutEditor({ draft, onClose, onSaved }: { draft: Draft; onClose: ()
     <Sheet
       open
       onClose={onClose}
-      eyebrow="Recipes & Shortcuts"
+      eyebrow="Recipes & Foods"
       title={draft.id ? 'Edit shortcut' : 'New shortcut'}
       width={560}
       footer={
@@ -252,10 +252,10 @@ function ShortcutEditor({ draft, onClose, onSaved }: { draft: Draft; onClose: ()
         </div>
 
         {target ? (
-          <div className="mt-3 flex items-center gap-3 rounded-2xl border border-line border-l-[3px] border-l-accent bg-surface/65 p-3">
+          <div className="mt-3 flex items-center gap-3 border-l-2 border-accent bg-surface/45 py-2.5 pl-3.5 pr-2">
             <div className="min-w-0 flex-1">
               <p className="truncate text-[14px] font-semibold text-ink">{target.name}</p>
-              <p className="text-[11.5px] text-ink-3">{target.kind === 'recipe' ? 'Recipe' : target.kind === 'user_custom' ? 'Your food' : target.kind === 'branded' ? 'Branded food' : 'Generic food'}</p>
+              <p className="text-[12px] text-ink-3">{target.kind === 'recipe' ? 'Recipe' : target.kind === 'user_custom' ? 'Your food' : target.kind === 'branded' ? 'Branded food' : 'Generic food'}</p>
             </div>
             <button type="button" className="btn btn-quiet btn-sm min-h-[44px] sm:min-h-[32px]" onClick={() => setTarget(null)}>
               Change

@@ -19,6 +19,7 @@ import {
   tokenMatchStrength,
   type PersonalHistoryStats,
 } from '../services/foods';
+import { remainingMacros } from '../services/nutrition';
 
 const food = (name: string, brand: string | null = null) => ({ name, brand });
 const classify = (query: string, name: string, brand: string | null = null) => classifyFoodMatch(analyzeFoodQuery(query), food(name, brand));
@@ -154,6 +155,20 @@ describe('honest totals', () => {
     expect(markUnresolved(aggregateTotals([]), 2).coverage?.energy_kcal).toMatchObject({ completeness_status: 'unavailable', unknown_count: 2 });
     expect(markUnresolved(resolved, 0)).toBe(resolved);
   });
+
+  it('subtracts known and estimated amounts, preserving empty, unknown and legacy totals', () => {
+    const targets = { goal_id: null, energy_kcal: 2000, protein_g: 100, carbohydrate_g: 200, fat_g: 50, fiber_g: null };
+    const totals = aggregateTotals([
+      { values: { energy_kcal: 110, carbohydrate_g: 12.34 }, estimated: [] },
+      { values: { energy_kcal: 255, protein_g: 15.67, carbohydrate_g: 20.22 }, estimated: ['energy_kcal', 'protein_g', 'carbohydrate_g'] },
+    ]);
+    expect(totals).toMatchObject({ energy_kcal: 110, protein_g: null, fat_g: null });
+    expect(remainingMacros(totals, targets)).toEqual({ energy_kcal: 1635, protein_g: 84.3, carbohydrate_g: 167.4, fat_g: null });
+    expect(remainingMacros(aggregateTotals([]), targets)).toMatchObject({ energy_kcal: 2000, fat_g: 50 });
+    expect(remainingMacros(markUnresolved(aggregateTotals([]), 1), targets)).toMatchObject({ energy_kcal: null, fat_g: null });
+    expect(remainingMacros({ ...totals, coverage: undefined }, targets)).toMatchObject({ energy_kcal: 1890, protein_g: null });
+    expect(remainingMacros(totals, null)).toEqual({ energy_kcal: null, protein_g: null, carbohydrate_g: null, fat_g: null });
+  });
 });
 
 // ─────────────────────────────────────────── external catalogue candidates
@@ -182,6 +197,20 @@ const offProducts = {
 afterEach(() => clearExternalFoodCache());
 
 describe('external catalogue fallback', () => {
+  it('uses the product phrase for OFF lookup and classification even with a protein annotation', async () => {
+    const phrase = 'Dannon Light + Fit Greek yogurt';
+    const urls: string[] = [];
+    const off = offWith(async (url) => {
+      const search = new URL(url).searchParams.get('search_terms')!;
+      urls.push(search);
+      return { status: 200, json: <T,>() => (search === phrase ? offProducts : { products: [] }) as T };
+    });
+    const actor = { userId: USER, actor: 'user', channel: 'manual' } as const;
+    const res = await searchFoods(deps({ off }), actor, { q: `${phrase} (12g protein)`, limit: 10 });
+    expect(res.external_candidates).toEqual([expect.objectContaining({ brand: 'Dannon', match_quality: 'strong' })]);
+    await searchFoods(deps({ off }), actor, { q: phrase, limit: 10 });
+    expect(urls).toEqual([phrase]);
+  });
   it('is opt-in: no clients configured → no network, unresolved, no external candidates', async () => {
     const res = await searchFoods(deps({}), { userId: USER, actor: 'user', channel: 'manual' }, { q: 'Dannon Light + Fit Greek yogurt', limit: 10 });
     expect(res).toMatchObject({ results: [], matches: [], match_quality: 'unresolved', offline: false, warnings: [] });
@@ -252,7 +281,7 @@ describe('external catalogue fallback', () => {
         };
       },
     });
-    const res = await searchFoods(deps({ usda }), { userId: USER, actor: 'user', channel: 'manual' }, { q: 'Dannon Light + Fit Greek yogurt', limit: 10 });
+    const res = await searchFoods(deps({ usda }), { userId: USER, actor: 'user', channel: 'manual' }, { q: 'Dannon Light + Fit 150 kcal Greek yogurt, 15.5 g protein', limit: 10 });
     expect(JSON.parse(seen[0]!.body!)).toMatchObject({ query: 'Dannon Light + Fit Greek yogurt', dataType: ['Foundation', 'SR Legacy', 'Branded'], pageSize: 5 });
     expect(res.external_candidates).toEqual([
       expect.objectContaining({
@@ -377,6 +406,7 @@ describe('analyzeFoodQuery: quantities, units and shorthand', () => {
     ['oj 250 ml', 'orange juice', ['juice']],
     ['evoo', 'olive oil', ['olive', 'oil']],
     ['pb sandwich', 'peanut butter sandwich', ['butter', 'sandwich']],
+    ['greek yogurt 150 kcal 15g protein', 'greek yogurt', ['greek', 'yogurt']],
   ] as const)('%s → clean %j', (query, clean, head) => {
     const a = analyzeFoodQuery(query);
     expect(a.cleanQuery).toBe(clean);

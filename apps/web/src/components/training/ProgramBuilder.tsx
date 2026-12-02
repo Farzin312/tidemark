@@ -650,7 +650,7 @@ function BuilderSheet({ onClose, mode, seed, onSaved }: ProgramBuilderProps) {
           </Field>
           <div>
             <span className="label">Schedule</span>
-            <div role="radiogroup" aria-label="Schedule mode" className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5">
+            <div role="radiogroup" aria-label="Schedule mode" className="flex flex-wrap gap-2">
               {SCHEDULES.map((s) => (
                 <button key={s} type="button" role="radio" aria-checked={schedule === s} data-on={schedule === s} data-tone="quiet" className="pill shrink-0" onClick={() => changeSchedule(s)}>
                   {SCHEDULE_LABEL[s]}
@@ -666,7 +666,7 @@ function BuilderSheet({ onClose, mode, seed, onSaved }: ProgramBuilderProps) {
           <div className="grid grid-cols-1 gap-3 min-[460px]:grid-cols-[minmax(0,1fr)_auto]">
             <div className="min-w-0">
               <span className="label">Progression</span>
-              <div role="radiogroup" aria-label="Drift policy" className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5">
+              <div role="radiogroup" aria-label="Drift policy" className="flex flex-wrap gap-2">
                 {DRIFTS.map((p) => (
                   <button key={p} type="button" role="radio" aria-checked={drift === p} data-on={drift === p} data-tone="quiet" className="pill shrink-0" onClick={() => setDrift(p)}>
                     {DRIFT_LABEL[p]}
@@ -702,7 +702,7 @@ function BuilderSheet({ onClose, mode, seed, onSaved }: ProgramBuilderProps) {
             </span>
           </div>
           <div className="mt-2 flex items-start gap-2">
-            <div ref={stripRef} role="tablist" aria-label="Program days" className="-ml-5 flex min-w-0 flex-1 gap-1.5 overflow-x-auto pb-1 pl-5 pr-1 sm:-ml-7 sm:pl-7" onKeyDown={onStripKey}>
+            <div ref={stripRef} role="tablist" aria-label="Program days" className="-ml-5 flex min-w-0 flex-1 gap-1.5 no-scrollbar overflow-x-auto pb-1 pl-5 pr-1 sm:-ml-7 sm:pl-7" onKeyDown={onStripKey}>
               {days.map((d, i) => (
                 <button
                   key={d.key}
@@ -773,7 +773,7 @@ function BuilderSheet({ onClose, mode, seed, onSaved }: ProgramBuilderProps) {
               {schedule === 'weekly_fixed' ? (
                 <div className="min-w-0 flex-1">
                   <span className="label">Weekday</span>
-                  <div role="radiogroup" aria-label="Weekday" className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-0.5">
+                  <div role="radiogroup" aria-label="Weekday" className="flex flex-wrap gap-2">
                     {WEEKDAYS.map((w, i) => {
                       const takenBy = days.find((d) => d.key !== day.key && d.day_offset === i);
                       return (
@@ -933,7 +933,7 @@ function OptionPills<T extends string | number | null>({ label, value, options, 
   return (
     <div className="min-w-0">
       <span className="label">{label}</span>
-      <div role="radiogroup" aria-label={label} className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-0.5">
+      <div role="radiogroup" aria-label={label} className="flex flex-wrap gap-2">
         {options.map((o) => (
           <button key={String(o)} type="button" role="radio" aria-checked={value === o} data-on={value === o} data-tone="quiet" className="pill num min-w-[44px] shrink-0 justify-center !px-2.5" onClick={() => onChange(o)}>
             {render(o)}
@@ -1057,7 +1057,7 @@ function PrescriptionEditor({ e, onPatch }: { e: EditExercise; onPatch: (change:
       {variants.length > 0 || (e.variant_id && e.variant_name) ? (
         <div className="min-w-0">
           <span className="label">Variant</span>
-          <div role="radiogroup" aria-label="Variant" className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-0.5">
+          <div role="radiogroup" aria-label="Variant" className="flex flex-wrap gap-2">
             <button type="button" role="radio" aria-checked={e.variant_id === null} data-on={e.variant_id === null} data-tone="quiet" className="pill shrink-0" onClick={() => pickVariant(null)}>
               Standard
             </button>
@@ -1088,7 +1088,7 @@ function PrescriptionEditor({ e, onPatch }: { e: EditExercise; onPatch: (change:
       ) : null}
       <div className="min-w-0">
         <span className="label">Load mode</span>
-        <div role="radiogroup" aria-label="Load mode" className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-0.5">
+        <div role="radiogroup" aria-label="Load mode" className="flex flex-wrap gap-2">
           {LOAD_MODES.map((m) => (
             <button key={m.value} type="button" role="radio" aria-checked={e.load_mode === m.value} data-on={e.load_mode === m.value} data-tone="quiet" className="pill shrink-0" onClick={() => onPatch({ load_mode: m.value })}>
               {m.label}
@@ -1601,7 +1601,7 @@ function CreateCustomExercise({ unit, initialName, onCreated, onCancel }: { unit
       </div>
       <div className="mt-2.5">
         <span className="label">Load mode</span>
-        <div role="radiogroup" aria-label="Load mode" className="flex gap-1.5 overflow-x-auto pb-0.5">
+        <div role="radiogroup" aria-label="Load mode" className="flex flex-wrap gap-2">
           {LOAD_MODES.map((m) => (
             <button key={m.value} type="button" role="radio" aria-checked={mode === m.value} data-on={mode === m.value} data-tone="quiet" className="pill shrink-0" onClick={() => setMode(m.value)} title={LOAD_MODE_LABEL[m.value]}>
               {m.label}

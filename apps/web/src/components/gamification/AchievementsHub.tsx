@@ -6,7 +6,7 @@ import { useState } from 'react';
 import type { GamificationSummaryDto, MascotStateDto, MedalProgressDto, MonthlyChallengeDto } from '../../lib/client/api';
 import { playSound } from '../../lib/client/sound';
 import { formatVolume, useUnits } from '../../lib/client/units';
-import { TideAvatar } from '../mascot/TideMascot';
+import { TideMascot } from '../mascot/TideMascot';
 import { cx, EmptyState, Meter, SectionHead, Sheet, Skeleton } from '../ui/kit';
 import { MedalArt } from './MedalArt';
 import { MONTHLY_TITLES } from './TideCompanionCard';
@@ -14,9 +14,12 @@ import { MONTHLY_TITLES } from './TideCompanionCard';
 const CATEGORIES = ['all', 'strength', 'nutrition', 'consistency', 'mastery'] as const;
 type Category = typeof CATEGORIES[number];
 type Tier = MonthlyChallengeDto['tier'] | MedalProgressDto['tier'];
+const STAGE_MOOD: Record<MascotStateDto['stage'], MascotStateDto['mood']> = {
+  rookie: 'idle', steady: 'fueling', forged: 'training', vanguard: 'encouraging', titan: 'strong_bulk', apex: 'celebrating',
+};
 const TIER_FILL: Record<Tier, string> = {
-  locked: 'bg-sunken', bronze: 'bg-[var(--coral-soft)]', silver: 'bg-surface',
-  gold: 'bg-[var(--gold-soft)]', platinum: 'bg-[var(--cobalt-soft)]', obsidian: 'bg-ink text-bg',
+  locked: 'bg-sunken text-ink-2', bronze: 'bg-coral-soft text-coral-ink', silver: 'bg-sunken text-ink',
+  gold: 'border border-gold/30 bg-gold-soft text-gold-ink', platinum: 'bg-accent-soft text-accent-ink', obsidian: 'bg-[#131828] text-[#FBBF24]',
 };
 const CHALLENGE_UNITS: Record<MonthlyChallengeDto['unit'], string> = {
   active_days: 'active days', workouts: 'workouts', training_target_weeks: 'weeks on training target',
@@ -38,30 +41,32 @@ function medalTitle(id: MedalProgressDto['id']) {
 function TierChip({ tier, monthly = false }: { tier: Tier; monthly?: boolean }) {
   const Icon = tier === 'locked' ? LockKeyhole : Diamond;
   return (
-    <span className={cx('inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold capitalize', TIER_FILL[tier], tier !== 'obsidian' && 'text-ink')}>
-      <Icon size={11} aria-hidden />{monthly && tier === 'locked' ? 'Bronze target' : tier}
+    <span className={cx('inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold capitalize', TIER_FILL[tier])}>
+      <Icon size={12} aria-hidden />{monthly && tier === 'locked' ? 'Bronze target' : tier}
     </span>
   );
 }
 
 function EvolutionRoadmap({ mascot, level }: { mascot: MascotStateDto; level: number }) {
   return (
-    <section aria-label="Tide Evolution Roadmap">
+    <section className="band" aria-label="Tide Evolution Roadmap">
       <SectionHead title="Tide Evolution Roadmap" sub={mascot.next_stage && mascot.levels_to_next_stage !== null ? (
         <>Reach <span className="font-semibold capitalize text-ink">{mascot.next_stage}</span> in {mascot.levels_to_next_stage} more {mascot.levels_to_next_stage === 1 ? 'level' : 'levels'}.</>
       ) : 'All six stages unlocked.'} />
-      <ol className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+      <ol className="grid grid-cols-3 gap-x-2 gap-y-4 @min-[34rem]/awards:grid-cols-6">
         {MASCOT_STAGES.map(({ stage, min_level }) => {
           const current = stage === mascot.stage;
           const earned = level >= min_level;
           const Icon = current ? Sparkles : earned ? Check : LockKeyhole;
           return (
             <li key={stage} aria-current={current ? 'step' : undefined}
-              className={cx('relative flex min-w-0 flex-col items-center rounded-xl border px-1 py-3', current ? 'border-accent bg-accent-soft' : 'border-line bg-elevated')}>
-              <Icon size={12} aria-label={current ? 'Current stage' : earned ? 'Unlocked' : 'Locked'} role="img" className="absolute right-2 top-2 text-ink-2" />
-              <TideAvatar stage={stage} size={54} mood={current ? mascot.mood : 'idle'} />
-              <span className="mt-1 text-xs font-semibold capitalize text-ink">{stage}</span>
-              <span className="num mt-1 text-[11px] text-ink-2">Lv {min_level}</span>
+              className={cx('flex min-w-0 flex-col items-center border-b-2 px-1 py-3', current ? 'border-accent bg-accent-soft' : 'border-line', stage === 'vanguard' && '[&>img]:-scale-x-100')}>
+              <TideMascot stage={stage} mood={STAGE_MOOD[stage]} size={68}
+                className={!earned && !current ? 'opacity-55 saturate-50' : undefined} ariaLabel={`Tide at the ${stage} stage`} />
+              <span className="mt-2 text-sm font-semibold capitalize text-ink">{stage}</span>
+              <span className="num mt-1 inline-flex items-center gap-1 text-xs text-ink-2">
+                <Icon size={13} aria-label={current ? 'Current stage' : earned ? 'Unlocked' : 'Locked'} role="img" />Lv {min_level}
+              </span>
             </li>
           );
         })}
@@ -73,24 +78,22 @@ function EvolutionRoadmap({ mascot, level }: { mascot: MascotStateDto; level: nu
 function MonthlyChallenge({ challenge }: { challenge: MonthlyChallengeDto }) {
   const { tier, value, threshold, progress_fraction, times_earned, months_earned } = challenge;
   const name = MONTHLY_TITLES[challenge.id];
-  // The cabinet's top artwork finish is obsidian. Monthly awards name this tier platinum.
-  const finish = tier === 'platinum' ? 'obsidian' : tier;
   return (
-    <article className="flex min-w-0 flex-col rounded-2xl border border-line bg-elevated p-4">
-      <div className="flex items-center gap-2.5">
-        <MedalArt id={challenge.id} tier={finish} size={54} />
+    <article className="flex min-w-0 flex-col border-t border-line pt-4">
+      <div className="flex flex-1 items-center gap-3">
+        <MedalArt id={challenge.id} tier={tier} size={60} className="shrink-0" />
         <div className="min-w-0">
           <h3 className="mb-1 text-[15px] font-semibold leading-tight text-ink">{name}</h3>
           <TierChip tier={tier} monthly />
         </div>
       </div>
-      <p className="mb-2 mt-4 text-xs leading-snug text-ink-2"><span className="num font-semibold text-ink">{value} / {threshold}</span> {CHALLENGE_UNITS[challenge.unit]}</p>
-      <Meter label={name + ' monthly qualification'} value={progress_fraction} max={1} tone="gold" height={5} />
-      <div className="mt-3 flex flex-wrap items-center gap-1.5">
-        <span className="inline-flex items-center gap-1 rounded-md bg-surface px-2 py-1 text-[11px] font-medium text-ink-2">
-          <Repeat2 size={12} aria-hidden />×{times_earned} {times_earned === 1 ? 'month' : 'months'} earned
+      <p className="mb-2 mt-4 text-[13px] leading-snug text-ink-2"><span className="num font-semibold text-ink">{value} / {threshold}</span> {CHALLENGE_UNITS[challenge.unit]}</p>
+      <Meter label={name + ' monthly qualification'} value={progress_fraction} max={1} tone={tier === 'locked' ? 'accent' : 'gold'} height={6} />
+      <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-2">
+        <span className="inline-flex items-center gap-1 font-medium">
+          <Repeat2 size={13} aria-hidden />×{times_earned} {times_earned === 1 ? 'month' : 'months'} earned
         </span>
-        {months_earned.slice(-3).reverse().map((month) => <time key={month} dateTime={month} className="num rounded border border-line px-1 text-[10px] text-ink-2">{month}</time>)}
+        {months_earned.slice(-3).reverse().map((month) => <time key={month} dateTime={month} className="num">{month}</time>)}
       </div>
     </article>
   );
@@ -99,14 +102,14 @@ function MonthlyChallenge({ challenge }: { challenge: MonthlyChallengeDto }) {
 function MedalTile({ medal, onSelect }: { medal: MedalProgressDto; onSelect: () => void }) {
   const title = medalTitle(medal.id);
   return (
-    <div className="group relative flex min-w-0 flex-col items-center rounded-2xl border border-line bg-elevated px-3 pb-4 pt-5 text-center hover:border-line-strong motion-safe:transition-transform motion-safe:active:scale-[.98]">
-      {medal.repeatable && <span aria-label={medal.repeat_count + ' times earned'} className="num absolute right-2 top-2 inline-flex items-center gap-1 rounded bg-surface px-1.5 py-0.5 text-[10px] text-ink-2"><Repeat2 size={11} aria-hidden />×{medal.repeat_count}</span>}
-      <MedalArt id={medal.id} tier={medal.tier} size={78} className="motion-safe:transition-transform motion-safe:group-hover:-translate-y-1" />
+    <div className="group relative flex min-w-0 flex-col items-center rounded-xl bg-elevated px-3 pb-4 pt-6 text-center hover:bg-accent-soft focus-within:bg-accent-soft motion-safe:transition-[background-color,transform] motion-safe:active:scale-[.98]">
+      {medal.repeatable && <span aria-label={medal.repeat_count + ' times earned'} className="num absolute right-2 top-2 inline-flex items-center gap-1 text-xs text-ink-2"><Repeat2 size={12} aria-hidden />×{medal.repeat_count}</span>}
+      <MedalArt id={medal.id} tier={medal.tier} size={80} className="motion-safe:transition-transform motion-safe:group-hover:-translate-y-1" />
       <span className="my-2 flex flex-1 items-center text-sm font-semibold leading-tight text-ink">{title}</span>
       <TierChip tier={medal.tier} />
-      <div className="mt-3 w-full"><Meter label={title + ' tier progress'} value={medal.progress_fraction} max={1} tone={medal.tier === 'locked' ? 'muted' : 'gold'} /></div>
+      <div className="mt-3 w-full max-w-36"><Meter label={title + ' tier progress'} value={medal.progress_fraction} max={1} tone={medal.tier === 'locked' ? 'accent' : 'gold'} height={5} /></div>
       <button type="button" onClick={onSelect} aria-haspopup="dialog" aria-label={`View ${title}, ${medal.tier}`}
-        className="absolute inset-0 rounded-2xl focus-visible:outline-2 focus-visible:outline-accent" />
+        className="absolute inset-0 cursor-pointer rounded-xl focus-visible:outline-2 focus-visible:outline-accent" />
     </div>
   );
 }
@@ -125,7 +128,7 @@ function MedalDetails({ medal }: { medal: MedalProgressDto }) {
 
   return (
     <div>
-      <div className="flex flex-col items-center rounded-2xl bg-surface px-4 py-5">
+      <div className="flex flex-col items-center py-4">
         {unlocked ? (
           <button type="button" aria-label={'Make ' + title + ' glint'} className="group relative rounded-2xl focus-visible:outline-2 focus-visible:outline-accent"
             onClick={(event) => {
@@ -163,24 +166,24 @@ export function AchievementsHub({ summary }: { summary: GamificationSummaryDto }
   const unlocked = medals.filter((medal) => medal.tier !== 'locked').length;
   const month = challenges[0]?.month ?? summary.as_of_date.slice(0, 7);
   return (
-    <div className="min-w-0 space-y-7">
+    <div className="@container/awards min-w-0 space-y-3">
       <EvolutionRoadmap mascot={mascot} level={level.level} />
       <section className="band" aria-label="Repeatable monthly challenges">
         <SectionHead title="Monthly Challenges" aside={<span className="num flex items-center gap-1.5 text-xs text-ink-2"><CalendarDays size={14} aria-hidden /><time dateTime={month}>{month}</time></span>}
           sub="Earn each medal again when a new month begins." />
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid gap-x-6 gap-y-5 @min-[29rem]/awards:grid-cols-2 @min-[44rem]/awards:grid-cols-3 @min-[70rem]/awards:grid-cols-5">
           {challenges.map((challenge) => <MonthlyChallenge key={challenge.id} challenge={challenge} />)}
         </div>
       </section>
       <section className="band" aria-label="Trophy Cabinet">
         <SectionHead title="Trophy Cabinet" aside={<span className="num flex items-center gap-1.5 text-xs text-ink-2"><Award size={15} aria-hidden />{unlocked}/{medals.length} unlocked</span>} />
-        <div role="group" aria-label="Filter medals by category" className="no-scrollbar -mx-1 mb-3 flex flex-nowrap gap-1 overflow-x-auto px-1">
+        <div role="group" aria-label="Filter medals by category" className="no-scrollbar mb-4 flex gap-1.5 overflow-x-auto pb-1 sm:flex-wrap">
           {CATEGORIES.map((option) => <button key={option} type="button" aria-pressed={category === option}
-            className={cx('min-h-11 min-w-11 shrink-0 whitespace-nowrap rounded-lg px-2.5 text-xs font-semibold capitalize focus-visible:outline-2 focus-visible:outline-accent', category === option ? 'bg-ink text-bg' : 'text-ink-2 hover:bg-surface')}
+            className="pill tactile shrink-0 capitalize" data-tone="accent" data-on={category === option}
             onClick={() => setCategory(option)}>{option}</button>)}
         </div>
         {visible.length ? (
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+          <div className="grid grid-cols-2 gap-3 @min-[30rem]/awards:grid-cols-3 @min-[45rem]/awards:grid-cols-4 @min-[60rem]/awards:grid-cols-6">
             {visible.map((medal) => <MedalTile key={medal.id} medal={medal} onSelect={() => setSelectedId(medal.id)} />)}
           </div>
         ) : <EmptyState title="No medals in this category" />}

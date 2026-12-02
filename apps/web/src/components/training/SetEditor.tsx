@@ -102,7 +102,7 @@ export function SetEditor({
       </div>
       <div className="mt-3">
         <span className="label">Set type</span>
-        <div role="radiogroup" aria-label="Set type" className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5">
+        <div role="radiogroup" aria-label="Set type" className="flex flex-wrap gap-2">
           {SET_TYPES.map((t) => (
             <button key={t.value} type="button" role="radio" aria-checked={d.set_type === t.value} data-on={d.set_type === t.value} data-tone="quiet" className="pill shrink-0" onClick={() => patchD({ set_type: t.value })}>
               {t.label}
@@ -112,7 +112,7 @@ export function SetEditor({
       </div>
       <div className="mt-3">
         <span className="label">RPE · tap again to clear</span>
-        <div role="radiogroup" aria-label="Rate of perceived exertion" className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5">
+        <div role="radiogroup" aria-label="Rate of perceived exertion" className="flex flex-wrap gap-2">
           {RPES.map((r) => (
             <button key={r} type="button" role="radio" aria-checked={d.rpe === r} data-on={d.rpe === r} data-tone="quiet" className="pill num shrink-0" onClick={() => patchD({ rpe: d.rpe === r ? null : r })}>
               {fmtTrim(r, 1)}

@@ -65,7 +65,7 @@ function Assistant({ children, label = 'Coach' }: { children: ReactNode; label?:
   return (
     <div className="rise flex gap-3" aria-label={label} role="group">
       <span className="mt-[3px] grid h-5 w-5 shrink-0 place-items-center text-ink" aria-hidden>
-        <IconCoach size={18} />
+        <IconCoach size={18} tone="accent" />
       </span>
       <div className="min-w-0 flex-1">{children}</div>
     </div>
@@ -116,9 +116,9 @@ function Turn({
             <img src={item.image} alt="Photo you sent" className="max-h-52 max-w-[62%] rounded-2xl rounded-br-sm border border-line/60 object-cover" />
           ) : null}
           {item.text ? (
-            <p className="max-w-[82%] whitespace-pre-wrap break-words rounded-2xl rounded-br-sm bg-surface px-4 py-2.5 text-[14.5px] leading-relaxed text-ink">{item.text}</p>
+            <p className="max-w-[82%] whitespace-pre-wrap break-words rounded-2xl rounded-br-sm bg-accent-soft px-4 py-2.5 text-[14.5px] leading-relaxed text-ink">{item.text}</p>
           ) : null}
-          {item.via === 'voice' ? <span className="pr-1 text-[10.5px] font-medium tracking-[0.02em] text-ink-3">voice</span> : null}
+          {item.via === 'voice' ? <span className="pr-1 text-[12px] font-medium text-ink-3">voice</span> : null}
         </div>
       );
     case 'vision':
@@ -285,7 +285,7 @@ export function CoachEmptyState({ onNavigate, compact = false, className }: { on
   const linkClass = 'link-target font-medium text-ink-2 underline decoration-line-strong underline-offset-4 transition-colors hover:text-ink';
   const chipClass = cx(
     'group flex min-h-11 w-full items-center gap-2.5 rounded-xl border border-line bg-elevated px-3 text-left shadow-[var(--shadow-lip)] transition-[border-color,transform,box-shadow] duration-150',
-    'hover:border-line-strong active:translate-y-px active:shadow-none',
+    'hover:border-accent/50 active:translate-y-px active:shadow-none',
     compact ? 'py-2' : 'py-2 sm:py-2.5',
   );
   const chipBody = (chip: AskChip) => (
@@ -302,18 +302,18 @@ export function CoachEmptyState({ onNavigate, compact = false, className }: { on
     <div className={cx('animate-enter', className)}>
       <div className={cx('flex items-center', compact ? 'gap-3' : 'gap-4 sm:gap-6')}>
         {mascotOn ? (
-          <TideMascot stage={tide?.mascot.stage ?? 'steady'} mood="idle" size={compact ? 76 : 112} interactive className="shrink-0" />
+          <TideMascot stage="steady" mood="encouraging" size={compact ? 76 : 92} interactive ariaLabel="Tide, your training companion, ready to help" className="shrink-0" />
         ) : null}
         <div className="min-w-0">
-          <p className="eyebrow">{mascotOn ? 'Tide · your Coach' : 'Coach'}</p>
+          <p className="eyebrow !text-accent-ink">{mascotOn ? 'Tide · your Coach' : 'Coach'}</p>
           <h2 className={cx('display mt-1 text-ink', compact ? 'text-[21px]' : 'text-[28px] sm:text-[34px]')}>What are we working on?</h2>
-          <p className={cx('mt-1.5 max-w-[46ch] text-ink-3', compact ? 'text-[12.5px]' : 'text-[14px]')}>Log a meal, a set or a weigh-in in plain words — or ask about your numbers.</p>
+          <p className={cx('mt-1.5 max-w-[46ch] text-ink-3', compact ? 'text-[13px]' : 'text-[14.5px]')}>Log a meal, a set or a weigh-in in plain words — or ask about your numbers.</p>
           {context ? <p className="num mt-1.5 text-[12px] text-ink-2">{context}</p> : null}
         </div>
       </div>
 
       {/* The mode strip scrolls out to the screen (or drawer) edge on phones rather than clipping at the gutter. */}
-      <div className={cx('scroll-quiet flex gap-1.5 overflow-x-auto pb-1', compact ? '-mx-5 mt-4 px-5' : '-mx-4 mt-5 px-4 sm:-mx-1 sm:mt-6 sm:px-1')} role="radiogroup" aria-label="Coach mode">
+      <div className={cx('no-scrollbar flex gap-1.5 overflow-x-auto pb-1', compact ? '-mx-5 mt-4 px-5' : '-mx-4 mt-5 px-4 sm:-mx-1 sm:mt-6 sm:px-1')} role="radiogroup" aria-label="Coach mode">
         {COACH_MODES.map((m) => {
           const Icon = MODE_ICON[m.id];
           const on = m.id === mode;
@@ -352,7 +352,8 @@ export function CoachEmptyState({ onNavigate, compact = false, className }: { on
       </ul>
 
       <p className={cx('eyebrow', compact ? 'mt-4' : 'mt-5 sm:mt-6')}>Local instruments · $0</p>
-      <ul className={cx('mt-2 grid grid-cols-2 overflow-hidden rounded-xl border border-line bg-elevated', !compact && 'sm:grid-cols-4')}>
+      {/* Frameless hairline grid on the canvas: no box around the instruments. */}
+      <ul className={cx('mt-2 grid grid-cols-2 border-y border-line', !compact && 'sm:grid-cols-4')}>
         {STARTERS.map((s, i) => (
           <li key={s.label} className={cx('border-line', i % 2 === 1 && 'border-l', i >= 2 && 'border-t', !compact && i >= 1 && 'sm:border-l', !compact && i >= 2 && 'sm:border-t-0')}>
             <button

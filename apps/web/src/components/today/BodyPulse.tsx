@@ -98,7 +98,7 @@ export function BodyPulse({ body, progress, className }: { body: TodayDashboardD
                 const r = series.raw[i] ?? null;
                 return (
                   <>
-                    <span className="block text-[10.5px] font-bold uppercase tracking-[0.1em]">{series.from ? fmtDate(addDays(series.from, i)) : ''}</span>
+                    <span className="block text-[12px] font-bold uppercase tracking-[0.1em]">{series.from ? fmtDate(addDays(series.from, i)) : ''}</span>
                     <span className="num block">
                       {t !== null ? `~${fmtTrim(t, 1)} ${unit}` : '—'} · {r !== null ? `scale ${fmtTrim(r, 1)}` : 'no weigh-in'}
                     </span>
@@ -106,11 +106,11 @@ export function BodyPulse({ body, progress, className }: { body: TodayDashboardD
                 );
               }}
             />
-            <div className="mt-2 flex items-center justify-between text-[11px] text-ink-3">
+            <div className="mt-2 flex items-center justify-between text-[12px] text-ink-3">
               <span className="num">{series.from ? fmtDate(series.from, { weekday: false }) : ''}</span>
               <span className="num">{series.to ? fmtDate(series.to, { weekday: false }) : ''}</span>
             </div>
-            <ul className="mt-2 flex flex-col gap-1 text-[11px] text-ink-3 min-[400px]:flex-row min-[400px]:gap-4">
+            <ul className="mt-2 flex flex-col gap-1 text-[12px] text-ink-3 min-[400px]:flex-row min-[400px]:gap-4">
               <li className="flex items-center gap-1.5">
                 <span className="h-[2px] w-4 rounded bg-accent" aria-hidden /> Trend
               </li>
@@ -142,5 +142,8 @@ function buildSeries(p: ProgressOverviewDto | null): { trend: (number | null)[];
     trend.push(trendBy.get(d) ?? null);
     raw.push(rawBy.get(d) ?? null);
   }
-  return { trend, raw, from, to };
+  // Start the chart at the first day with a reading, so a short history doesn't leave an empty left third.
+  const first = trend.findIndex((t, i) => t !== null || raw[i] !== null);
+  if (first <= 0) return { trend, raw, from, to };
+  return { trend: trend.slice(first), raw: raw.slice(first), from: addDays(from, first), to };
 }

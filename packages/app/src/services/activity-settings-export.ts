@@ -414,6 +414,7 @@ const KNOWN_PREFS: Record<string, z.ZodType> = {
   'ui.mascot_enabled': z.boolean(),
   'units.fluid_unit': z.enum(['ml', 'fl oz']),
   'coach.default_mode': z.enum(COACH_MODES),
+  'agent.auto_execute_tier1': z.boolean(),
   'hydration.target_ml': HydrationTargetInput,
   'training.rest_timer_s': z.number().int().min(0).max(900),
   'training.rest_timer_default_s': z.number().int().min(15).max(600),

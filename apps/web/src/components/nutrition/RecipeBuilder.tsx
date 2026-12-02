@@ -555,8 +555,8 @@ function YieldCard({ title, values, highlight = false }: { title: string; values
     fat_g: { name: 'Fat', tone: 'text-gold-ink font-semibold' },
   };
   return (
-    <div className={cx('min-w-0 rounded-2xl border p-3.5', highlight ? 'border-accent/30 bg-accent-soft/70' : 'border-line bg-surface/65')}>
-      <p className="eyebrow !text-[10px]">{title}</p>
+    <div className={cx('min-w-0 border-l-2 py-3 pl-3.5 pr-3', highlight ? 'border-accent bg-accent-soft/55' : 'border-line-strong bg-surface/45')}>
+      <p className={cx('eyebrow !text-[10px]', highlight && '!text-accent-ink')}>{title}</p>
       <dl className="mt-2 space-y-1.5">
         {KEYS.map((k) => (
           <div key={k} className="flex items-baseline justify-between gap-2 text-[13px]">

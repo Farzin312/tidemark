@@ -215,7 +215,7 @@ export function BulkSets({
 
   return (
     <div>
-      <div className="-mx-1 overflow-x-auto px-1 pb-1">
+      <div className="-mx-1 no-scrollbar overflow-x-auto px-1 pb-1">
         <Segmented
           label="Bulk tool"
           value={tab}
@@ -348,9 +348,9 @@ export function FinishPanel({ session, units, onDone }: { session: WorkoutSessio
   const prs = session.summary.pr_count;
   return (
     <div>
-      <p className="rounded-xl border border-line bg-surface px-4 py-3 text-[14px] leading-relaxed text-ink-2">
+      <p className="border-l-2 border-coral pl-3 text-[14px] leading-relaxed text-ink-2">
         <span className="num font-semibold text-ink">{session.summary.set_count}</span> set{session.summary.set_count === 1 ? '' : 's'} · <span className="num font-semibold text-ink">{formatVolume(session.summary.volume_kg, units)}</span> ·{' '}
-        <span className="num font-semibold text-ink">{prs}</span> PR{prs === 1 ? '' : 's'}. Finishing advances your cycle.
+        <span className="num font-semibold text-gold-ink">{prs}</span> PR{prs === 1 ? '' : 's'}. Finishing advances your cycle.
       </p>
       <div className="mt-4">
         <span className="label">Session RPE · optional</span>

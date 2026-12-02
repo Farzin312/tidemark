@@ -7,7 +7,7 @@
  * item rows are active and restores entry fields, and every step appends a `meal_entry_revisions` row.
  */
 import { z } from 'zod/v4';
-import type { MacroTargetsDto, MealEntryDto, MealSlot, NutrientTotals, NutritionDayDto, PrepState, UndoRef, Warning } from '@cadence/contracts';
+import type { MacroRemainingDto, MacroTargetsDto, MealEntryDto, MealSlot, NutrientTotals, NutritionDayDto, PrepState, UndoRef, Warning } from '@cadence/contracts';
 import { MEAL_SLOTS, PREP_STATES } from '@cadence/contracts';
 import type { UserTx } from '@cadence/db';
 import type { ActorContext } from '../core';
@@ -1197,14 +1197,26 @@ export async function getNutritionDay(tx: UserTx, date: string): Promise<Nutriti
   };
 }
 
-export function remainingMacros(totals: NutrientTotals, targets: MacroTargetsDto | null): { energy_kcal: number | null; protein_g: number | null; carbohydrate_g: number | null; fat_g: number | null } {
-  const r = (t: number | null | undefined, v: number | null | undefined, dp: number): number | null =>
-    t === null || t === undefined || v === null || v === undefined ? null : round(t - v, dp);
+export function remainingMacros(totals: NutrientTotals, targets: MacroTargetsDto | null): MacroRemainingDto {
+  const remaining = (code: keyof MacroRemainingDto, dp: number): number | null => {
+    const target = targets?.[code];
+    if (target == null) return null;
+    const coverage = totals.coverage?.[code];
+    let consumed = totals[code];
+    if (coverage && coverage.known_count + coverage.estimated_count > 0) {
+      const known = coverage.known_sum ?? consumed;
+      const estimated = coverage.estimated_count > 0 ? coverage.estimated_sum ?? totals.estimated_totals?.[code] : null;
+      consumed = estimated == null ? known : (known ?? 0) + estimated;
+    } else if (coverage?.unknown_count) {
+      consumed = null;
+    }
+    return consumed == null ? null : round(target - consumed, dp);
+  };
   return {
-    energy_kcal: r(targets?.energy_kcal, totals.energy_kcal, 0),
-    protein_g: r(targets?.protein_g, totals.protein_g, 1),
-    carbohydrate_g: r(targets?.carbohydrate_g, totals.carbohydrate_g, 1),
-    fat_g: r(targets?.fat_g, totals.fat_g, 1),
+    energy_kcal: remaining('energy_kcal', 0),
+    protein_g: remaining('protein_g', 1),
+    carbohydrate_g: remaining('carbohydrate_g', 1),
+    fat_g: remaining('fat_g', 1),
   };
 }
 

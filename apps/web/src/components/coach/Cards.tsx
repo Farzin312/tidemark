@@ -44,7 +44,7 @@ export function EngineBadge({ engine, result }: { engine: EngineInfo; result?: C
       ? `${engine.model.provider_label} · ${engine.model.data_egress === 'local_network' ? 'stays on your network' : 'remote provider'}`
       : 'Your connected model';
   return (
-    <span className="inline-flex h-6 max-w-full items-center gap-1.5 rounded-full border border-line/80 px-2 text-[11px] font-medium text-ink-3" data-tip={tip} data-tip-align="left">
+    <span className="inline-flex h-6 max-w-full items-center gap-1.5 rounded-full border border-line/80 px-2 text-[12px] font-medium text-ink-3" data-tip={tip} data-tip-align="left">
       {local ? <IconSpark size={12} tone="accent" className="shrink-0" /> : <Cpu size={11} className="shrink-0 text-accent-ink" aria-hidden />}
       <span className={cx('truncate', !local && 'num text-ink-2')}>{engineLabel(engine, result)}</span>
     </span>
@@ -58,7 +58,7 @@ export function UndoButton({ undo, onDone, label = 'Undo' }: { undo: NonNullable
   if (state === 'done') return <span className="shrink-0 text-[12px] font-medium text-ink-3">Reverted</span>;
   return (
     <span className="inline-flex shrink-0 items-center gap-2">
-      {state !== 'idle' && state !== 'busy' ? <span className="text-[11.5px] text-err">{state}</span> : null}
+      {state !== 'idle' && state !== 'busy' ? <span className="text-[12px] text-err">{state}</span> : null}
       <button
         type="button"
         className="btn btn-quiet btn-sm !min-h-8 !px-2.5 text-ink-2"
@@ -111,7 +111,7 @@ function TurnDetails({ result, engine }: { result: CommandResultDto; engine: Eng
   const cost = result.cost ?? null;
   const tokens = cost && (cost.input_tokens !== null || cost.output_tokens !== null) ? (cost.input_tokens ?? 0) + (cost.output_tokens ?? 0) : null;
   return (
-    <details className="group mt-1.5 text-[11px] text-ink-3">
+    <details className="group mt-1.5 text-[12px] text-ink-3">
       <summary className="inline-flex min-h-7 cursor-pointer list-none items-center gap-1 rounded-md transition-colors hover:text-ink-2 [&::-webkit-details-marker]:hidden">
         <ChevronRight size={11} className="transition-transform duration-150 group-open:rotate-90" aria-hidden />
         Details
@@ -616,7 +616,7 @@ function PendingChange({ pending, message, runId, onResolved }: {
     <AccentStrip tone={expired ? 'line' : 'attn'}>
       <div className="flex items-center justify-between gap-3">
         <span className={cx('eyebrow', !expired && '!text-attn')}>Review change</span>
-        <span className="num text-[11px] text-ink-3" role="timer">
+        <span className="num text-[12px] text-ink-3" role="timer">
           {expired ? 'Expired' : `${remaining}s`}
         </span>
       </div>
@@ -812,7 +812,7 @@ export function RevisionDiffCard({ spec, result }: { spec: DiffSpec; result: Com
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <PrepToggle value={prep} onChange={setPrep} />
-        <span className="min-w-0 truncate text-[11.5px] text-ink-3">
+        <span className="min-w-0 truncate text-[12px] text-ink-3">
           {state === 'loading' ? 'Matching…' : state === 'none' ? 'No match — macros unknown' : food ? `${food.name} · ${food.preparation_state}` : ''}
         </span>
         {result.undo ? (
@@ -835,9 +835,9 @@ function DiffColumn({ title, qty, unit, macros }: { title: string; qty: number |
       </p>
       <p className="mt-1 text-[22px] font-semibold leading-none text-ink">
         <Num value={energyValue(macros.energy_kcal, units)} />
-        <span className="ml-1 text-[11px] font-medium text-ink-3">{units.energy_unit}</span>
+        <span className="ml-1 text-[12px] font-medium text-ink-3">{units.energy_unit}</span>
       </p>
-      <p className="mt-1.5 flex gap-2.5 text-[11.5px] text-ink-2">
+      <p className="mt-1.5 flex gap-2.5 text-[12px] text-ink-2">
         <span>
           P <Num value={macros.protein_g} decimals={1} />
         </span>

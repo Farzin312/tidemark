@@ -87,8 +87,8 @@ export function SetupClient({ initialStatus, token: linkToken, email: linkEmail 
     return (
       <AuthFrame env={status.env}>
         <h2 className="display text-[28px] text-ink sm:text-[32px]">Registration closed</h2>
-        <p className="mt-2 text-[14px] text-ink-3">This server isn&apos;t accepting new accounts.</p>
-        <Link href="/login" className="btn btn-ink btn-lg mt-6 w-full">
+        <p className="mt-2 text-[14px] text-ink-2">This server isn&apos;t accepting new accounts.</p>
+        <Link href="/login" className="btn btn-primary btn-lg mt-6 w-full">
           Sign in
         </Link>
       </AuthFrame>
@@ -101,10 +101,10 @@ export function SetupClient({ initialStatus, token: linkToken, email: linkEmail 
   return (
     <AuthFrame env={status.env}>
       <div className="flex items-center gap-3">
-        <TideAvatar stage="rookie" mood="encouraging" size={44} className="shrink-0" />
+        <TideAvatar stage="rookie" mood="encouraging" size={48} className="shrink-0" />
         <h2 className="display min-w-0 text-[26px] leading-[1.05] text-ink sm:text-[30px]">{invite ? 'Join with an invite' : 'Create owner account'}</h2>
       </div>
-      <p className="mt-3 text-[14px] leading-snug text-ink-3">
+      <p className="mt-3 text-[14px] leading-snug text-ink-2">
         {invite ? (inviteApplied ? 'Your invite is applied. Choose how you sign in.' : 'Enter the invite token shared by your administrator.') : 'The first account owns this instance.'}
       </p>
 
@@ -113,7 +113,7 @@ export function SetupClient({ initialStatus, token: linkToken, email: linkEmail 
           {inviteApplied ? (
             <p className="flex items-center justify-between gap-3 border-y border-line py-1.5 text-[13px] text-ink-2">
               <span className="inline-flex items-center gap-2 font-medium text-ink">
-                <Check size={14} strokeWidth={2.6} className="text-ok" aria-hidden /> Invite applied
+                <Check size={14} strokeWidth={2.6} className="text-accent" aria-hidden /> Invite applied
               </span>
               <button type="button" className={quietLink} onClick={() => setEditToken(true)}>
                 Use a different token
@@ -166,7 +166,7 @@ export function SetupClient({ initialStatus, token: linkToken, email: linkEmail 
         <Field
           label="Password"
           hint={
-            <span className={cx('inline-flex items-center gap-1.5', longEnough && 'text-ok')}>
+            <span className={cx('inline-flex items-center gap-1.5', longEnough && 'text-accent-ink')}>
               {longEnough ? <Check size={12} strokeWidth={3} aria-hidden /> : null}
               <span>
                 <span className="num">{password.length}</span> / <span className="num">{MIN_PASSWORD}</span> characters

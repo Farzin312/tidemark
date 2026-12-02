@@ -12,6 +12,19 @@ const SLEEVE_X = 214;
 const CY = 62;
 const FULL_H = 96;
 
+// Large plates share a finish across the two racks. Smaller change plates use a neutral face.
+const PLATE_TONES: Record<PlateUnit, Partial<Record<number, string>>> = {
+  kg: { 25: 'coral', 20: 'accent', 15: 'gold', 10: 'violet', 5: 'cobalt' },
+  lb: { 45: 'coral', 35: 'accent', 25: 'gold', 10: 'cobalt' },
+};
+
+function plateFinish(plate: Plate) {
+  const tone = PLATE_TONES[plate.unit][plate.value];
+  return tone
+    ? { face: `var(--${tone}-ink)`, label: `var(--${tone}-soft)` }
+    : { face: 'var(--ink-2)', label: 'var(--bg)' };
+}
+
 function totalOf(plates: readonly Plate[], bar: BarKind): number {
   return BARS[bar].kg + 2 * plates.reduce((s, p) => s + p.kg, 0);
 }
@@ -28,8 +41,7 @@ export function plateButtonLabel(loadKg: number | null, unit: PlateUnit): string
 
 /**
  * Barbell plate calculator, opened on demand for barbell-type lifts (or from the session Tools menu). The
- * rack follows the lifter's load unit: 25/20/15/10/5/2.5/1.25 kg or 45/35/25/10/5/2.5 lb, in the calibrated
- * matte finishes from `training-math`. Tap a plate on the rack to slide a pair on; tap one on a sleeve to pull
+ * rack follows the lifter's load unit: 25/20/15/10/5/2.5/1.25 kg or 45/35/25/10/5/2.5 lb, in theme-aware matte finishes. Tap a plate on the rack to slide a pair on; tap one on a sleeve to pull
  * that pair off.
  */
 export function PlateLoader({
@@ -115,7 +127,7 @@ export function PlateLoader({
       </div>
 
       {/* the bar */}
-      <svg viewBox="0 0 520 124" className="mt-4 block w-full rounded-xl border border-line bg-surface" role="group" aria-label={`Barbell loaded to ${shown(total, unit)} ${unit}. ${plates.length} plate${plates.length === 1 ? '' : 's'} per side.`}>
+      <svg viewBox="0 0 520 124" className="mt-4 block w-full rounded-xl bg-surface" role="group" aria-label={`Barbell loaded to ${shown(total, unit)} ${unit}. ${plates.length} plate${plates.length === 1 ? '' : 's'} per side.`}>
         <rect x={150} y={CY - 3.5} width={220} height={7} rx={2} fill="var(--ink-3)" />
         <rect x={10} y={CY - 6} width={140} height={12} rx={3} fill="var(--line-strong)" opacity={0.85} />
         <rect x={370} y={CY - 6} width={140} height={12} rx={3} fill="var(--line-strong)" opacity={0.85} />
@@ -127,6 +139,7 @@ export function PlateLoader({
         {placed.map(({ p, i, x }) => {
           const h = FULL_H * p.h;
           const face = `${plateLabel(p)} ${p.unit}`;
+          const finish = plateFinish(p);
           const onKey = (e: KeyboardEvent) => {
             if (e.key === 'Enter' || e.key === ' ' || e.key === 'Backspace' || e.key === 'Delete') {
               e.preventDefault();
@@ -136,8 +149,8 @@ export function PlateLoader({
           return (
             <g key={`${i}-${p.value}`} className="plate-in" style={{ animationDelay: `${i * 22}ms`, animationDuration: '220ms' }}>
               <g role="button" tabIndex={0} aria-label={`Remove the ${face} pair`} onClick={() => removeAt(i)} onKeyDown={onKey} className="cursor-pointer outline-none [&:focus-visible>rect]:stroke-[var(--ink)] [&:hover>rect]:brightness-110">
-                <title>{`${face} · ${p.name} — tap to remove`}</title>
-                <rect x={SLEEVE_X + 166 + x} y={CY - h / 2} width={p.w} height={h} rx={3} fill={p.color} stroke="rgb(0 0 0 / 0.35)" strokeWidth={1} />
+                <title>{`${face} — tap to remove`}</title>
+                <rect x={SLEEVE_X + 166 + x} y={CY - h / 2} width={p.w} height={h} rx={3} fill={finish.face} stroke="var(--line-strong)" strokeWidth={1} />
                 {p.w >= 14 ? (
                   <text
                     x={SLEEVE_X + 166 + x + p.w / 2}
@@ -147,7 +160,7 @@ export function PlateLoader({
                     fontSize={9.5}
                     fontWeight={700}
                     fontFamily="var(--font-mono)"
-                    fill={p.ink}
+                    fill={finish.label}
                     transform={`rotate(-90 ${SLEEVE_X + 166 + x + p.w / 2} ${CY})`}
                   >
                     {plateLabel(p)}
@@ -155,7 +168,7 @@ export function PlateLoader({
                 ) : null}
               </g>
               <g aria-hidden onClick={() => removeAt(i)} className="cursor-pointer [&:hover>rect]:brightness-110">
-                <rect x={140 - x - p.w} y={CY - h / 2} width={p.w} height={h} rx={3} fill={p.color} stroke="rgb(0 0 0 / 0.35)" strokeWidth={1} />
+                <rect x={140 - x - p.w} y={CY - h / 2} width={p.w} height={h} rx={3} fill={finish.face} stroke="var(--line-strong)" strokeWidth={1} />
               </g>
             </g>
           );
@@ -173,6 +186,7 @@ export function PlateLoader({
           const d = 30 + p.h * 22;
           const full = plates.length >= MAX_PER_SIDE;
           const face = `${plateLabel(p)} ${p.unit}`;
+          const finish = plateFinish(p);
           return (
             <button
               key={`${p.unit}-${p.value}`}
@@ -183,7 +197,7 @@ export function PlateLoader({
               aria-label={`Add a ${face} pair`}
               title={`+${face} per side`}
             >
-              <span className="grid place-items-center rounded-full border border-black/25" style={{ width: d, height: d, background: p.color, color: p.ink }}>
+              <span className="grid place-items-center rounded-full border border-line-strong" style={{ width: d, height: d, background: finish.face, color: finish.label }}>
                 <span className="num text-[11px] font-bold">{plateLabel(p)}</span>
               </span>
             </button>

@@ -71,10 +71,10 @@ export function ExportPanel() {
       </div>
       {bad ? <p className="mt-2 text-[12px] text-err">“From” is after “To”.</p> : null}
 
-      <ul className="mt-5 grid gap-2 sm:grid-cols-2">
+      <ul className="mt-5 grid border-t border-line sm:grid-cols-2 sm:gap-x-8">
         {KINDS.map((k) => (
-          <li key={k.kind} className="flex items-center gap-3 rounded-xl border border-line bg-surface px-3.5 py-3">
-            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-line bg-elevated">
+          <li key={k.kind} className="flex items-center gap-3 border-b border-line py-3">
+            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-surface">
               <k.icon size={18} tone={k.tone} />
             </span>
             <span className="min-w-0 flex-1">
@@ -185,11 +185,11 @@ export function OutboxInspector() {
               <span className={cx('chip', e.status === 'failed' ? 'chip-err' : 'chip-dashed')}>{e.status === 'failed' ? 'rejected' : 'queued'}</span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[13.5px] font-semibold text-ink">{e.label}</span>
-                <span className="num block truncate text-[11px] text-ink-3">
+                <span className="num block truncate text-[12px] text-ink-3">
                   {e.method} {e.path} · {fmtRelative(new Date(e.created_at).toISOString())}
                   {e.attempts > 0 ? ` · ${e.attempts} attempt${e.attempts === 1 ? '' : 's'}` : ''}
                 </span>
-                {e.last_error ? <span className="block text-[11.5px] leading-snug text-err">{e.last_error}</span> : null}
+                {e.last_error ? <span className="block text-[12px] leading-snug text-err">{e.last_error}</span> : null}
               </span>
               <button
                 type="button"
@@ -204,7 +204,7 @@ export function OutboxInspector() {
           ))}
         </ul>
       )}
-      <p className="num mt-3 text-[11px] text-ink-3">IndexedDB · {OUTBOX_DB}</p>
+      <p className="num mt-3 text-[12px] text-ink-3">IndexedDB · {OUTBOX_DB}</p>
     </div>
   );
 }

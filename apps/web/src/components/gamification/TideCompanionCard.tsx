@@ -30,57 +30,57 @@ export function TideCompanionCard({ summary, hideTrophyLink = false, compact = f
   const attributes = [
     { label: 'Strength', score: mascot.strength_score, tone: 'accent' },
     { label: 'Vitality', score: mascot.vitality_score, tone: 'cobalt' },
-    { label: 'Goal Momentum', score: mascot.goal_momentum, tone: 'gold' },
+    { label: 'Momentum', score: mascot.goal_momentum, tone: 'gold' },
   ] as const;
 
   return (
-    <section aria-label="Tide companion" className={cx('@container/companion rounded-3xl border border-line bg-elevated', compact ? 'p-4' : 'p-5 sm:p-6')}>
-      <div className="grid min-w-0 gap-5 @min-[41rem]/companion:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+    <section aria-label="Tide companion" className={cx('@container/companion', compact ? 'py-2' : 'rounded-3xl border border-line bg-elevated p-5 sm:p-7')}>
+      <div className="grid min-w-0 gap-5 @min-[43rem]/companion:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] @min-[43rem]/companion:gap-7">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="display text-[22px] leading-tight text-ink">Tide Companion</h2>
-            <span className="rounded-lg bg-accent-soft px-2 py-1 text-xs font-semibold text-accent-ink">Lv {level.level} · {level.rank_title}</span>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <h2 className={cx('display text-ink', compact ? 'text-[22px]' : 'text-2xl')}>Tide Companion</h2>
+            <span className="inline-flex items-center rounded-full bg-accent px-3 py-1 text-xs font-semibold text-on-accent">Lv {level.level} · {level.rank_title}</span>
           </div>
-          <div className="my-4 grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3">
+          <div className="my-5 grid grid-cols-[auto_minmax(0,1fr)] items-center gap-4">
             <TideMascot stage={mascot.stage} mood={mascot.mood} stance={mascot.training_stance}
-              badgeMedals={badges} interactive size={compact ? 88 : 108} ariaLabel="Cheer on Tide" />
-            <div>
+              badgeMedals={badges} interactive size={compact ? 88 : 116} ariaLabel="Cheer on Tide" />
+            <div className="min-w-0 max-w-md">
               {mascot.training_stance === 'lean_mass' && (
-                <span className="mb-1.5 inline-flex items-center gap-1 rounded-md bg-surface px-2 py-1 text-xs font-semibold text-ink-2">
+                <span className="mb-1.5 inline-flex items-center gap-1 text-xs font-semibold text-accent-ink">
                   <Dumbbell size={13} aria-hidden />Lean Mass Mode
                 </span>
               )}
               <p className="text-sm font-medium leading-snug text-ink">{mascot.caption}</p>
-              <p className="num mb-1.5 mt-3 text-xs text-ink-2">{level.xp_in_level} / {level.xp_for_next_level} XP</p>
-              <Meter label="Experience this level" value={level.xp_in_level} max={level.xp_for_next_level} height={5} />
+              <p className="num mb-1.5 mt-3 text-[13px] text-ink-2"><strong className="text-ink">{level.xp_in_level}</strong> / {level.xp_for_next_level} XP</p>
+              <Meter label="Experience this level" value={level.xp_in_level} max={level.xp_for_next_level} height={7} />
             </div>
           </div>
-          <dl className="grid grid-cols-3 gap-3 border-t border-line pt-3">
+          <dl className="grid grid-cols-3 gap-x-3 gap-y-1 border-t border-line pt-4">
             {attributes.map(({ label, score, tone }) => (
-              <div key={label} className="grid grid-rows-subgrid row-span-3 gap-y-1">
-                <dt className="text-xs font-medium text-ink-2">{label}</dt>
-                <dd className="num text-lg font-semibold text-ink">{score}<span className="text-[10px] font-normal text-ink-3">/100</span></dd>
-                <dd><Meter label={label} value={score} max={100} tone={tone} /></dd>
+              <div key={label} className="row-span-3 grid min-w-0 grid-rows-subgrid">
+                <dt className="text-[13px] font-medium leading-tight text-ink-2">{label}</dt>
+                <dd className="num kin text-3xl leading-none text-ink">{score}<span className="num ml-0.5 text-xs font-normal text-ink-2">/100</span></dd>
+                <dd className="mt-1"><Meter label={label} value={score} max={100} tone={tone} height={4} /></dd>
               </div>
             ))}
           </dl>
         </div>
-        <div className="min-w-0 self-center border-t border-line pt-4 @min-[41rem]/companion:border-l @min-[41rem]/companion:border-t-0 @min-[41rem]/companion:pl-5 @min-[41rem]/companion:pt-0">
+        <div className="min-w-0 border-t border-line pt-5 @min-[43rem]/companion:border-l @min-[43rem]/companion:border-t-0 @min-[43rem]/companion:pl-7 @min-[43rem]/companion:pt-0">
           <TideRings rings={rings} compact={compact} />
         </div>
       </div>
-      <footer className="mt-4 flex flex-wrap items-center gap-2 border-t border-line pt-3">
-        <span className="inline-flex items-center gap-1.5 rounded-lg bg-surface px-2 py-1.5 text-xs font-medium text-ink">
-          <Flame size={15} aria-hidden className="text-accent" />{streak.current_days}-day streak
+      <footer className="mt-5 flex flex-wrap items-center gap-2 border-t border-line pt-4">
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-coral-soft px-3 py-1.5 text-xs font-semibold text-coral-ink">
+          <Flame size={15} aria-hidden className="shrink-0 text-coral" />{streak.current_days}-day streak
         </span>
         {challenge && (
-          <span className="inline-flex items-center gap-1.5 rounded-lg bg-surface px-2 py-1.5 text-xs font-medium text-ink">
-            <CalendarDays size={15} aria-hidden className="text-cobalt" />{MONTHLY_TITLES[challenge.id]} · {challenge.value}/{challenge.threshold}
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-3 py-1.5 text-xs font-semibold text-accent-ink">
+            <CalendarDays size={15} aria-hidden className="shrink-0" />{MONTHLY_TITLES[challenge.id]} · {challenge.value}/{challenge.threshold}
           </span>
         )}
         {!hideTrophyLink && (
-          <Link href="/progress?tab=awards" className="link-target inline-flex min-h-11 items-center gap-1.5 rounded-md text-xs font-semibold text-accent-ink @min-[41rem]/companion:ml-auto">
-            <Trophy size={15} aria-hidden />View Trophy Room &amp; Monthly Medals<ArrowUpRight size={14} aria-hidden />
+          <Link href="/progress?tab=awards" className="inline-flex min-h-11 items-center gap-1.5 rounded-md text-sm font-semibold text-accent-ink underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-accent @min-[43rem]/companion:ml-auto">
+            <Trophy size={16} aria-hidden />Trophy Room<ArrowUpRight size={15} aria-hidden />
           </Link>
         )}
       </footer>

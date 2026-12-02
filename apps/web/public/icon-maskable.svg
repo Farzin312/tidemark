@@ -1,22 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
-  <defs>
-    <clipPath id="tile"><rect width="512" height="512" rx="0"/></clipPath>
-  </defs>
-  <!-- Flat harbour-teal tile -->
-  <rect width="512" height="512" rx="0" fill="#0D7A6F"/>
-  <g clip-path="url(#tile)">
-    <!-- Far swell -->
-    <path d="M-64 330 q64 -40 128 0 t128 0 t128 0 t128 0 t128 0 V512 H-64 Z" fill="#0A6258"/>
-    <!-- High-water gauge: the coral tick is the mark the tide has reached -->
-    <rect x="40" y="246" width="30" height="10" rx="5" fill="#F7FAFA" fill-opacity="0.5"/>
-    <rect x="40" y="286" width="30" height="10" rx="5" fill="#F7FAFA" fill-opacity="0.5"/>
-    <rect x="40" y="326" width="56" height="14" rx="7" fill="#FB714E"/>
-    <!-- Tide, the coastal otter -->
-    <g transform="translate(256 256) scale(0.8) translate(-256 -256)">
-      <g transform="translate(-110 -30) scale(3.05)"><g><path d="M91,135 C91,125 98,120 107,120 L133,120 C142,120 149,125 149,135 C147,156 143,164 143,180 C143,190 136,194 129,194 L111,194 C104,194 97,190 97,180 C97,164 93,156 91,135 Z" fill="#8E5B3A"></path><path d="M105,121 L135,121 C140,140 136,168 130,187 L110,187 C104,168 100,140 105,121 Z" fill="#F7E8D0"></path></g><g><path d="M74,62 C70,50 78,42 88,45 C94,47 97,53 96,60 Z" fill="#6F4329"></path><path d="M79,59 C77,52 81,48 87,50 C90,52 91,55 90,59 Z" fill="#FF8D6B" fill-opacity="0.85"></path><g transform="translate(240 0) scale(-1 1)"><path d="M74,62 C70,50 78,42 88,45 C94,47 97,53 96,60 Z" fill="#6F4329"></path><path d="M79,59 C77,52 81,48 87,50 C90,52 91,55 90,59 Z" fill="#FF8D6B" fill-opacity="0.85"></path></g><path d="M75,86 C75,57 95,42 120,42 C145,42 165,57 165,86 C165,108 147,119 120,119 C93,119 75,108 75,86 Z" fill="#8E5B3A"></path><path d="M165,86 C165,108 147,119 120,119 C142,114 157,103 160,80 C163,82 165,84 165,86 Z" fill="#6F4329"></path><path d="M82,74 C86,56 102,46 120,46 C106,52 96,62 91,77 Z" fill="#AD7750"></path><path d="M92,100 C92,89 104,84.5 120,84.5 C136,84.5 148,89 148,100 C148,111 136,116.5 120,116.5 C104,116.5 92,111 92,100 Z" fill="#F7E8D0"></path><path d="M148,100 C148,111 136,116.5 120,116.5 C133,113.5 142,108 144,97 C147,98 148,99 148,100 Z" fill="#E4CCA5"></path><path d="M96,99 L71,94 M96,103 L69,104 M97,107 L73,115" stroke="#C39468" stroke-width="1.7" stroke-linecap="round" fill="none"></path><g transform="translate(240 0) scale(-1 1)"><path d="M96,99 L71,94 M96,103 L69,104 M97,107 L73,115" stroke="#C39468" stroke-width="1.7" stroke-linecap="round" fill="none"></path></g><g><ellipse cx="103.5" cy="80" rx="5.4" ry="6.8" fill="#1E1411"></ellipse><g transform="translate(240 0) scale(-1 1)"><ellipse cx="103.5" cy="80" rx="5.4" ry="6.8" fill="#1E1411"></ellipse></g><ellipse cx="101.6" cy="77.4" rx="1.9" ry="2.2" fill="#FFFFFF"></ellipse><ellipse cx="134.6" cy="77.4" rx="1.9" ry="2.2" fill="#FFFFFF"></ellipse></g><path d="M111.5,88 Q120,83.5 128.5,88 Q128.5,94.5 120,97.5 Q111.5,94.5 111.5,88 Z" fill="#1E1411"></path><path d="M115.5,88.4 q4.5,-2 8,-0.4" fill="none" stroke="#FFFFFF" stroke-opacity="0.4" stroke-width="1.5" stroke-linecap="round"></path><path d="M120,97.5 V101 M120,101 Q115.5,107.5 109,103.5 M120,101 Q124.5,107.5 131,103.5" fill="none" stroke="#1E1411" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"></path><g><g><polygon points="160,66 186,56 182,68 167,73" fill="#B53D1E"></polygon><polygon points="160,70 181,80 174,87 162,77" fill="#E4572E"></polygon><polygon points="157,63 166,65 165,75 156,73" fill="#B53D1E"></polygon></g><path d="M77,74 Q120,55 163,74 L161.5,62.5 Q120,43.5 78.5,62.5 Z" fill="#E4572E"></path><path d="M81,63.5 Q120,45.5 159,63.5" fill="none" stroke="#FF8D6B" stroke-width="2.2" stroke-linecap="round"></path></g></g></g>
-    </g>
-    <!-- High-water crest -->
-    <path d="M-32 384 q64 -46 128 0 t128 0 t128 0 t128 0 t128 0 V512 H-32 Z" fill="#2DD4BF"/>
-    <path d="M-96 440 q64 -40 128 0 t128 0 t128 0 t128 0 t128 0 V512 H-96 Z" fill="#F7FAFA"/>
+  <!-- Full-bleed midnight navy; the fox, crest and tick sit inside the 80% maskable safe zone -->
+  <rect width="512" height="512" fill="#0B0E18"/>
+  <!-- Tide, the athletic fox: one geometric head, flat fills only -->
+  <g stroke-linejoin="round" transform="translate(256 226) scale(0.72) translate(-256 -216)">
+    <path d="M100 60 L200 150 H312 L412 60 L428 228 L366 310 L256 372 L146 310 L84 228 Z" fill="#FF4F28" stroke="#FF4F28" stroke-width="18"/>
+    <path d="M124 104 L182 158 L114 196 Z" fill="#FBBF24" stroke="#FBBF24" stroke-width="10"/>
+    <path d="M388 104 L330 158 L398 196 Z" fill="#FBBF24" stroke="#FBBF24" stroke-width="10"/>
+    <path d="M84 228 L190 248 L256 300 L322 248 L428 228 L366 310 L256 372 L146 310 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="18"/>
+    <ellipse cx="196" cy="222" rx="21" ry="27" transform="rotate(-14 196 222)" fill="#111420"/>
+    <ellipse cx="316" cy="222" rx="21" ry="27" transform="rotate(14 316 222)" fill="#111420"/>
+    <circle cx="189" cy="211" r="7" fill="#FFFFFF"/>
+    <circle cx="309" cy="211" r="7" fill="#FFFFFF"/>
+    <path d="M232 326 H280 L256 352 Z" fill="#111420" stroke="#111420" stroke-width="12"/>
   </g>
+  <!-- Electric cobalt tide rising over the chin -->
+  <path d="M-64 362 q64 -34 128 0 t128 0 t128 0 t128 0 t128 0 V512 H-64 Z" fill="#2563EB"/>
+  <path d="M-128 402 q64 -30 128 0 t128 0 t128 0 t128 0 t128 0 V512 H-128 Z" fill="#1E40AF"/>
+  <path d="M-64 362 q64 -34 128 0 t128 0 t128 0 t128 0 t128 0" stroke="#FFFFFF" stroke-width="11" stroke-linecap="round"/>
+  <!-- Datum tick: the mark the tide has reached -->
+  <rect x="204" y="414" width="104" height="22" rx="11" fill="#FF4F28"/>
 </svg>

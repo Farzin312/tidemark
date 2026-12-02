@@ -16,8 +16,8 @@ const geistMono = Geist_Mono({ subsets: ['latin'], variable: '--font-geist-mono'
  */
 const barlow = Barlow_Condensed({ subsets: ['latin'], weight: ['600', '700'], variable: '--font-barlow', display: 'swap' });
 
-const DESCRIPTION = 'Fuel, train and rise with the tide. Tidemark is a self-hosted, AI-native fitness instrument for nutrition, training and body trends, with Tide the otter keeping you company.';
-const OG_IMAGE = { url: '/og-image.png', width: 1200, height: 630, type: 'image/png', alt: 'Tide the otter standing beside the Tidemark wordmark and the line: Fuel. Train. Rise with the tide.' };
+const DESCRIPTION = 'Fuel, train and rise with the tide. Tidemark is a self-hosted, AI-native fitness instrument for nutrition, training and body trends, with Tide, your training companion, keeping you company.';
+const OG_IMAGE = { url: '/og-image.png', width: 1200, height: 630, type: 'image/png', alt: 'Tide, your training companion: an athletic cartoon fox curling a dumbbell beside the Tidemark wordmark and the line: Fuel. Train. Rise with the tide.' };
 
 /**
  * Absolute origin for OpenGraph and Twitter image URLs, from the deployment's `CADENCE_PUBLIC_URL`. Only a
@@ -79,8 +79,8 @@ export const viewport: Viewport = {
   viewportFit: 'cover',
   /* Media-aware so the browser chrome matches before JS runs; the boot script then pins it to the saved theme. */
   themeColor: [
-    { media: '(prefers-color-scheme: light)', color: '#F7FAFA' },
-    { media: '(prefers-color-scheme: dark)', color: '#0B1315' },
+    { media: '(prefers-color-scheme: light)', color: '#F5F7FC' },
+    { media: '(prefers-color-scheme: dark)', color: '#0B0E18' },
   ],
 };
 

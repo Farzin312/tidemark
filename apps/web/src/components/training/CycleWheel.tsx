@@ -94,12 +94,11 @@ export function CycleWheel({
                   className="arc-draw"
                   d={dPath}
                   fill="none"
-                  stroke="var(--cobalt)"
+                  stroke="var(--accent)"
                   strokeWidth={isPicked ? 19 : 14}
                   strokeLinecap="butt"
                   strokeDasharray={`${len} ${len}`}
                   strokeDashoffset={0}
-                  opacity={0.82}
                   style={{ ['--len' as string]: len, animationDelay: `${i * 55}ms` } as CSSProperties}
                 />
               ) : null}
@@ -109,7 +108,7 @@ export function CycleWheel({
                     className="arc-draw"
                     d={dPath}
                     fill="none"
-                    stroke="var(--accent)"
+                    stroke="var(--coral)"
                     strokeWidth={isPicked ? 19 : 14}
                     strokeLinecap="butt"
                     strokeDasharray={`${len} ${len}`}
@@ -117,7 +116,7 @@ export function CycleWheel({
                     style={{ ['--len' as string]: len, animationDelay: `${i * 55}ms` } as CSSProperties}
                   />
                   <path d="m-4 -4 5 4 -5 4" transform={`translate(${mid.x} ${mid.y}) rotate(${midAngle})`}
-                    fill="none" stroke="var(--on-accent)" strokeWidth={2.5} strokeLinejoin="round" />
+                    fill="none" stroke="var(--bg)" strokeWidth={2.5} strokeLinejoin="round" />
                 </>
               ) : null}
               <text
@@ -127,7 +126,7 @@ export function CycleWheel({
                 dominantBaseline="central"
                 fontSize={11}
                 fontFamily="var(--font-mono)"
-                fill={isNext ? 'var(--accent-ink)' : isPicked ? 'var(--ink)' : 'var(--ink-3)'}
+                fill={isNext ? 'var(--coral-ink)' : isPicked ? 'var(--ink)' : 'var(--ink-3)'}
                 fontWeight={isNext || isPicked ? 700 : 500}
               >
                 {d.position}

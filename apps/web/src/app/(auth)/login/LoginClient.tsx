@@ -81,10 +81,10 @@ export function LoginClient({ initialStatus, next: rawNext, oauthError }: { init
   return (
     <AuthFrame env={status.env}>
       <div className="flex items-center gap-3">
-        <TideAvatar stage="steady" mood="idle" size={44} className="shrink-0" />
+        <TideAvatar stage="steady" mood="encouraging" size={48} className="shrink-0" />
         <div className="min-w-0">
           <h2 className="display text-[28px] leading-none text-ink sm:text-[32px]">Sign in</h2>
-          <p className="mt-1.5 text-[13px] text-ink-3">Welcome back. Tide kept your log.</p>
+          <p className="mt-1.5 text-[13.5px] text-ink-2">Welcome back. Tide kept your log warm.</p>
         </div>
       </div>
 
@@ -128,8 +128,8 @@ export function LoginClient({ initialStatus, next: rawNext, oauthError }: { init
               <InlineError error={error} />
             )
           ) : null}
-          {/* Disabled (empty form) it reads as a flat surface with a hairline: see `.btn-ink:disabled`. */}
-          <button type="submit" className="btn btn-ink btn-lg w-full" disabled={busy !== null || !identifier.trim() || !password}>
+          {/* Electric Cobalt: the one unmistakable action. Disabled (empty form) it reads as a flat surface. */}
+          <button type="submit" className="btn btn-primary btn-lg w-full" disabled={busy !== null || !identifier.trim() || !password}>
             {busy === 'login' ? <Loader2 size={16} className="animate-spin" aria-hidden /> : null} Sign in
           </button>
         </form>

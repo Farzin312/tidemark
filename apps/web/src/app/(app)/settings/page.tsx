@@ -23,7 +23,7 @@ import {
 } from '../../../lib/client/units';
 import { AccountSecurity, InstallPanel, InvitesPanel, MembersPanel, Row } from '../../../components/settings/Account';
 import { ACTIVITY_LEVELS, cmToFtIn, ftInToCm } from '../../../components/settings/coach-profile';
-import { CoachProfilePanel, RerunOnboarding } from '../../../components/settings/CoachProfile';
+import { CoachProfilePanel, Pills, RerunOnboarding } from '../../../components/settings/CoachProfile';
 import { AiPermissionsPanel, McpConnect, McpPanel, ModelsPanel, Switch } from '../../../components/settings/Connections';
 import { ExportPanel, OutboxInspector } from '../../../components/settings/DataPanels';
 import { TideAvatar } from '../../../components/mascot/TideMascot';
@@ -255,7 +255,7 @@ export default function SettingsPage() {
             </header>
 
             {/* Profile and Coaching stay mounted across switches so unsaved form edits are preserved. */}
-            <div role="region" aria-label="Profile & Units" hidden={active !== 'profile'} className="animate-enter min-w-0 space-y-5">
+            <div role="region" aria-label="Profile & Units" hidden={active !== 'profile'} className="animate-enter min-w-0 space-y-2">
               <TidePreview tide={tide.data} loading={tide.loading} mascotOn={data.preferences['ui.mascot_enabled'] !== false} displayName={data.profile.display_name} onboarded={data.profile.onboarding_completed_at ?? null} />
               <Group title="Profile" sub="Who you are, and the inputs behind your starting energy estimate.">
                 <ProfileForm key={`${data.account.user_id}:${data.profile.length_unit}`} profile={data.profile} busy={isSaving('profile')} onSave={(patch) => save('profile', patch, 'Profile saved', 'profile')} />
@@ -268,12 +268,12 @@ export default function SettingsPage() {
               >
                 <UnitsPanel profile={data.profile} preferences={data.preferences} units={units} saving={saving} onSave={(key, patch, label) => save(key, patch, label, 'units')} />
               </Group>
-              <Group id="onboarding" title="Setup guide" aside={<OnboardingStatus completedAt={data.profile.onboarding_completed_at ?? null} />}>
+              <Group id="onboarding" title="Guided Setup & Quick Jump" sub="Adjust any step of your setup in one tap." aside={<OnboardingStatus completedAt={data.profile.onboarding_completed_at ?? null} />}>
                 <RerunOnboarding />
               </Group>
             </div>
 
-            <div role="region" aria-label="Coaching Profile" hidden={active !== 'coach'} className="animate-enter min-w-0 space-y-5">
+            <div role="region" aria-label="Coaching Profile" hidden={active !== 'coach'} className="animate-enter min-w-0 space-y-2">
               <Group id="coaching-context" title="Coaching context" sub="What the Coach knows about your goal, training and food. It reaches any model or assistant app you connect.">
                 <CoachProfilePanel preferences={data.preferences} busy={isSaving('coach_profile')} onSave={(patch) => save('coach_profile', patch, 'Coaching context saved', 'coach_profile')} />
               </Group>
@@ -288,7 +288,7 @@ export default function SettingsPage() {
             </div>
 
             {active !== 'profile' && active !== 'coach' ? (
-              <div role="region" aria-label={activeMeta.label} key={active} className="animate-enter min-w-0 space-y-5">
+              <div role="region" aria-label={activeMeta.label} key={active} className="animate-enter min-w-0 space-y-2">
                 {active === 'appearance' ? (
                   <AppearancePanel
                     preferences={data.preferences}
@@ -301,7 +301,7 @@ export default function SettingsPage() {
 
                 {active === 'models' ? (
                   <>
-                    <p className="flex items-start gap-2.5 rounded-xl border border-line bg-surface px-4 py-3 text-[13px] leading-snug text-ink-2">
+                    <p className="flex items-start gap-2.5 rounded-r-xl border-l-2 border-accent bg-surface/55 px-4 py-3 text-[13px] leading-snug text-ink-2">
                       <ShieldCheck size={16} className="mt-px shrink-0 text-ok" aria-hidden />
                       <span>
                         <strong className="font-semibold text-ink">100% manual &amp; local by default.</strong> Every meal, set, workout, cardio session, measurement and local calculator works with zero AI models connected. Adding a model is optional.
@@ -402,14 +402,17 @@ function AutoSaveStatus({ busy, saved, idleLabel = 'Auto-saves' }: { busy: boole
   );
 }
 
-/** One titled group inside a category: a tactile elevated card. Cards never nest. */
+/**
+ * One titled group inside a category: a frameless `.band` on the open canvas (one hairline above, no box), so
+ * the tiles and wells inside it never sit card-in-card.
+ */
 function Group({ id, title, sub, aside, children }: { id?: string; title: string; sub?: string; aside?: ReactNode; children: ReactNode }) {
   return (
-    <section id={id} aria-label={title} className="card min-w-0 scroll-mt-36 p-4 sm:p-6">
+    <section id={id} aria-label={title} className="band min-w-0 scroll-mt-36 !pb-2 !pt-6">
       <header className="mb-5 flex flex-wrap items-start justify-between gap-x-4 gap-y-1.5">
         <div className="min-w-0">
           <h3 className="text-[16px] font-semibold tracking-[-0.015em] text-ink">{title}</h3>
-          {sub ? <p className="mt-0.5 max-w-[62ch] text-[12.5px] leading-snug text-ink-3">{sub}</p> : null}
+          {sub ? <p className="mt-1 max-w-[62ch] text-[13px] leading-snug text-ink-3">{sub}</p> : null}
         </div>
         {aside ? <div className="shrink-0 pt-0.5">{aside}</div> : null}
       </header>
@@ -429,15 +432,18 @@ function OnboardingStatus({ completedAt }: { completedAt: string | null }) {
   );
 }
 
-/** Tide's preview pill at the top of Profile: who Tide is for you right now, and a link to the full story. */
+/**
+ * Tide's preview strip at the top of Profile: who Tide (the studio Fox/Shiba companion) is for you right now, and
+ * a link to the full story. Open type on the canvas, no box.
+ */
 function TidePreview({ tide, loading, mascotOn, displayName, onboarded }: { tide: GamificationSummaryDto | null; loading: boolean; mascotOn: boolean; displayName: string | null; onboarded: string | null }) {
   const level = tide?.level;
   return (
-    <div className="card flex min-w-0 items-center gap-3.5 p-3.5 sm:p-4">
-      {mascotOn ? <TideAvatar stage={tide?.mascot.stage ?? 'rookie'} mood={tide?.mascot.mood ?? 'idle'} size={52} className="shrink-0" /> : null}
+    <div className="flex min-w-0 items-center gap-4 pb-3">
+      {mascotOn ? <TideAvatar stage={tide?.mascot.stage ?? 'rookie'} mood={tide?.mascot.mood ?? 'idle'} size={56} className="shrink-0" /> : null}
       <div className="min-w-0 flex-1">
-        <p className="truncate text-[15px] font-semibold tracking-[-0.01em] text-ink">{displayName ?? 'Your profile'}</p>
-        <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-ink-3">
+        <p className="truncate text-[16px] font-semibold tracking-[-0.015em] text-ink">{displayName ?? 'Your profile'}</p>
+        <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-ink-3">
           {level ? (
             <>
               <span className="chip chip-accent">
@@ -450,6 +456,7 @@ function TidePreview({ tide, loading, mascotOn, displayName, onboarded }: { tide
           ) : null}
           {!onboarded ? <span className="text-attn">Setup guide still open</span> : null}
         </p>
+        {mascotOn ? <p className="mt-1 truncate text-[12px] text-ink-3">Tide, your Fox/Shiba training companion, levels up with every log.</p> : null}
       </div>
       <Link href="/progress" className="btn btn-sm tactile shrink-0">
         Tide <ChevronRight size={14} aria-hidden />
@@ -614,7 +621,7 @@ function ProfileForm({ profile, busy, onSave }: { profile: Profile; busy: boolea
                 }}
               />
             </span>
-            {heightBad ? <span className="mt-1 block text-[11.5px] text-err">1 ft 8 in – 8 ft 11 in.</span> : null}
+            {heightBad ? <span className="mt-1 block text-[12px] text-err">1 ft 8 in – 8 ft 11 in.</span> : null}
           </div>
         ) : (
           <Field label="Height (cm)" hint={heightBad ? <span className="text-err">50–272 cm.</span> : undefined} className="min-w-0">
@@ -653,33 +660,15 @@ function ProfileForm({ profile, busy, onSave }: { profile: Profile; busy: boolea
         </div>
         <div className="min-w-0">
           <span className="label">Baseline activity</span>
-          <select
-            className="input input-sm sm:hidden"
-            aria-label="Activity level"
-            value={activity ?? 'moderate'}
-            onChange={(e) => {
+          <Pills
+            label="Activity level"
+            options={ACTIVITY_LEVELS}
+            isOn={(v) => v === activity}
+            onPick={(v) => {
               setJustSaved(false);
-              setActivity(e.target.value as Profile['activity_level']);
+              setActivity(v);
             }}
-          >
-            {ACTIVITY_LEVELS.map((a) => (
-              <option key={a.value} value={a.value}>
-                {a.label}
-              </option>
-            ))}
-          </select>
-          <div className="hidden sm:block">
-            <Segmented
-              label="Activity level"
-              size="sm"
-              value={activity}
-              onChange={(v) => {
-                setJustSaved(false);
-                setActivity(v);
-              }}
-              options={ACTIVITY_LEVELS}
-            />
-          </div>
+          />
           <p className="mt-1.5 text-[12px] leading-snug text-ink-3">Starting prior until diary and scale data take over.</p>
         </div>
       </div>
@@ -1002,15 +991,18 @@ function UnitRow({ label, hint, children }: { label: string; hint?: string; chil
 type ThemeChoice = Theme | 'system';
 
 const THEMES: { value: ThemeChoice; label: string; note: string }[] = [
-  { value: 'light', label: 'Light', note: '#F7FAFA' },
-  { value: 'dark', label: 'Dark', note: '#0B1315' },
+  { value: 'light', label: 'Light', note: 'Bright studio canvas' },
+  { value: 'dark', label: 'Dark', note: 'Deep midnight canvas' },
   { value: 'system', label: 'System', note: 'Matches OS' },
 ];
 
-/** Flat swatches of each canvas: bg, card, ink line, teal accent and coral. Solid fills only. */
+/**
+ * Flat swatches of each canvas: bg, card, ink line, Electric Cobalt accent and Vibrant Tangerine. Solid fills only.
+ * These preview the *other* theme too, so they mirror the `globals.css` values instead of reading live tokens.
+ */
 const SWATCH = {
-  light: { bg: '#F7FAFA', card: '#FFFFFF', line: '#D5E2E1', ink: '#0F1F21', accent: '#0D7A6F', coral: '#D94E2A' },
-  dark: { bg: '#0B1315', card: '#121E21', line: '#223539', ink: '#F0F7F7', accent: '#2DD4BF', coral: '#FB714E' },
+  light: { bg: '#F5F7FC', card: '#FFFFFF', line: '#D7E0F0', ink: '#0F172A', accent: '#2563EB', coral: '#FF4F28' },
+  dark: { bg: '#0B0E18', card: '#131828', line: '#26314D', ink: '#F4F7FF', accent: '#4F8BFF', coral: '#FF6B47' },
 } as const;
 
 function ThemeSwatch({ theme }: { theme: Theme }) {
@@ -1098,7 +1090,7 @@ function AppearancePanel({
 
   return (
     <>
-      <Group id="theme" title="Visual theme" sub="Flat coastal palette in both themes: solid fills and AA contrast throughout." aside={<AutoSaveStatus busy={saving === 'ui_theme' || saving === 'ui_shell'} saved={savedGroup === 'appearance'} />}>
+      <Group id="theme" title="Visual theme" sub="Cobalt & Tangerine Pop in both themes: solid fills and AA contrast throughout." aside={<AutoSaveStatus busy={saving === 'ui_theme' || saving === 'ui_shell'} saved={savedGroup === 'appearance'} />}>
         <div role="radiogroup" aria-label="Theme" className="grid min-w-0 grid-cols-3 gap-2 sm:gap-3">
           {THEMES.map((t) => {
             const on = themeChoice === t.value;
@@ -1118,7 +1110,7 @@ function AppearancePanel({
                       <svg x={50} y={0} width={50} height={60} viewBox="50 0 50 60">
                         <ThemeSwatch theme="dark" />
                       </svg>
-                      <line x1={50} y1={0} x2={50} y2={60} stroke="#83A0A2" strokeWidth={1} />
+                      <line x1={50} y1={0} x2={50} y2={60} stroke="#8394B8" strokeWidth={1} />
                     </>
                   ) : (
                     <ThemeSwatch theme={t.value} />
@@ -1128,7 +1120,7 @@ function AppearancePanel({
                   {on ? <Check size={14} strokeWidth={2.6} className="shrink-0 text-accent-ink" aria-hidden /> : null}
                   {t.label}
                 </span>
-                <span className="num mt-0.5 block text-[11px] leading-snug text-ink-3 [overflow-wrap:anywhere]">{t.note}</span>
+                <span className="num mt-0.5 block text-[12px] leading-snug text-ink-3 [overflow-wrap:anywhere]">{t.note}</span>
               </button>
             );
           })}
@@ -1179,7 +1171,7 @@ function AppearancePanel({
         </div>
       </Group>
 
-      <Group id="companion" title="Tide companion" sub="Tide the otter cheers you on in Coach, Progress and celebrations. Tide grows stronger with your consistency, never rounder or thinner." aside={<AutoSaveStatus busy={saving === 'ui_mascot'} saved={false} />}>
+      <Group id="companion" title="Tide companion" sub="Tide, your studio Fox/Shiba training companion, cheers you on in Coach, Progress and celebrations. Tide grows stronger with your consistency, never rounder or thinner." aside={<AutoSaveStatus busy={saving === 'ui_mascot'} saved={false} />}>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
           <div className="flex min-w-0 items-center gap-3">
             <TideAvatar stage={stage} mood={mascotOn ? 'celebrating' : 'idle'} size={48} className={cx('shrink-0 transition-opacity', !mascotOn && 'opacity-40')} />
@@ -1221,10 +1213,10 @@ function AppearancePanel({
         </div>
       </Group>
 
-      <details className="card hidden p-4 sm:block sm:p-6">
+      <details className="band hidden sm:block">
         <summary className="eyebrow link-target flex w-full cursor-pointer list-none items-center justify-between">
           <span>Keyboard shortcuts</span>
-          <span className="text-[11.5px] font-medium normal-case tracking-normal text-ink-3">Show</span>
+          <span className="text-[12px] font-medium normal-case tracking-normal text-ink-3">Show</span>
         </summary>
         <dl className="mt-3 grid gap-x-8 gap-y-2 sm:grid-cols-2">
           <Shortcut keys={['⌘', 'K']} alt="Ctrl K">

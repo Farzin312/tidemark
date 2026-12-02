@@ -1,30 +1,11 @@
 /** Hydration days and electrolyte logs stored in user preferences. */
-import { z } from 'zod/v4';
+import type { HydrationInput } from '@cadence/contracts';
 import type { UserTx } from '@cadence/db';
 import { audit, getPreferenceValue, getProfileInfo, setPreferenceValue, todayFor, uuidv7, type ActorContext } from '../core';
 import { Errors } from '../errors';
 import { round } from '../util/num';
 
-export const HydrationTargetInput = z.number().int().min(500).max(10000);
-
-export const HydrationInput = z
-  .object({
-    date: z.iso.date().optional(),
-    water_ml: z.number().min(0).max(10000).optional(),
-    set_total_ml: z.number().min(0).max(100000).optional(),
-    target_ml: HydrationTargetInput.optional(),
-    sodium_mg: z.number().min(0).max(20000).optional(),
-    potassium_mg: z.number().min(0).max(20000).optional(),
-    magnesium_mg: z.number().min(0).max(5000).optional(),
-    note: z.string().max(120).optional(),
-  })
-  .refine((v) => [v.water_ml, v.set_total_ml, v.target_ml, v.sodium_mg, v.potassium_mg, v.magnesium_mg].some((value) => value !== undefined), {
-    message: 'Provide a hydration amount or target',
-  })
-  .refine((v) => v.set_total_ml === undefined || v.water_ml === undefined, {
-    message: 'Provide a water increment or an absolute total', path: ['set_total_ml'],
-  });
-export type HydrationInput = z.infer<typeof HydrationInput>;
+export { HydrationInput, HydrationTargetInput } from '@cadence/contracts';
 
 export interface HydrationEntry {
   id: string;

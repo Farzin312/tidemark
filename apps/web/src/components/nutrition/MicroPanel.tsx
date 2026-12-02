@@ -81,12 +81,12 @@ export function MicroPanel({ day }: { day: NutritionDayDto }) {
           const over = r.spec.limit && pct !== null && pct > 100;
           const nearLimit = r.spec.limit && pct !== null && pct > 85 && !over;
           const barColor = over ? 'var(--coral)' : nearLimit ? 'var(--gold-bright)' : 'var(--accent)';
-          const swatchTone = over ? 'bg-coral' : nearLimit ? 'bg-gold' : pct !== null && pct >= 100 ? 'bg-ok' : 'bg-accent';
+          const swatchTone = over ? 'bg-coral' : nearLimit ? 'bg-gold' : 'bg-accent';
           return (
             <li key={r.spec.label} className="border-b border-line py-3.5">
               <div className="flex items-baseline justify-between gap-3">
                 <p className="flex min-w-0 items-center gap-2 text-[13.5px] font-semibold text-ink">
-                  <span className={cx('h-2 w-2 shrink-0 rounded-[2px]', pct === null ? 'bg-line-strong' : swatchTone)} aria-hidden />
+                  <span className={cx('h-[3px] w-3 shrink-0 rounded-[1px]', pct === null ? 'bg-line-strong' : swatchTone)} aria-hidden />
                   <span className="truncate">{r.spec.label}</span>
                   {r.spec.limit ? (
                     <span className={cx('chip !h-[18px] !px-1.5 !text-[9.5px]', over ? 'chip-coral' : 'chip-attn')}>
@@ -124,11 +124,11 @@ export function MicroPanel({ day }: { day: NutritionDayDto }) {
                     </>
                   ) : null}
                 </div>
-                <span className={cx('num w-[48px] shrink-0 text-right text-[11.5px] font-medium', over ? 'text-coral-ink' : nearLimit ? 'text-gold-ink' : 'text-ink-2')}>
+                <span className={cx('num w-[48px] shrink-0 text-right text-[12px] font-semibold', over ? 'text-coral-ink' : nearLimit ? 'text-gold-ink' : 'text-ink-2')}>
                   {pct === null ? '—' : `${partial ? '≥' : ''}${fmt(pct)}%`}
                 </span>
               </div>
-              <p className="mt-1.5 flex items-center justify-between gap-3 text-[11px] text-ink-3">
+              <p className="mt-1.5 flex items-center justify-between gap-3 text-[11.5px] text-ink-3">
                 <span className="num" data-tip={r.total > 0 ? `${r.known} of ${r.total} items report this` : 'Nothing logged yet'} data-tip-align={i % 2 === 0 ? 'left' : undefined} tabIndex={0}>
                   {r.total > 0 ? `${r.known}/${r.total} items` : '—'}
                 </span>

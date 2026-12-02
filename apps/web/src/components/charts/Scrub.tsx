@@ -113,7 +113,7 @@ export function ScrubChart({
     if (!el || active === null) return;
     const w = el.offsetWidth;
     if (w > 0 && w !== tipW) setTipW(w);
-  }, [active, tipW]);
+  }, [active, box, tipW]);
 
   // On touch, keep the last tapped point readable after finger lift until tap-outside or Escape.
   useEffect(() => {
@@ -214,7 +214,7 @@ export function ScrubChart({
       {safeIndex !== null ? (
         <div
           ref={tipRef}
-          className="chart-tip max-w-[calc(100%-12px)]"
+          className="chart-tip max-w-[calc(100%-12px)] max-sm:whitespace-normal"
           role="status"
           style={
             touchMode

@@ -69,8 +69,8 @@ export function RestPill({ rest, preset, open, controls, onToggle }: { rest: Res
     <button
       type="button"
       className={cx(
-        'tactile inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full border px-3 transition-colors [@media(pointer:fine)]:md:min-h-[36px]',
-        clock.done ? 'border-ok text-ok' : clock.running ? 'border-accent text-accent-ink' : open ? 'border-ink-3 text-ink' : 'border-line text-ink-2 hover:border-ink-3 hover:text-ink',
+        'tactile inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full border px-3 transition-colors',
+        clock.done ? 'border-coral bg-coral-soft text-coral-ink' : clock.running ? 'border-accent text-accent-ink' : open ? 'border-ink-3 text-ink' : 'border-line text-ink-2 hover:border-ink-3 hover:text-ink',
       )}
       aria-expanded={open || clock.running}
       aria-controls={controls}
@@ -120,21 +120,22 @@ export function RestBar({
 }) {
   const optionsId = useId();
   const clock = useRestClock(rest, preset);
-  const tone = clock.done ? 'text-ok' : clock.running ? 'text-ink' : 'text-ink-2';
+  const tone = clock.done ? 'text-coral-ink' : clock.running ? 'text-accent-ink' : 'text-ink-2';
 
   return (
     <div id={id} className="rise relative border-t border-line" role="group" aria-label="Rest timer">
-      {clock.running ? (
-        <span
-          className="pointer-events-none absolute inset-x-0 top-[-1px] h-[2px] origin-left transition-transform duration-300 ease-linear"
-          style={{ background: clock.done ? 'var(--ok)' : 'var(--accent)', transform: `scaleX(${clock.done ? 1 : clock.frac})` }}
-          aria-hidden
-        />
-      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2 py-1.5">
-        <p className="flex min-w-0 items-baseline gap-2" role="timer" aria-label={clock.running ? `Rest: ${fmtClock(clock.remaining)} remaining` : `Rest timer ready, ${fmtClock(preset)}`}>
-          <span className={cx('eyebrow !text-[10px]', clock.done ? '!text-ok' : clock.running ? '!text-accent-ink' : undefined)}>{clock.done ? 'Go' : clock.running ? 'Rest' : 'Ready'}</span>
-          <span className={cx('num kin text-[28px] leading-none', tone)}>{fmtClock(clock.remaining)}</span>
+        <p className="flex min-w-0 items-center gap-2" role="timer" aria-label={clock.running ? `Rest: ${fmtClock(clock.remaining)} remaining` : `Rest timer ready, ${fmtClock(preset)}`}>
+          <svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true" className="shrink-0">
+            <circle cx="16" cy="16" r="13" fill="none" stroke="var(--line-strong)" strokeWidth="3" />
+            {clock.running && (
+              <circle cx="16" cy="16" r="13" fill="none" stroke={clock.done ? 'var(--coral)' : 'var(--accent)'}
+                strokeWidth="3" pathLength="100" strokeDasharray="100"
+                strokeDashoffset={clock.done ? 0 : 100 * (1 - clock.frac)} transform="rotate(-90 16 16)" />
+            )}
+          </svg>
+          <span className={cx('eyebrow !text-[10px]', clock.done ? '!text-coral-ink' : clock.running ? '!text-accent-ink' : undefined)}>{clock.done ? 'Go' : clock.running ? 'Rest' : 'Ready'}</span>
+          <span className={cx('num kin text-[36px] font-bold leading-none', tone)}>{fmtClock(clock.remaining)}</span>
           {clock.running && !clock.done ? <span className="num hidden text-[11.5px] text-ink-3 min-[420px]:inline">of {fmtClock(rest.totalS)}</span> : null}
         </p>
         <div className="flex shrink-0 items-center gap-1">
@@ -159,7 +160,7 @@ export function RestBar({
         </div>
       </div>
       {expanded ? (
-        <div id={optionsId} className="-mx-1 flex items-center gap-1.5 overflow-x-auto px-1 pb-2">
+        <div id={optionsId} className="flex flex-wrap items-center gap-2 pb-2">
           <div role="radiogroup" aria-label="Rest length" className="flex shrink-0 gap-1.5">
             {REST_PRESETS.map((sec) => (
               <button key={sec} type="button" role="radio" aria-checked={preset === sec} data-on={preset === sec} data-tone="quiet" className="pill num shrink-0" onClick={() => onPreset(sec)}>

@@ -448,6 +448,122 @@ async function catalogTool(userId: string, name: ToolName, args: object) {
   return result;
 }
 
+it('batches ordered exercise searches, matching movement and subtype while tolerating typos', async () => {
+  const user = await account();
+  await seedCatalog(pool);
+  const { exercise: incline } = await api.createExercise(user, { name: 'Incline Dumbbell Curl', primary_muscle: 'biceps' });
+  const { exercise: preacher } = await api.createExercise(user, { name: 'Dumbbell Preacher Curl', primary_muscle: 'biceps' });
+  expect(await api.exercises(user, { q: 'incline curl' })).toMatchObject([{ exercise_id: incline.id }]);
+  expect(await api.exercises(user, { q: 'preacher curl' })).toMatchObject([{ exercise_id: preacher.id }]);
+  const single = await catalogTool(user, 'exercises_search', { query: 'banch press', limit: 2, include_variants: false });
+  expect((single.data.results as unknown[])[0]).toMatchObject({ slug: 'barbell-bench-press' });
+  expect(single.data).not.toHaveProperty('results_by_query');
+
+  const batch = await catalogTool(user, 'exercises_search', {
+    queries: [' incline curl ', 'preacher curl', 'banch press', 'bench press', 'pendlay row', 'upright row', 'floor press', 'spider curl', 'not a real lift'],
+    limit: 2, include_variants: false,
+  });
+  expect(batch.data.results_by_query).toEqual([
+    { query: 'incline curl', results: [expect.objectContaining({ exercise_id: incline.id })] },
+    { query: 'preacher curl', results: [expect.objectContaining({ exercise_id: preacher.id })] },
+    { query: 'banch press', results: single.data.results },
+    { query: 'bench press', results: [expect.objectContaining({ slug: 'barbell-bench-press', match_type: 'alias' }), expect.objectContaining({ slug: 'dumbbell-bench-press' })] },
+    { query: 'pendlay row', results: [expect.objectContaining({ slug: 'barbell-row', match_type: 'alias' })] },
+    { query: 'upright row', results: [] },
+    { query: 'floor press', results: [] },
+    { query: 'spider curl', results: [] },
+    { query: 'not a real lift', results: [] },
+  ]);
+  const flat = batch.data.results as { exercise_id: string; variants?: unknown }[];
+  expect(flat.slice(0, 2).map((hit) => hit.exercise_id)).toEqual([incline.id, preacher.id]);
+  expect(new Set(flat.map((hit) => hit.exercise_id)).size).toBe(flat.length);
+  expect(flat.every((hit) => hit.variants === undefined)).toBe(true);
+
+  const filtered = await catalogTool(user, 'exercises_search', { queries: ['banch press', 'bench press'], equipment: 'barbell', limit: 1 });
+  expect(filtered.data).toMatchObject({
+    results: [{ slug: 'barbell-bench-press', variants: expect.any(Array) }],
+    results_by_query: [{ results: [{ slug: 'barbell-bench-press' }] }, { results: [{ slug: 'barbell-bench-press' }] }],
+  });
+});
+
+it('includes the logged date targets and remaining estimated macros in a meal receipt', async () => {
+  const user = await account();
+  const date = '2026-11-29';
+  await api.createGoal(user, { kind: 'nutrition_targets', mode: 'activate', effective_from: date, energy_kcal: 2000, protein_g: 100 });
+  const known = await api.createFood(user, { name: 'Known meal item', per_100g: { energy_kcal: 110, protein_g: 10 } });
+  const estimated = await api.createFood(user, {
+    name: 'Estimated meal item', per_100g: { energy_kcal: 255, protein_g: 15 }, is_estimated: true, source_note: 'Menu estimate',
+  });
+  const commit = async (logged_date: string) => {
+    const preview = await catalogTool(user, 'meals_preview_log', { logged_date, items: [
+      { food_id: known.id, quantity: 100, unit: 'g' }, { food_id: estimated.id, quantity: 100, unit: 'g' },
+    ] });
+    const args = { preview_token: preview.data.preview_token, idempotency_key: randomUUID() };
+    const saved = await catalogTool(user, 'meals_commit_log', args);
+    expect((await catalogTool(user, 'meals_commit_log', args)).data).toEqual(saved.data);
+    return saved.data;
+  };
+  expect(await commit('2026-11-28')).toMatchObject({
+    day_targets: null,
+    day_remaining: { energy_kcal: null, protein_g: null, carbohydrate_g: null, fat_g: null },
+  });
+  expect(await commit(date)).toMatchObject({
+    logged_date: date,
+    day_totals: { energy_kcal: 110, estimated_totals: { energy_kcal: 255 } },
+    day_targets: { energy_kcal: 2000, protein_g: 100 },
+    day_remaining: { energy_kcal: 1635, protein_g: 75, carbohydrate_g: null, fat_g: null },
+  });
+  await api.createGoal(user, { kind: 'nutrition_targets', mode: 'activate', effective_from: today, energy_kcal: 2400 });
+  await commit(today);
+  expect(await api.today(user, {})).toMatchObject({ nutrition: { remaining: { energy_kcal: 2035 } } });
+});
+
+it('logs hydration at Tier 1 with the nutrition scope, idempotency and audit', async () => {
+  const user = await account();
+  const ctx = { userId: user, actor: 'mcp_client', channel: 'mcp', mcpClientRowId: catalogClientId } as const;
+  const date = '2026-11-29';
+  const args = { action: 'log_hydration', date, water_ml: 500, sodium_mg: 120, potassium_mg: 60, magnesium_mg: 20, note: 'After training', idempotency_key: randomUUID() };
+  await expect(runTool(app.deps, ctx, 'preferences_manage', args, { channel: 'mcp', scopes: ['profile:read', 'nutrition:read'] }))
+    .resolves.toMatchObject({ ok: false, error: { code: 'INSUFFICIENT_SCOPE' } });
+  const log = (body: object) => runTool(app.deps, ctx, 'preferences_manage', body, { channel: 'mcp', scopes: ['nutrition:write'] });
+  const receipt = { status: 'committed', action: 'log_hydration', hydration: { date, water_ml: 500, sodium_mg: 120, potassium_mg: 60, magnesium_mg: 20, target_ml: 2500 } };
+  const logs = await Promise.all([log(args), log(args)]);
+  for (const saved of logs) {
+    expect(saved).toMatchObject({ ok: true, tier: 1, status: 'committed', data: receipt });
+    if (saved.ok) expect(TOOLS.preferences_manage.output.parse(saved.data)).toEqual(receipt);
+  }
+  await expect(log({ ...args, water_ml: 501 })).resolves.toMatchObject({ ok: false, error: { code: 'IDEMPOTENCY_KEY_REUSED' } });
+  expect(await api.hydration(user, { date })).toMatchObject({ total_ml: 500, entries: [{ ml: 500 }] });
+  await expect(log({ action: 'log_hydration', date, set_total_ml: 250, idempotency_key: randomUUID() }))
+    .resolves.toMatchObject({ ok: true, tier: 1, data: { hydration: { water_ml: 250, sodium_mg: 120 } } });
+  const audit = await pool.query(
+    'SELECT action, mcp_client_id, metadata_json FROM audit_events WHERE user_id = $1 AND action LIKE $2 ORDER BY action', [user, 'hydration.%'],
+  );
+  expect(audit.rows).toMatchObject([
+    { action: 'hydration.log', mcp_client_id: catalogClientId, metadata_json: { note: 'After training' } },
+    { action: 'hydration.set_total', mcp_client_id: catalogClientId, metadata_json: { date, previous_ml: 500, total_ml: 250 } },
+  ]);
+  const staged = await runTool(app.deps, { userId: user, actor: 'agent', channel: 'agent' }, 'preferences_manage', {
+    action: 'log_hydration', water_ml: 200, idempotency_key: randomUUID(),
+  }, { channel: 'agent', autoExecuteTier1: true, runTainted: true });
+  expect(staged).toMatchObject({ ok: true, tier: 2, status: 'awaiting_confirmation' });
+  if (!staged.ok) throw new Error(staged.error.message);
+  expect(TOOLS.preferences_manage.output.parse(staged.data)).toMatchObject({ action: 'log_hydration', hydration: { water_ml: 200 } });
+  expect(await api.hydration(user, {})).toMatchObject({ total_ml: 0 });
+  await api.confirm(user, { tool_invocation_id: staged.invocationId });
+  expect(await api.hydration(user, {})).toMatchObject({ total_ml: 200 });
+});
+
+it('validates the stored Tier-1 auto-execute preference as a boolean', async () => {
+  const user = await account();
+  const key = 'agent.auto_execute_tier1';
+  await expect(api.updateSettings(user, { preferences: { [key]: 'true' } })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+  await api.updateSettings(user, { preferences: { [key]: true } });
+  expect((await api.settings(user)).preferences[key]).toBe(true);
+  await api.updateSettings(user, { preferences: { [key]: false } });
+  expect((await api.settings(user)).preferences[key]).toBe(false);
+});
+
 it('preserves exercise precision with and without seed entries and duplicates plan details', async () => {
   const user = await account();
   await seedCatalog(pool);

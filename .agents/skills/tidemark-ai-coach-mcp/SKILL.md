@@ -1,7 +1,8 @@
 ---
 name: tidemark-ai-coach-mcp
 description: >-
-  Maintain and extend Tidemark's AI Coach command router, 24 MCP/agent tools and 9 OAuth scopes,
+  Maintain and extend Tidemark's AI Coach command router, 24 MCP/agent tools and 9 OAuth scopes
+  (incl. Wave 0: log_hydration, batch exercises_search, meals_commit_log day totals, Auto-log toggle),
   MCP onboarding/profile updates, Tier-2/Tier-3 goal proposals and approvals, the gamification
   progress section, history/typo/barcode/external food search, OAuth 2.1 security, BYOM provider
   adapters, taint-based risk gating, offline smart-coach parity, and the 22-case eval suite.
@@ -52,8 +53,15 @@ Nine least-privilege scopes: `nutrition:read`, `nutrition:write`, `training:read
 | Progress and goals | `progress_summary`, `goals_get`, `goals_propose_update` |
 | Preferences and food aliases | `preferences_manage` |
 
+### Wave 0 upgrades (catalogue still exactly 24 tools, 9 scopes)
+- **`preferences_manage` `action: 'log_hydration'`** logs a water increment, an absolute daily total or electrolytes. Tier 1, `nutrition:write`, requires `idempotency_key`.
+- **Batch `exercises_search`:** pass `query` for one search or `queries` (1–15 strings, ≤ 120 chars each) with shared filters and a per-query limit; batches return `results_by_query` plus deduplicated `results`. Matching is movement-compatible: a query's movement action (`curl`, `press`, `row`, `squat`, `pulldown`…) and subtype must agree with the candidate's, plus equipment, angle and posture modifiers, so "hammer curl" never resolves to a spider curl or a press.
+- **`meals_commit_log` day totals:** the result carries `day_targets` (nullable `MacroTargetsDto`) and `day_remaining` (`MacroRemainingDto`) so the Coach can say what is left today without a second read.
+- **`foods_search` macro-suffix stripping:** quantity and macro annotations in the query (`200 g`, `30g protein`, `250 kcal`, `12 oz`, `(…)` left empty after stripping) are removed before normalisation, so `greek yogurt 20g protein` searches `greek yogurt`.
+- **Auto-log quick toggle:** `agent.auto_execute_tier1` (UI-only, never settable over MCP) is a one-tap `AutoLogToggle` in the `/coach` and `CoachDrawer` headers and a switch in Setup Studio step 4 (`/?setup=1&step=3`) and Settings → Coaching. On: Tier-1 meals, sets and weigh-ins execute at once with Undo. Off: the Coach asks first. Goals and deletions (Tier 2/3) always ask either way.
+
 ### Onboarding & profile over MCP (`preferences_manage`)
-- Actions: `get`, `list_aliases`, `set`, `update_profile`, `propose_alias`.
+- Actions: `get`, `list_aliases`, `set`, `update_profile`, `propose_alias`, `log_hydration`.
 - **`update_profile`** sets the same fields first-time setup writes: `profile` (`display_name`, `timezone`, `locale`, `unit_system`, `body_weight_unit`, `load_unit`, `length_unit`, `distance_unit`, `energy_unit`, **`fluid_unit` (`ml | fl oz`, stored as `units.fluid_unit`)**, `week_start`, `day_boundary_minutes`, birth year, sex for energy equations, height, activity level) and `coach_profile` (`goal_focus`, `dietary_preferences`, `dietary_notes`, `training_equipment`, `training_days_per_week`, `injuries_or_notes` → `coach_profile.*` preferences). It is Tier 2: the first call returns a preview and `confirm_token`; resend identical arguments with the token after the user agrees.
 - **`set`** accepts allow-listed keys only: nutrition display keys (Tier 1), `hydration.target_ml` (500–10000 ml), `training.rest_timer_default_s` (15–600 s), `units.fluid_unit` and `coach_profile.*` (Tier 2). `agent.*`, `notifications.*`, `security.*` and `ui.*` (theme, shell, `ui.sound_effects`, `ui.mascot_enabled`) are UI-only and rejected over MCP.
 - **`propose_alias`** (MCP): requires `alias`, `food_id`, `idempotency_key`; previews the shortcut phrase, the assistant asks the user, then saves with `confirm_token` (Tier 2). The in-app agent saves it at Tier 1 after an explicit "remember that…".

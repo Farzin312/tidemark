@@ -4,7 +4,7 @@ import { Check, ChefHat, Loader2, PencilLine, Plus, RefreshCw, Trash2, Undo2 } f
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MealSlot, PrepState } from '@cadence/contracts';
 import { api, errorMessage, notifyDataChanged, type FoodSearchResult, type UndoAction } from '../../lib/client/api';
-import { ESTIMATED_TIP, isEstimatedFood } from '../../lib/client/foods';
+import { ESTIMATED_TIP, isEstimatedFood, supportsCookedRawToggle } from '../../lib/client/foods';
 import { fmt, SLOT_LABEL, toNumber } from '../../lib/client/format';
 import { playSound } from '../../lib/client/sound';
 import { estimateFor, gramsFor, macrosFor, rowsToMeals, selectedFood, sumMacros, type MacroLine, type StagedRow } from '../../lib/client/staging';
@@ -135,9 +135,9 @@ export function StagingList({
 
   if (done) {
     return (
-      <div className="animate-enter rounded-2xl border border-line bg-surface px-4 py-3.5">
+      <div className="animate-enter border-l-2 border-accent bg-surface/55 py-3 pl-4 pr-3">
         <div className="flex items-center gap-3">
-          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-ok/35 bg-ok-soft text-ok">
+          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-accent/35 bg-accent-soft text-accent-ink">
             <Check size={16} strokeWidth={2.75} aria-hidden />
           </span>
           <div className="min-w-0 flex-1">
@@ -294,13 +294,18 @@ export function StagingList({
                       </option>
                     ))}
                   </select>
-                  <PrepToggle
-                    value={r.prep}
-                    onChange={(prep) => {
-                      patch(r.id, { prep });
-                      void match({ id: r.id, name: r.name, prep, slot: r.slot });
-                    }}
-                  />
+                  {supportsCookedRawToggle({
+                    food_name: food?.name ?? r.name,
+                    preparation_state: r.prep ?? food?.preparation_state ?? 'unspecified',
+                  }) ? (
+                    <PrepToggle
+                      value={r.prep}
+                      onChange={(prep) => {
+                        patch(r.id, { prep });
+                        void match({ id: r.id, name: r.name, prep, slot: r.slot });
+                      }}
+                    />
+                  ) : null}
                   <select className="input input-sm !w-auto" value={r.slot} aria-label="Meal slot" onChange={(e) => patch(r.id, { slot: e.target.value as MealSlot })}>
                     {SLOTS.map((s) => (
                       <option key={s} value={s}>
@@ -369,7 +374,7 @@ export function StagingList({
       </button>
 
       {/* live subtotal */}
-      <div className="panel-sunk mt-3 px-4 py-3.5">
+      <div className="mt-3 border-y border-line bg-surface/50 px-3.5 py-3">
         <div className="flex items-baseline justify-between gap-3">
           <span className="eyebrow">Subtotal · {checked.length} selected</span>
           <span className="text-[22px] font-semibold tracking-[-0.02em] text-ink">
@@ -378,18 +383,18 @@ export function StagingList({
         </div>
         <div className="mt-2 grid grid-cols-3 gap-3 text-[13px] text-ink-2">
           <span className="flex items-center gap-1.5">
-            <span className="h-2 w-2 shrink-0 rounded-[2px] bg-accent" aria-hidden />
-            <span className="text-[11px] font-bold uppercase tracking-[0.08em] text-accent-ink">P</span>
+            <span className="h-[3px] w-3 shrink-0 rounded-[1px] bg-accent" aria-hidden />
+            <span className="text-[11.5px] font-bold uppercase tracking-[0.08em] text-accent-ink">P</span>
             <Num value={sum.totals.protein_g} decimals={1} unit="g" partial={{ known: sum.known.protein_g, total: sum.count }} />
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="h-2 w-2 shrink-0 rounded-[2px] bg-coral" aria-hidden />
-            <span className="text-[11px] font-bold uppercase tracking-[0.08em] text-coral-ink">C</span>
+            <span className="h-[3px] w-3 shrink-0 rounded-[1px] bg-coral" aria-hidden />
+            <span className="text-[11.5px] font-bold uppercase tracking-[0.08em] text-coral-ink">C</span>
             <Num value={sum.totals.carbohydrate_g} decimals={1} unit="g" partial={{ known: sum.known.carbohydrate_g, total: sum.count }} />
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="h-2 w-2 shrink-0 rounded-[2px] bg-gold" aria-hidden />
-            <span className="text-[11px] font-bold uppercase tracking-[0.08em] text-gold-ink">F</span>
+            <span className="h-[3px] w-3 shrink-0 rounded-[1px] bg-gold" aria-hidden />
+            <span className="text-[11.5px] font-bold uppercase tracking-[0.08em] text-gold-ink">F</span>
             <Num value={sum.totals.fat_g} decimals={1} unit="g" partial={{ known: sum.known.fat_g, total: sum.count }} />
           </span>
         </div>

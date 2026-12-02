@@ -279,7 +279,7 @@ function BarcodeTab({ date, slot }: { date: string; slot?: MealSlot }) {
           </button>
         </section>
       ) : lookup.status === 'missing' ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line border-l-[3px] border-l-accent bg-surface/65 p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-accent bg-surface/45 py-2.5 pl-3.5 pr-3">
           <p className="text-[13.5px] font-semibold text-ink">
             No match for <span className="num">{lookup.code}</span>
           </p>

@@ -8,6 +8,8 @@ import { playSound } from '../../lib/client/sound';
 import { fmtRelative, fmtTime, titleCase } from '../../lib/client/format';
 import { ChangeTable } from '../coach/Cards';
 import { IconManualHand, IconMcpPlug, IconSpark, IconSystemGear, type CadenceIcon, type IconTone } from '../ui/CadenceIcons';
+import { TideMascot } from '../mascot/TideMascot';
+import { useSharedSettings } from '../../lib/client/units';
 import { cx } from '../ui/kit';
 import { useToast } from '../ui/Toast';
 
@@ -35,14 +37,15 @@ export function ReceiptScopeFilter({ scope, onChange }: { scope: ReceiptScope; o
 }
 
 /**
- * Who wrote a receipt. Each channel has its own bespoke glyph and tone (never a coloured dot): a hand for
- * manual, Tide's spark for the AI Coach, a plug for a connected MCP app, a gear for the system.
+ * Who wrote a receipt. Each channel has its own bespoke glyph and Cobalt & Tangerine Pop tint (never a coloured
+ * dot): Tangerine hand for manual, Electric Cobalt spark for the AI Coach, Ocean Sky plug for a connected MCP app,
+ * Berry Violet gear for the system. (`tone: 'ink'` follows the chip's own ink colour.)
  */
 export const CHANNEL_META: Record<Channel, { label: string; tip: string; icon: CadenceIcon; tone: IconTone; cls: string; bar: string }> = {
-  manual: { label: 'Manual', tip: 'Logged directly in the app', icon: IconManualHand, tone: 'ink', cls: '', bar: 'var(--ink-2)' },
+  manual: { label: 'Manual', tip: 'Logged directly in the app', icon: IconManualHand, tone: 'coral', cls: 'chip-coral', bar: 'var(--coral)' },
   agent: { label: 'AI Coach', tip: 'Written by Coach', icon: IconSpark, tone: 'accent', cls: 'chip-accent', bar: 'var(--accent)' },
   mcp: { label: 'MCP', tip: 'Written by a connected app', icon: IconMcpPlug, tone: 'cobalt', cls: 'chip-cobalt', bar: 'var(--cobalt)' },
-  system: { label: 'System', tip: 'Scheduled or automatic', icon: IconSystemGear, tone: 'ink', cls: 'chip-dashed', bar: 'var(--line-strong)' },
+  system: { label: 'System', tip: 'Scheduled or automatic', icon: IconSystemGear, tone: 'ink', cls: 'chip-violet', bar: 'var(--violet)' },
 };
 
 /** Who did it. MCP client names are self-asserted, so they are always labelled as such. */
@@ -50,7 +53,7 @@ export function ChannelBadge({ channel, client }: { channel: Channel; client?: s
   const c = CHANNEL_META[channel];
   return (
     <span className={cx('chip', c.cls)} data-tip={channel === 'mcp' && client ? `Connected app "${client}" (self-reported)` : `Written via ${c.label}`}>
-      <c.icon size={12} tone={c.tone} />
+      <c.icon size={13} tone={c.tone} />
       {c.label}
       {channel === 'mcp' && client ? <span className="max-w-[9ch] truncate font-medium">· {client}</span> : null}
     </span>
@@ -63,6 +66,10 @@ function receiptTitle(item: ActivityItemDto) {
   switch (words.toLowerCase()) {
     case 'hydration log': return 'Hydration logged';
     case 'meal created': return 'Meal logged';
+    case 'workout session start': return 'Workout session started';
+    case 'workout session finish': return 'Workout session finished';
+    case 'workout session abandon': return 'Workout session abandoned';
+    case 'workout session reopen': return 'Workout session reopened';
     default: return clean === clean.toLowerCase() ? words.charAt(0).toUpperCase() + words.slice(1) : clean;
   }
 }
@@ -92,7 +99,7 @@ export function ReceiptRow({ item, now, dense = false }: { item: ActivityItemDto
   return (
     <li className={cx('hair', dense ? 'py-2.5' : 'py-3.5')}>
       <div className="flex items-start gap-2.5 sm:gap-3">
-        <span className="num mt-0.5 w-[38px] shrink-0 text-[11.5px] text-ink-3 sm:w-[42px]" title={new Date(item.occurred_at).toLocaleString()}>
+        <span className="num mt-0.5 w-[38px] shrink-0 text-[12px] text-ink-3 sm:w-[42px]" title={new Date(item.occurred_at).toLocaleString()}>
           {fmtTime(item.occurred_at)}
         </span>
         <div className="min-w-0 flex-1">
@@ -115,7 +122,7 @@ export function ReceiptRow({ item, now, dense = false }: { item: ActivityItemDto
             </div>
           ) : null}
           {open ? (
-            <dl className="animate-enter mt-2.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 overflow-hidden rounded-xl bg-surface px-3 py-2.5 text-[11.5px] sm:gap-x-4">
+            <dl className="animate-enter mt-2.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 overflow-hidden border-l-2 border-accent/60 py-1 pl-3 text-[12px] sm:gap-x-4">
               <Meta k="Action" v={item.action} />
               <Meta k="Actor" v={titleCase(item.actor_type)} />
               <Meta k="When" v={`${new Date(item.occurred_at).toLocaleString()} · ${fmtRelative(item.occurred_at, now)}`} />
@@ -187,7 +194,8 @@ export function arrowPairs(text: string | null): { before: string; after: string
 /**
  * An Inbox item. Proposals show a crystal-clear before → after (the goal comparison when the page loaded it,
  * else the pairs quoted in the body), the explain-why note, and tactile Approve / Decline. Everything else keeps
- * Accept / Snooze / Dismiss. `card` renders it as a tactile elevated card (the Activity Inbox).
+ * Accept / Snooze / Dismiss. `card` renders the roomier Activity Inbox row: still a frameless hairline row (no
+ * box), with larger type and a soft explain-why well.
  */
 export function InboxRow({
   item,
@@ -231,7 +239,7 @@ export function InboxRow({
   };
 
   const frame = card
-    ? cx('card animate-enter', compact ? 'p-3.5' : 'p-4 sm:p-5', highlighted && '!border-accent')
+    ? cx('hair animate-enter', compact ? 'py-3.5' : 'py-4 sm:py-5', highlighted && 'border-l-2 border-accent bg-accent-soft/40 pl-3 sm:pl-4')
     : cx('hair', compact ? 'py-3' : 'py-4', highlighted && 'border-l-2 border-accent pl-3');
 
   if (gone) {
@@ -252,7 +260,7 @@ export function InboxRow({
           {CATEGORY_LABEL[item.category]}
         </span>
         <p className={cx('min-w-0 flex-1 break-words font-semibold text-ink', card ? 'text-[15px] tracking-[-0.01em]' : 'text-[14px]')}>{item.title}</p>
-        <span className="num text-[11px] text-ink-3">{fmtRelative(item.created_at)}</span>
+        <span className="num text-[12px] text-ink-3">{fmtRelative(item.created_at)}</span>
       </div>
       {item.body ? <p className="mt-1 break-words text-[13px] leading-snug text-ink-2">{item.body}</p> : null}
 
@@ -260,7 +268,7 @@ export function InboxRow({
       {decision && pairs.length > 0 ? (
         <ul className="mt-3 grid gap-1.5" aria-label="Proposed change">
           {pairs.map((p, i) => (
-            <li key={i} className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2 text-[13px]">
+            <li key={i} className="flex flex-wrap items-center gap-2 rounded-lg bg-surface px-3 py-2 text-[13px]">
               <span className="eyebrow !text-ink-3">Before</span>
               <span className="num text-ink-3 line-through decoration-line-strong">{p.before}</span>
               <ArrowRight size={14} className="shrink-0 text-ink-3" aria-label="becomes" />
@@ -297,8 +305,15 @@ export function InboxRow({
           )}
         </div>
       ) : (
-        <p className="mt-2 text-[11.5px] text-ink-3">{titleCase(item.status)}</p>
+        <p className="mt-2 text-[12px] text-ink-3">{titleCase(item.status)}</p>
       )}
     </li>
   );
+}
+
+/** Tide (the studio Fox/Shiba) for an empty Activity view; nothing when the companion is switched off. */
+export function ActivityEmptyArt() {
+  const settings = useSharedSettings();
+  if (settings?.data?.preferences['ui.mascot_enabled'] === false) return null;
+  return <TideMascot stage="steady" mood="encouraging" size={84} ariaLabel="Tide, your training companion, waiting for your next log" />;
 }

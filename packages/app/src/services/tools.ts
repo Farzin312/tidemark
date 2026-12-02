@@ -62,12 +62,15 @@ import { deleteCardio, getCardioOverview, logCardio } from './cardio';
 import { aggregateTotals, loadMealEntries, sourceRefFromSnapshot } from './food-core';
 import { archiveCustomFood, createCustomFood, foodDetail, listCustomFoods, listFoodAliases, recentFoods, searchFoods, updateCustomFood, upsertFoodAlias } from './foods';
 import { createGoal, decideGoal, getGoalOverview, previewGoalChange, previewGoalDecision } from './goals';
+import { logHydration } from './hydration';
 import {
   createMealFromPrepared,
   dryRun,
   getNutritionDay,
+  macroTargetsFor,
   prepareSpecs,
   preparedTotals,
+  remainingMacros,
   resolveWhen,
   reviseMeal,
   undoMeal,
@@ -79,7 +82,7 @@ import { archiveRecipe, createRecipe, getRecipe, listRecipes, updateRecipe } fro
 import {
   archiveTemplate, createCustomExercise, createExerciseVariant, createTemplate, deleteSets, duplicateTemplate,
   exerciseHistory, finishWorkout, getActiveProgram, getActiveWorkout, getExercise, getSession, getTemplate, getTrainingOverview, getWorkoutAdherence,
-  listTemplates, listWorkoutSessions, lockWorkoutTemplates, logSets, nextPlanned, searchExercises, startWorkout,
+  listTemplates, listWorkoutSessions, lockWorkoutTemplates, logSets, nextPlanned, searchExercisesByQuery, startWorkout,
   TemplateInput, updateCustomExercise, updateTemplate, withTemplateUndo,
 } from './training';
 
@@ -926,6 +929,7 @@ async function previewTool(deps: AppDeps, tx: UserTx, ctx: ActorContext, now: Da
         };
       }
       const out = await dryRun(tx, () => commitTool(deps, tx, ctx, now, name, input, opts, null));
+      if (i.action === 'log_hydration') return { action: i.action, hydration: out.data.hydration };
       return { preview: out.data };
     }
     case 'cardio_log': {
@@ -1192,6 +1196,7 @@ async function commitTool(
         const profile = await getProfileInfo(tx);
         const when = await resolveWhen(tx, profile, now, { logged_date: stored.logged_date, logged_at: stored.logged_at, meal_slot: stored.meal_slot });
         const r = await createMealFromPrepared(tx, ctx, profile, now, when, prepared.items, { title: stored.title, idempotencyKey: i.idempotency_key, toolInvocationId: invocationId });
+        const dayTargets = await macroTargetsFor(tx, r.entry.logged_date);
         await setInvocationStatus(tx, pv.id, 'committed');
         return {
           data: {
@@ -1203,6 +1208,8 @@ async function commitTool(
             items: r.entry.items.map((it) => ({ item_id: it.id, food_id: it.food_id ?? '', food_name: it.food_name, grams: it.grams, nutrients: it.nutrients })),
             totals: r.entry.totals,
             day_totals: r.day_totals,
+            day_targets: dayTargets,
+            day_remaining: remainingMacros(r.day_totals, dayTargets),
             undo: r.undo,
             web_url: webUrl(deps.config.publicUrl, 'nutrition', { date: r.entry.logged_date }),
           },
@@ -1346,8 +1353,20 @@ async function commitTool(
 
     case 'exercises_search': {
       const i = input as ToolInput<'exercises_search'>;
-      const rows = await searchExercises(tx, { q: i.query, movement_pattern: i.movement_pattern, equipment: i.equipment, limit: i.limit });
-      return { data: { results: rows } };
+      const queries = i.queries ?? [i.query ?? ''];
+      const groups = await searchExercisesByQuery(tx, queries, i);
+      const resultsByQuery = queries.map((query, index) => ({
+        query,
+        results: groups[index]!.map(({ variants, ...hit }) => i.include_variants ? { ...hit, variants } : hit),
+      }));
+      if (!i.queries) return { data: { results: resultsByQuery[0]!.results } };
+      const seen = new Set<string>();
+      const results = resultsByQuery.flatMap((group) => group.results.filter((hit) => {
+        if (seen.has(hit.exercise_id)) return false;
+        seen.add(hit.exercise_id);
+        return true;
+      }));
+      return { data: { results, results_by_query: resultsByQuery } };
     }
 
     case 'workout_start': {
@@ -1675,6 +1694,12 @@ async function commitTool(
       }
       if (i.action === 'set') {
         return once(async () => ({ data: await applyPreferenceChange(tx, ctx, now, i.key!, i.value) }));
+      }
+      if (i.action === 'log_hydration') {
+        return once(async () => {
+          const { entries: _entries, ...hydration } = await logHydration(tx, ctx, now, i);
+          return { data: { status: 'committed', action: i.action, hydration } };
+        });
       }
       // propose_alias (agent: Tier 1 after an explicit "remember that…"; MCP: Tier 2 preview → user approval → confirm_token)
       return once(async () => {

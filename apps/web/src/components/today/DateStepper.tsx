@@ -15,7 +15,7 @@ export interface DateStepperProps {
   onChange: (date: string) => void;
   /** The server-authoritative "today" when the caller has it; the device's date otherwise. */
   today?: string;
-  /** Activity per day, drawn as dots under the day number. */
+  /** Activity per day, drawn as micro-bars under the day number. */
   markersByDate?: MarkersByDate;
   /** Fired with `YYYY-MM` whenever the popover shows a different month, so the caller can load its markers. */
   onMonthChange?: (month: string) => void;
@@ -275,7 +275,7 @@ function CalendarPopover({
                     )}
                   >
                     <span className="num leading-none">{Number(day.slice(8))}</span>
-                    <MarkerDots marker={marker} inverted={selected} />
+                    <MarkerBars marker={marker} inverted={selected} />
                   </button>
                 </div>
               );
@@ -323,7 +323,7 @@ function dayLabel(day: string, isToday: boolean, marker: DateMarker | undefined)
 }
 
 /** Up to three micro-bars under the day number: fuel, training, weigh-in. No bar means nothing was logged. */
-function MarkerDots({ marker, inverted }: { marker: DateMarker | undefined; inverted: boolean }) {
+function MarkerBars({ marker, inverted }: { marker: DateMarker | undefined; inverted: boolean }) {
   if (!marker) return null;
   const fuel = (marker.meals ?? 0) > 0;
   const train = (marker.workouts ?? 0) + (marker.cardio ?? 0) > 0;

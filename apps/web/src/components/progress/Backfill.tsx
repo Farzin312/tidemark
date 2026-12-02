@@ -211,12 +211,12 @@ export function Backfill({ onSaved }: { onSaved?: () => void }) {
       </div>
 
       {pasteOpen ? (
-        <div className="animate-enter mt-3 rounded-xl border border-dashed border-line-strong p-3">
+        <div className="animate-enter mt-4 border-l-2 border-accent pl-3.5">
           <label className="block">
             <span className="label">Date, weight ({units.body_weight_unit}), waist ({units.length_unit}), body fat (%), resting HR (bpm). Use “-” to skip.</span>
             <textarea className="input num min-h-[96px] py-2 text-base sm:text-[13px]" placeholder={`${addDays(today, -2)} ${fmtTrim(kgToDisplay(78.4, units.body_weight_unit), 2)} ${fmtTrim(cmToDisplay(82, units.length_unit), 1)} - 57\n${addDays(today, -1)} ${fmtTrim(kgToDisplay(78.1, units.body_weight_unit), 2)} - - 58`} value={pasteText} onChange={(e) => setPasteText(e.target.value)} />
           </label>
-          <div className="mt-2 flex justify-end gap-2">
+          <div className="mt-2.5 flex justify-end gap-2">
             <button type="button" className="btn btn-quiet btn-sm" onClick={() => setPasteOpen(false)}>
               Cancel
             </button>
@@ -227,30 +227,30 @@ export function Backfill({ onSaved }: { onSaved?: () => void }) {
         </div>
       ) : null}
 
-      {/* Mobile stacked 2×2 cards (zero horizontal scroll at 360px) */}
-      <div className="mt-4 space-y-3 sm:hidden">
+      {/* Mobile stacked 2×2 hairline rows (zero nested cards, zero horizontal scroll at 390px) */}
+      <div className="mt-4 divide-y divide-line border-t border-line sm:hidden">
         {rows.map((row, i) => (
-          <div key={i} className="card p-4">
+          <div key={i} className="py-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 flex-1 items-center gap-2">
                 <input className="input input-sm num flex-1" type="date" max={today} aria-label={`Row ${i + 1} date`} value={row.date} onChange={(e) => setDate(i, e.target.value)} />
-                {row.date === today ? <span className="shrink-0 text-[11px] font-semibold text-accent-ink">today</span> : null}
+                {row.date === today ? <span className="shrink-0 text-[12px] font-semibold text-accent-ink">today</span> : null}
               </div>
-              <button type="button" className="btn btn-quiet btn-icon btn-sm shrink-0" aria-label={`Remove row ${i + 1}`} disabled={rows.length <= 1} onClick={() => setRows((list) => list.filter((_, j) => j !== i))}>
-                <Trash2 size={13} />
+              <button type="button" className="btn btn-quiet btn-icon btn-sm shrink-0 text-ink-3 hover:text-err" aria-label={`Remove row ${i + 1}`} disabled={rows.length <= 1} onClick={() => setRows((list) => list.filter((_, j) => j !== i))}>
+                <Trash2 size={14} />
               </button>
             </div>
-            <div className="mt-2.5 grid grid-cols-2 gap-3">
+            <div className="mt-3 grid grid-cols-2 gap-3">
               {COLS.map((col) => {
                 const s = cellState(col, row.cells[col.key], units);
                 const unitLabel = UNIT_LABEL[col.unit(units)] ?? col.unit(units);
                 return (
                   <label key={col.key} className="block">
-                    <span className="mb-1 block text-[12px] font-semibold text-ink-3">
-                      {col.label} <span className="font-normal">({unitLabel})</span>
+                    <span className="mb-1 block text-[12px] font-semibold text-ink-2">
+                      {col.label} <span className="font-normal text-ink-3">({unitLabel})</span>
                     </span>
                     <input
-                      className={cx('input input-sm input-num', s.bad && '!border-err')}
+                      className={cx('input input-sm num', s.bad && '!border-err')}
                       inputMode="decimal"
                       placeholder="—"
                       aria-invalid={s.bad}
@@ -266,17 +266,17 @@ export function Backfill({ onSaved }: { onSaved?: () => void }) {
         ))}
       </div>
 
-      {/* Desktop spreadsheet table */}
-      <div className="mt-4 hidden rounded-xl border border-line bg-elevated p-3 sm:block">
-        <table className="w-full border-separate border-spacing-y-1.5">
+      {/* Desktop open hairline spreadsheet table (frameless inside Sheet) */}
+      <div className="mt-4 hidden border-t border-line pt-3 sm:block">
+        <table className="w-full border-separate border-spacing-y-2">
           <thead>
-            <tr className="text-left text-[10.5px] font-bold uppercase tracking-[0.1em] text-ink-3">
-              <th scope="col" className="pb-1 pl-1 font-bold">
+            <tr className="text-left text-[11px] font-bold uppercase tracking-[0.09em] text-ink-3">
+              <th scope="col" className="pb-1 pl-0.5 font-bold">
                 Day
               </th>
               {COLS.map((c) => (
-                <th key={c.key} scope="col" className="pb-1 pl-1 font-bold">
-                  {c.label} <span className="font-medium normal-case tracking-normal">{UNIT_LABEL[c.unit(units)] ?? c.unit(units)}</span>
+                <th key={c.key} scope="col" className="pb-1 pl-0.5 font-bold">
+                  {c.label} <span className="font-medium normal-case tracking-normal text-ink-3">{UNIT_LABEL[c.unit(units)] ?? c.unit(units)}</span>
                 </th>
               ))}
               <th scope="col" className="w-9" />
@@ -288,7 +288,7 @@ export function Backfill({ onSaved }: { onSaved?: () => void }) {
                 <td className="pr-2">
                   <div className="flex items-center gap-1.5">
                     <input className="input input-sm num !w-[132px]" type="date" max={today} aria-label={`Row ${i + 1} date`} value={row.date} onChange={(e) => setDate(i, e.target.value)} />
-                    {row.date === today ? <span className="shrink-0 text-[10.5px] font-semibold text-accent-ink">today</span> : null}
+                    {row.date === today ? <span className="shrink-0 text-[11.5px] font-semibold text-accent-ink">today</span> : null}
                   </div>
                 </td>
                 {COLS.map((col) => {
@@ -296,7 +296,7 @@ export function Backfill({ onSaved }: { onSaved?: () => void }) {
                   return (
                     <td key={col.key} className="pr-2">
                       <input
-                        className={cx('input input-sm input-num', s.bad && '!border-err')}
+                        className={cx('input input-sm num', s.bad && '!border-err')}
                         inputMode="decimal"
                         placeholder="—"
                         aria-label={`${col.label} on ${row.date ? fmtDate(row.date) : `row ${i + 1}`}`}
@@ -309,8 +309,8 @@ export function Backfill({ onSaved }: { onSaved?: () => void }) {
                   );
                 })}
                 <td>
-                  <button type="button" className="btn btn-quiet btn-icon btn-sm" aria-label={`Remove row ${i + 1}`} disabled={rows.length <= 1} onClick={() => setRows((list) => list.filter((_, j) => j !== i))}>
-                    <Trash2 size={13} />
+                  <button type="button" className="btn btn-quiet btn-icon btn-sm text-ink-3 hover:text-err" aria-label={`Remove row ${i + 1}`} disabled={rows.length <= 1} onClick={() => setRows((list) => list.filter((_, j) => j !== i))}>
+                    <Trash2 size={14} />
                   </button>
                 </td>
               </tr>

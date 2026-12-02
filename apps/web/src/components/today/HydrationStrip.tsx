@@ -186,7 +186,7 @@ export function HydrationStrip({ date, hydration, pours = 2, className }: { date
     <section aria-label="Water" aria-busy={loading || undefined} className={className}>
       <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
         <div className="flex min-w-0 items-start gap-3">
-          <span aria-hidden className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-cobalt/30 bg-cobalt-soft text-cobalt-ink">
+          <span aria-hidden className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-cobalt-soft text-cobalt-ink">
             <IconHydrationDrop size={22} strokeWidth={1.8} />
           </span>
           <div className="min-w-0">
@@ -245,7 +245,7 @@ export function HydrationStrip({ date, hydration, pours = 2, className }: { date
                     >
                       {target !== null ? text(target) : 'Set one'}
                     </button>
-                    {reached ? <Check size={13} strokeWidth={2.6} className="text-ok" aria-label="Target reached" /> : null}
+                    {reached ? <Check size={13} strokeWidth={2.6} className="text-accent" aria-label="Target reached" /> : null}
                   </span>
                 )}
               </div>

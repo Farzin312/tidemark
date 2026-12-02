@@ -70,12 +70,12 @@ export function PrepSplit({ startDate, onCommitted }: { startDate: string; onCom
   if (recipes.initial) return <Skeleton className="h-28 w-full" />;
   if (recipes.error && !recipes.data) return <LoadError error={recipes.error} what="your recipes" onRetry={recipes.reload} compact />;
   if (!recipes.data || recipes.data.length === 0 || !recipe) {
-    return <EmptyState title="No recipes yet">Create one under Recipes &amp; Shortcuts, then split it across days here.</EmptyState>;
+    return <EmptyState title="No recipes yet">Create one under Recipes &amp; Foods, then split it across days here.</EmptyState>;
   }
   if (done !== null) {
     return (
-      <div className="animate-enter flex items-center gap-3 rounded-2xl border border-line bg-surface px-4 py-3.5">
-        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-ok/35 bg-ok-soft text-ok">
+      <div className="animate-enter flex items-center gap-3 border-l-2 border-accent bg-surface/55 py-3 pl-4 pr-3">
+        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-accent/35 bg-accent-soft text-accent-ink">
           <Check size={16} strokeWidth={2.75} aria-hidden />
         </span>
         <p className="text-[14px] font-semibold text-ink">
@@ -98,7 +98,7 @@ export function PrepSplit({ startDate, onCommitted }: { startDate: string; onCom
         </select>
       </label>
 
-      <div className="panel-sunk grid grid-cols-2 gap-x-4 gap-y-2.5 px-4 py-3.5 text-[13px] sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-x-4 gap-y-2.5 border-y border-line py-3.5 text-[13px] sm:grid-cols-4">
         <Stat label="Raw" value={<Num value={recipe.total_raw_weight_g} unit="g" />} />
         <Stat label="Cooked" value={<Num value={recipe.total_cooked_weight_g} unit="g" unknownTip="No cooked weight measured" />} />
         <Stat label="Loss" value={<Num value={recipe.moisture_loss_pct} decimals={1} unit="%" unknownTip="Needs a cooked weight" />} />

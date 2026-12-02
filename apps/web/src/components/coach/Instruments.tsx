@@ -122,7 +122,7 @@ function MacroGap({ seed }: { seed: string }) {
         </label>
       </div>
       {today.data ? (
-        <p className="mt-1.5 text-[11.5px] text-ink-3">
+        <p className="mt-1.5 text-[12px] text-ink-3">
           Left today: <Num value={remaining?.protein_g ?? null} decimals={0} unit="g P" unknownTip="No protein target" /> · <Num value={energyValue(remaining?.energy_kcal, units)} unit={units.energy_unit} unknownTip="No energy target" />
         </p>
       ) : null}
@@ -154,7 +154,7 @@ function MacroGap({ seed }: { seed: string }) {
                 )}
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[13px] font-medium text-ink">{food.name}</p>
-                  <p className="text-[11.5px] text-ink-3">
+                  <p className="text-[12px] text-ink-3">
                     {food.preparation_state.replace('_', ' ')} · <Num value={food.per_100g.protein_g} decimals={1} unit="g P / 100 g" />
                   </p>
                 </div>
@@ -162,7 +162,7 @@ function MacroGap({ seed }: { seed: string }) {
                   <p className="font-semibold text-ink">
                     <Num value={grams} unit="g" unknownTip="Protein not reported" />
                   </p>
-                  <p className={cx('text-[11.5px]', fits === false ? 'text-attn' : 'text-ink-3')}>
+                  <p className={cx('text-[12px]', fits === false ? 'text-attn' : 'text-ink-3')}>
                     <Num value={energyValue(kcal, units)} unit={units.energy_unit} /> {fits === true ? '· fits' : fits === false ? '· over' : ''}
                   </p>
                 </div>
@@ -297,11 +297,11 @@ function WarmupRamp({ seed }: { seed: string }) {
           const plates = loadPlates(kg, bar, unit);
           return (
             <li key={i} className="flex items-center gap-3 py-2">
-              <span className="num w-9 text-[11.5px] text-ink-3">{[50, 70, 85][i]}%</span>
+              <span className="num w-9 text-[12px] text-ink-3">{[50, 70, 85][i]}%</span>
               <span className="num text-[15px] font-semibold text-ink">
                 {fmtTrim(s.load)} {unit} × {s.reps}
               </span>
-              <span className="num ml-auto min-w-0 text-right text-[11.5px] text-ink-3">
+              <span className="num ml-auto min-w-0 text-right text-[12px] text-ink-3">
                 {plates.perSide.length === 0 ? 'bar' : `${plates.perSide.map((p) => fmtTrim(p.value)).join(' + ')} / side`}
               </span>
             </li>
@@ -309,7 +309,7 @@ function WarmupRamp({ seed }: { seed: string }) {
         })}
         {top !== null && top > 0 ? (
           <li className="flex items-center gap-3 py-2">
-            <span className="num w-9 text-[11.5px] text-accent-ink">top</span>
+            <span className="num w-9 text-[12px] text-accent-ink">top</span>
             <span className="num text-[15px] font-semibold text-ink">
               {fmtTrim(top)} {unit}
             </span>
@@ -345,12 +345,12 @@ function Overload() {
             <li key={r.name} className="flex items-center gap-3 py-2 text-[13px]">
               <div className="min-w-0 flex-1">
                 <p className="truncate font-medium text-ink">{r.name}</p>
-                <p className="text-[11.5px] text-ink-3">
+                <p className="text-[12px] text-ink-3">
                   best <Num value={loadValue(r.load, units)} decimals={1} unit={unit} unknownTip="No load PR recorded" /> · e1RM <Num value={loadValue(r.e1rm, units)} decimals={1} unit={unit} estimated={r.e1rm !== null} why="Epley estimate" />
                 </p>
               </div>
               <div className="text-right">
-                <p className="eyebrow !text-[10px]">next</p>
+                <p className="eyebrow !text-[12px]">next</p>
                 <p className="font-semibold text-accent-ink">
                   <Num value={r.load !== null ? kgToDisplay(r.load, unit) + step : null} decimals={1} unit={unit} unknownTip="Needs a load PR first" />
                 </p>

@@ -6,11 +6,11 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../../../lib/client/api';
 import { addDays, fmtDate, localDate } from '../../../lib/client/format';
 import { useApi, useMounted, useNow } from '../../../lib/client/hooks';
-import { CHANNEL_META, InboxRow, matchesScope, ReceiptRow, ReceiptScopeFilter, type ReceiptScope } from '../../../components/activity/Receipts';
+import { ActivityEmptyArt, CHANNEL_META, InboxRow, matchesScope, ReceiptRow, ReceiptScopeFilter, type ReceiptScope } from '../../../components/activity/Receipts';
 import { DateStepper } from '../../../components/today/DateStepper';
 import { IconReceipts } from '../../../components/ui/CadenceIcons';
 import { useToast } from '../../../components/ui/Toast';
-import { Card, cx, EmptyState, LoadError, PageHeader, SectionHead, Segmented, SkeletonRows, ViewTabs } from '../../../components/ui/kit';
+import { cx, EmptyState, LoadError, PageHeader, SectionHead, Segmented, SkeletonRows, ViewTabs } from '../../../components/ui/kit';
 
 type Channel = 'all' | 'manual' | 'agent' | 'mcp' | 'system';
 type InboxFilter = 'open' | 'all';
@@ -219,42 +219,42 @@ export default function ActivityPage() {
           </div>
 
           {items.length > 0 && channel === 'all' ? (
-            <Card className="mb-6" padded={false}>
-              <div className="flex items-baseline justify-between gap-3 px-4 pt-3.5 sm:px-5">
+            <div className="mb-6 border-y border-line">
+              <div className="flex items-baseline justify-between gap-3 pt-3.5">
                 <p className="eyebrow">Channel mix</p>
-                <p className="num text-[11.5px] text-ink-3">{items.length} {selectedDate ? 'on this day' : 'loaded'}</p>
+                <p className="num text-[12px] text-ink-3">{items.length} {selectedDate ? 'on this day' : 'loaded'}</p>
               </div>
               <div
-                className="mx-4 mt-2.5 flex h-2.5 overflow-hidden rounded-[4px] bg-sunken sm:mx-5"
+                className="mt-2.5 flex h-2.5 overflow-hidden rounded-[4px] bg-sunken"
                 role="img"
                 aria-label={`Of the ${items.length} receipts loaded: ${mix.manual} manual, ${mix.agent} AI Coach, ${mix.mcp} MCP, ${mix.system} system`}
               >
-                {SOURCES.map((k) => (mix[k] > 0 ? <span key={k} style={{ width: `${(mix[k] / items.length) * 100}%`, background: CHANNEL_META[k].bar }} className="h-full border-r-2 border-elevated last:border-r-0" /> : null))}
+                {SOURCES.map((k) => (mix[k] > 0 ? <span key={k} style={{ width: `${(mix[k] / items.length) * 100}%`, background: CHANNEL_META[k].bar }} className="h-full border-r-2 border-bg last:border-r-0" /> : null))}
               </div>
-              <ul className="mt-3 grid grid-cols-2 border-t border-line sm:grid-cols-4">
+              <ul className="mt-3 grid grid-cols-2 sm:grid-cols-4">
                 {SOURCES.map((k, i) => {
                   const meta = CHANNEL_META[k];
                   return (
-                    <li key={k} className={cx('border-line', i % 2 === 1 && 'border-l', i >= 2 && 'border-t sm:border-t-0', i >= 1 && 'sm:border-l')}>
+                    <li key={k} className={cx('border-line', i >= 2 && 'border-t sm:border-t-0')}>
                       <button
                         type="button"
-                        className="group flex min-h-11 w-full items-center gap-2.5 px-4 py-3 text-left transition-colors duration-150 hover:bg-surface sm:px-5"
+                        className="group -mx-1 flex min-h-11 w-full items-center gap-2.5 rounded-lg px-1 py-3 text-left transition-colors duration-150 hover:bg-surface"
                         onClick={() => setChannel(k)}
                         title={`Show only ${meta.label} receipts`}
                       >
-                        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-surface group-hover:bg-elevated">
+                        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-surface group-hover:bg-elevated">
                           <meta.icon size={17} tone={meta.tone} />
                         </span>
                         <span className="min-w-0">
-                          <span className="block truncate text-[12px] font-medium text-ink-3">{meta.label}</span>
-                          <span className="num num-display block text-[17px] font-semibold leading-tight text-ink">{mix[k]}</span>
+                          <span className="block truncate text-[12.5px] font-medium text-ink-3">{meta.label}</span>
+                          <span className="num num-display block text-[18px] font-semibold leading-tight text-ink">{mix[k]}</span>
                         </span>
                       </button>
                     </li>
                   );
                 })}
               </ul>
-            </Card>
+            </div>
           ) : null}
 
           {receipts.initial || (receipts.data?.key !== listKey && !receipts.error) ? (
@@ -262,25 +262,25 @@ export default function ActivityPage() {
           ) : receipts.data?.key !== listKey ? (
             <LoadError error={receipts.error} what="your receipts" onRetry={receipts.reload} />
           ) : items.length === 0 ? (
-            <EmptyState title="No matching receipts">
+            <EmptyState title="No matching receipts" art={<ActivityEmptyArt />}>
               {exhausted ? 'Try another scope, channel, or date.' : 'Load older receipts to continue searching this scope.'}
             </EmptyState>
           ) : (
-            <div className="space-y-4">
+            <div className="space-y-6">
               {groups.map(([day, list]) => (
-                <Card key={day} padded={false} className="overflow-hidden">
-                  <h3 className="flex items-baseline justify-between gap-3 border-b border-line bg-surface px-4 py-2.5 sm:px-5">
-                    <span className="text-[13px] font-semibold text-ink">{day === todayStr ? 'Today' : fmtDate(day, { year: day.slice(0, 4) !== todayStr.slice(0, 4) })}</span>
-                    <span className="num text-[11px] text-ink-3">
+                <section key={day} aria-label={day === todayStr ? 'Today' : fmtDate(day)} className="min-w-0">
+                  <h3 className="flex items-baseline justify-between gap-3 border-b border-line-strong pb-2">
+                    <span className="text-[14px] font-semibold tracking-[-0.01em] text-ink">{day === todayStr ? 'Today' : fmtDate(day, { year: day.slice(0, 4) !== todayStr.slice(0, 4) })}</span>
+                    <span className="num text-[12px] text-ink-3">
                       {list.length} receipt{list.length === 1 ? '' : 's'}
                     </span>
                   </h3>
-                  <ul className="px-4 sm:px-5 [&>li:first-child]:border-t-0">
+                  <ul className="[&>li:first-child]:border-t-0">
                     {list.map((item) => (
                       <ReceiptRow key={item.id} item={item} now={now} />
                     ))}
                   </ul>
-                </Card>
+                </section>
               ))}
             </div>
           )}
@@ -316,11 +316,11 @@ export default function ActivityPage() {
           ) : inbox.data === null ? (
             <LoadError error={inbox.error} what="your inbox" onRetry={inbox.reload} compact />
           ) : inboxItems.length === 0 ? (
-            <EmptyState title={inboxFilter === 'open' ? 'Nothing needs you' : 'Inbox is empty'}>
-              Proposals and digests appear here.
+            <EmptyState title={inboxFilter === 'open' ? 'Nothing needs you' : 'Inbox is empty'} art={<ActivityEmptyArt />}>
+              Proposals the Coach or a connected app want you to approve, and your digests, appear here.
             </EmptyState>
           ) : (
-            <ul className="space-y-3">
+            <ul className="border-b border-line [&>li:first-child]:border-t-0">
               {inboxItems.map((item) => (
                 <InboxRow key={item.id} item={item} card highlighted={item.id === targetId} diff={diffFor(item)} />
               ))}

@@ -177,19 +177,19 @@ function streakLine(days: number): string {
  */
 function TideStatusCard({ tide, onNavigate, className }: { tide: TideStatusState; onNavigate?: () => void; className?: string }) {
   return (
-    <Link href={AWARDS_HREF} onClick={onNavigate} aria-label={tide ? `Tide, level ${tide.level.level}, ${tide.level.rank_title}. ${streakLine(tide.streak.current_days)}. Open awards.` : 'Tide. Open awards.'} className={cx('card card-press flex items-center gap-2.5 p-2.5', className)}>
-      <TideAvatar stage={tide?.mascot.stage} mood={tide?.mascot.mood} size={42} className="shrink-0" />
+    <Link href={AWARDS_HREF} onClick={onNavigate} data-tone="accent" aria-label={tide ? `Tide, your training companion: level ${tide.level.level}, ${tide.level.rank_title}. ${streakLine(tide.streak.current_days)}. Open awards.` : 'Tide, your training companion. Open awards.'} className={cx('card card-press flex items-center gap-3 p-2.5', className)}>
+      <TideAvatar stage={tide?.mascot.stage} mood={tide?.mascot.mood} size={44} className="shrink-0" />
       <span className="min-w-0 flex-1">
         {tide ? (
           <>
             <span className="flex items-baseline gap-1.5">
-              <span className="num shrink-0 rounded-md bg-accent px-1.5 py-[3px] text-[10.5px] font-bold leading-none text-on-accent">LV {tide.level.level}</span>
+              <span className="num shrink-0 rounded-[5px] bg-accent px-1.5 py-[3px] text-[10.5px] font-bold leading-none text-on-accent shadow-[0_1.5px_0_var(--accent-lip)]">LV {tide.level.level}</span>
               <span className="truncate text-[12.5px] font-semibold leading-tight text-ink">{tide.level.rank_title}</span>
             </span>
             <span className="mt-1.5 block">
-              <Meter value={tide.level.xp_in_level} max={tide.level.xp_for_next_level} height={5} label="Progress to the next level" />
+              <Meter value={tide.level.xp_in_level} max={tide.level.xp_for_next_level} height={6} label="Progress to the next level" />
             </span>
-            <span className="mt-1.5 flex items-center gap-1 text-[11px] leading-none text-ink-3">
+            <span className={cx('mt-1.5 flex items-center gap-1 text-[11px] font-medium leading-none', tide.streak.current_days > 0 ? 'text-coral-ink' : 'text-ink-3')}>
               <IconFuelFlame size={12} tone={tide.streak.current_days > 0 ? 'coral' : 'ink'} className="shrink-0" />
               <span className="num truncate">{streakLine(tide.streak.current_days)}</span>
             </span>
@@ -203,7 +203,7 @@ function TideStatusCard({ tide, onNavigate, className }: { tide: TideStatusState
         ) : (
           <>
             <span className="block truncate text-[12.5px] font-semibold text-ink">Tide</span>
-            <span className="mt-0.5 flex items-center gap-1 text-[11px] text-ink-3">
+            <span className="mt-0.5 flex items-center gap-1 text-[11px] text-ink-2">
               <IconTrophyCrest size={12} className="shrink-0" /> Awards and streaks
             </span>
           </>
@@ -214,7 +214,8 @@ function TideStatusCard({ tide, onNavigate, className }: { tide: TideStatusState
 }
 
 /**
- * Root frame. Auth and OAuth pages render bare; every app route gets the persistent chrome: navigation, the
+ * Root frame. Auth, OAuth and unknown paths (the `not-found` screen) render bare on the canvas; every app route
+ * gets the persistent chrome: navigation, the
  * Tide status card, the ⌘K pill, the sync badge and the Coach. The chrome is flat: solid surfaces, hairlines
  * and a 2px lip on the pieces that press, so each route's content reads as one open canvas (max 1080px).
  *
@@ -286,11 +287,19 @@ function AppChrome({ pathname, children }: { pathname: string; children: ReactNo
   );
 }
 
+/** Sidebar row. The current place is an Electric Cobalt pill with a solid 3px indicator bar on its leading edge. */
 function navClass(on: boolean): string {
   return cx(
-    'flex h-10 items-center gap-3 rounded-xl border px-3 text-[14px] font-medium transition-[background-color,border-color,color,box-shadow] duration-150',
-    on ? 'border-line bg-elevated font-semibold text-ink shadow-[0_2px_0_var(--line)]' : 'border-transparent text-ink-2 hover:bg-surface hover:text-ink',
+    'relative flex h-10 items-center gap-3 rounded-xl border px-3 text-[14px] font-medium transition-[background-color,border-color,color,box-shadow] duration-150',
+    on
+      ? 'border-accent/35 bg-accent-soft font-semibold text-accent-ink shadow-[0_2px_0_color-mix(in_oklab,var(--accent)_30%,var(--line))]'
+      : 'border-transparent text-ink-2 hover:bg-surface hover:text-ink',
   );
+}
+
+/** The solid indicator bar inside an active sidebar row: a flat rule, never a dot. */
+function NavIndicator({ on }: { on: boolean }) {
+  return on ? <span aria-hidden className="absolute inset-y-2 left-0 w-[3px] rounded-r-[3px] bg-accent" /> : null;
 }
 
 /** The Coach's waiting state as a counter: the unread count, or `!` when it needs an answer. Never a bare dot. */
@@ -320,7 +329,7 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
   return (
     <div data-app-shell className={cx('min-h-dvh md:pl-[208px] lg:pl-[228px]', !onCoach && coach.open && coach.docked && 'xl:pr-[440px] 2xl:pr-[500px]')}>
       {/* ── Desktop rail */}
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-[208px] flex-col border-r border-line bg-surface md:flex lg:w-[228px]">
+      <aside className="fixed inset-y-0 left-0 z-40 hidden w-[208px] flex-col border-r border-line bg-elevated md:flex lg:w-[228px]">
         <div className="flex items-center gap-2.5 px-4 pb-4 pt-5 lg:px-5">
           <Link href="/" aria-label="Tidemark — Today" className="rounded-lg">
             <Wordmark />
@@ -357,9 +366,10 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
                   return (
                     <li key={item.href}>
                       <Link href={item.href} aria-current={on ? 'page' : undefined} className={navClass(on)}>
+                        <NavIndicator on={on} />
                         <item.icon size={19} tone={on ? 'accent' : 'ink'} active={on} />
                         <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                        {badge ? <CoachBadge unread={coach.unread} needsYou={coach.needsYou} className="!border-surface" /> : null}
+                        {badge ? <CoachBadge unread={coach.unread} needsYou={coach.needsYou} className="!border-elevated" /> : null}
                         {badge ? <span className="sr-only">{coachWaitingText}</span> : null}
                       </Link>
                     </li>
@@ -371,6 +381,7 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
         </nav>
         <div className="space-y-1 border-t border-line px-2.5 py-3 lg:px-3">
           <Link href="/settings" aria-current={isActive('/settings') ? 'page' : undefined} className={navClass(isActive('/settings'))}>
+            <NavIndicator on={isActive('/settings')} />
             <IconSettings size={19} tone={isActive('/settings') ? 'accent' : 'ink'} active={isActive('/settings')} />
             <span className="min-w-0 flex-1 truncate">Settings</span>
           </Link>
@@ -418,7 +429,7 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
             </span>
             <Link
               href={AWARDS_HREF}
-              aria-label={tide ? `Tide, level ${tide.level.level}. Open awards.` : 'Tide. Open awards.'}
+              aria-label={tide ? `Tide, your training companion: level ${tide.level.level}. Open awards.` : 'Tide, your training companion. Open awards.'}
               className="relative inline-flex h-11 w-11 items-center justify-center rounded-xl transition-transform duration-150 active:scale-95 md:hidden"
             >
               <TideAvatar stage={tide?.mascot.stage} mood={tide?.mascot.mood} size={34} />
@@ -459,7 +470,7 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
       </main>
 
       {/* ── Phone tab bar */}
-      <nav aria-label="Primary" className="safe-b safe-x fixed inset-x-0 bottom-0 z-40 border-t border-line bg-bg md:hidden">
+      <nav aria-label="Primary" className="safe-b safe-x fixed inset-x-0 bottom-0 z-40 border-t border-line bg-elevated md:hidden">
         <ul className="mx-auto grid h-[62px] max-w-[520px] grid-cols-5">
           {TABS.map((item) => {
             const on = isActive(item.href);
@@ -467,8 +478,9 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
             const badge = item.href === '/coach' && !on && coachWaiting;
             return (
               <li key={item.href} className="min-w-0">
-                <Link href={item.href} aria-current={on ? 'page' : undefined} className={cx('flex h-full min-h-[48px] min-w-0 flex-col items-center justify-center gap-1 px-0.5 transition-colors duration-150', on ? 'text-ink' : 'text-ink-3')}>
-                  <span className={cx('relative grid h-[30px] w-[52px] place-items-center rounded-[10px] border transition-[background-color,border-color] duration-150', on ? 'border-line bg-accent-soft' : 'border-transparent')}>
+                <Link href={item.href} aria-current={on ? 'page' : undefined} className={cx('relative flex h-full min-h-[48px] min-w-0 flex-col items-center justify-center gap-1 px-0.5 transition-colors duration-150', on ? 'text-accent-ink' : 'text-ink-3')}>
+                  {on ? <span aria-hidden className="absolute left-1/2 top-0 h-[3px] w-8 -translate-x-1/2 rounded-b-[3px] bg-accent" /> : null}
+                  <span className={cx('relative grid h-[30px] w-[52px] place-items-center rounded-[10px] border transition-[background-color,border-color] duration-150', on ? 'border-accent/35 bg-accent-soft' : 'border-transparent')}>
                     <item.icon size={21} tone={on ? 'accent' : 'ink'} active={on} />
                     {badge ? <CoachBadge unread={coach.unread} needsYou={coach.needsYou} className="absolute -right-1.5 -top-2" /> : null}
                   </span>
@@ -487,7 +499,7 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
           {[...NAV.filter((n) => !TABS.includes(n)), { href: '/settings', label: 'Settings', icon: IconSettings }].map((item) => (
             <li key={item.href}>
               <Link href={item.href} onClick={() => setMoreOpen(false)} aria-current={isActive(item.href) ? 'page' : undefined} className={cx('flex h-14 items-center gap-3.5 text-[15.5px] text-ink', isActive(item.href) ? 'font-semibold' : 'font-medium')}>
-                <span className={cx('grid h-9 w-9 shrink-0 place-items-center rounded-[10px] border', isActive(item.href) ? 'border-line bg-accent-soft' : 'border-line bg-surface')}>
+                <span className={cx('grid h-9 w-9 shrink-0 place-items-center rounded-[10px] border', isActive(item.href) ? 'border-accent/35 bg-accent-soft' : 'border-line bg-surface')}>
                   <item.icon size={20} tone={isActive(item.href) ? 'accent' : 'ink'} active={isActive(item.href)} />
                 </span>
                 {item.label}

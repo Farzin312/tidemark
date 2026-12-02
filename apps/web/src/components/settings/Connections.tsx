@@ -246,7 +246,7 @@ export function ModelsPanel() {
                   <p className="num mt-1 break-all text-[12px] text-ink-2">
                     {m.model_id} <span className="text-ink-3">· {m.base_url}</span>
                   </p>
-                  <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-ink-3">
+                  <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-ink-3">
                     <span className="inline-flex items-center gap-1">
                       {m.data_egress === 'local_network' ? <HardDrive size={12} aria-hidden /> : <Globe size={12} aria-hidden />}
                       {m.data_egress === 'local_network' ? 'Local network' : 'Third-party API'}
@@ -439,11 +439,11 @@ export function AiPermissionsPanel() {
                     {copy.title}
                   </span>
                   {saving === type ? (
-                    <span className="inline-flex items-center gap-1 text-[11.5px] text-ink-3">
+                    <span className="inline-flex items-center gap-1 text-[12px] text-ink-3">
                       <Loader2 size={11} className="animate-spin" aria-hidden /> Saving…
                     </span>
                   ) : savedKey === type ? (
-                    <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-ok">
+                    <span className="inline-flex items-center gap-1 text-[12px] font-medium text-ok">
                       <Check size={11} aria-hidden /> Saved
                     </span>
                   ) : null}
@@ -601,7 +601,7 @@ function AddModel({ initialPurpose, canShare, onDone }: { initialPurpose: ModelP
                 </button>
               ))}
             </div>
-            <p className="mt-1.5 text-[11.5px] leading-snug text-ink-3">{quickNote ? `${quickNote} Paste the API key below; the model ID stays editable.` : 'Fills the form for OpenAI. You only add the API key.'}</p>
+            <p className="mt-1.5 text-[12px] leading-snug text-ink-3">{quickNote ? `${quickNote} Paste the API key below; the model ID stays editable.` : 'Fills the form for OpenAI. You only add the API key.'}</p>
           </div>
         ) : null}
 
@@ -734,7 +734,7 @@ export function McpConnect({ publicUrl, multiUser }: { publicUrl: string; multiU
         <span className={cx('chip', publicReady ? 'chip-ok' : 'chip-attn')}>{publicReady ? 'Public HTTPS' : 'Local address'}</span>
       </div>
 
-      <div className="mt-4 rounded-xl border border-line bg-surface p-3.5 sm:p-4">
+      <div className="mt-4 border-l-2 border-accent pl-3.5 sm:pl-4">
         <p className="eyebrow flex items-center gap-1.5">
           <IconMcpPlug size={14} />
           Canonical MCP server URL
@@ -816,9 +816,9 @@ export function McpPanel({ publicUrl }: { publicUrl: string }) {
         ) : clients.data.length === 0 ? (
           <p className="border-t border-line pt-4 text-[12.5px] text-ink-3">No apps connected.</p>
         ) : (
-          <ul className="space-y-2.5">
+          <ul className="divide-y divide-line border-y border-line">
             {clients.data.map((c) => (
-              <li key={c.id} className="rounded-xl border border-line bg-surface px-3.5 py-3">
+              <li key={c.id} className="py-3.5">
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
                   {c.status === 'active' ? <ShieldCheck size={15} className="shrink-0 text-ok" aria-label="Active" /> : <AlertTriangle size={15} className="shrink-0 text-attn" aria-label={c.status.replace(/_/g, ' ')} />}
                   <p className="text-[14px] font-semibold text-ink">“{c.client_name}”</p>
@@ -830,14 +830,14 @@ export function McpPanel({ publicUrl }: { publicUrl: string }) {
                     {revoking === c.id ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />} Revoke
                   </button>
                 </div>
-                <p className="mt-1 text-[11.5px] text-ink-3">
+                <p className="mt-1 text-[12px] text-ink-3">
                   {c.redirect_hosts.length > 0 ? <span className="num break-all">{c.redirect_hosts.join(', ')} · </span> : null}
                   <span className="num">{c.active_token_count}</span> token{c.active_token_count === 1 ? '' : 's'} · {c.last_used_at ? `used ${fmtRelative(c.last_used_at)}` : 'never used'}
                 </p>
                 {c.granted_scopes.length > 0 ? (
                   <p className="mt-1.5 flex flex-wrap gap-1">
                     {c.granted_scopes.map((s) => (
-                      <span key={s} className="chip num !text-[10.5px]">
+                      <span key={s} className="chip num !text-[12px]">
                         {s}
                       </span>
                     ))}
@@ -852,7 +852,7 @@ export function McpPanel({ publicUrl }: { publicUrl: string }) {
       <details className="mt-6 border-t border-line pt-4">
         <summary className="eyebrow link-target flex w-full cursor-pointer list-none items-center justify-between">
           <span>Config snippet for other MCP clients</span>
-          <span className="text-[11.5px] font-medium normal-case tracking-normal text-ink-3">Show</span>
+          <span className="text-[12px] font-medium normal-case tracking-normal text-ink-3">Show</span>
         </summary>
         <div className="mt-3 flex min-w-0 flex-col gap-2 sm:flex-row sm:items-start">
           <pre className="num scroll-quiet w-full min-w-0 flex-1 overflow-x-auto rounded-xl bg-surface px-3.5 py-3 text-[12px] leading-relaxed text-ink">{snippet}</pre>

@@ -1,9 +1,9 @@
 'use client';
 
 import { ENERGY_FLOOR_KCAL } from '@cadence/contracts';
-import { ArrowRight, Check, Download, Loader2, Plug, Smartphone } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, Download, Loader2, Plug, Smartphone, X } from 'lucide-react';
 import Link from 'next/link';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useId, useState, type InputHTMLAttributes, type ReactNode } from 'react';
 import { api, isQueued, notifyDataChanged, type GoalValues, type ProgressOverviewDto, type SettingsPatch, type SettingsView } from '../../lib/client/api';
 import { fmt, toNumber } from '../../lib/client/format';
 import { displayToKcal, FLUID_UNIT_PREF, formatEnergy, kcalToDisplay, useUnits, type Units } from '../../lib/client/units';
@@ -33,34 +33,51 @@ import {
   type GoalFocus,
   type TargetSuggestion,
 } from '../settings/coach-profile';
-import { Pills } from '../settings/CoachProfile';
 import { useInstallPrompt } from '../settings/install';
 import { useCoach } from '../coach/CoachProvider';
 import { TideMascot } from '../mascot/TideMascot';
 import { IconCoach } from '../ui/CadenceIcons';
 import { Num } from '../ui/Num';
-import { cx, Field, InlineError, Segmented } from '../ui/kit';
+import { cx, InlineError, Segmented, Switch } from '../ui/kit';
 import { useToast } from '../ui/Toast';
 
 const DAY_BOUNDARIES = [0, 60, 120, 180, 240, 300] as const;
 type Profile = SettingsView['profile'];
-type Step = 0 | 1 | 2 | 3;
+export type SetupStep = 0 | 1 | 2 | 3;
+type Step = SetupStep;
 const LAST_STEP: Step = 3;
+const AUTO_LOG_PREF = 'agent.auto_execute_tier1';
 
-const STEPS: { title: string; note: string }[] = [
-  { title: 'Body stats & units', note: 'The inputs behind your starting energy estimate.' },
-  { title: 'Goal & daily targets', note: 'A Day-1 estimate you can see the working of, and edit.' },
-  { title: 'Training & food context', note: 'What the Coach should know before it suggests anything.' },
-  { title: 'AI, apps & phone', note: 'Optional: three ways to get more out of Tidemark.' },
+const STEPS: { tab: string; title: string; note: string }[] = [
+  { tab: 'Body & units', title: 'Body stats & units', note: 'The inputs behind your starting energy estimate.' },
+  { tab: 'Goals & targets', title: 'Goal & daily targets', note: 'A Day-1 estimate with its working shown, ready to edit.' },
+  { tab: 'Routine & diet', title: 'Training & food context', note: 'What the Coach should know before it suggests anything.' },
+  { tab: 'AI & apps', title: 'AI, apps & phone', note: 'Optional ways to get more out of Tidemark.' },
 ];
 
+/** Steps 0–2 write something; `same` means the step was valid but nothing had changed. */
+type SaveResult = false | 'saved' | 'same';
+
 /**
- * First-run guide on Today: four short steps — body stats, goal and daily targets, training and food context,
- * then AI, apps and phone. "Save & continue" writes a step; "Skip step" and "Skip for now" write nothing more.
- * It renders nothing once `profile.onboarding_completed_at` is set. Pass the page's own `settings` reader to
- * avoid a second request.
+ * Setup Studio on Today: four named steps — body stats, goal and daily targets, training and food context, then
+ * AI, apps and phone. First run: it shows until `profile.onboarding_completed_at` is set ("Skip for now" and
+ * "Finish setup" set it). Adjust mode (`forceOpen`): it opens on `initialStep` even after setup is done, keeps the
+ * completion timestamp intact, and `onClose` fires when the athlete closes it. Pass the page's own `settings`
+ * reader to avoid a second request.
  */
-export function OnboardingGuide({ className, settings: shared }: { className?: string; settings?: ApiState<SettingsView> }) {
+export function OnboardingGuide({
+  className,
+  settings: shared,
+  forceOpen = false,
+  initialStep,
+  onClose,
+}: {
+  className?: string;
+  settings?: ApiState<SettingsView>;
+  forceOpen?: boolean;
+  initialStep?: 0 | 1 | 2 | 3;
+  onClose?: () => void;
+}) {
   const own = useApi(shared ? null : 'settings', (signal) => api.settings.get(signal));
   const settings = shared ?? own;
   // null until storage has been read, so the guide never flashes for someone who already finished it.
@@ -68,8 +85,22 @@ export function OnboardingGuide({ className, settings: shared }: { className?: s
   useEffect(() => setDone(readOnboardingDone()), []);
 
   const data = settings.data;
-  if (!data || done !== false || data.profile.onboarding_completed_at) return null;
-  return <Guide settings={data} onSettings={settings.setData} onDone={() => setDone(true)} className={className} />;
+  if (!data) return null;
+  if (forceOpen) return <Guide mode="adjust" initialStep={initialStep} settings={data} onSettings={settings.setData} onDone={() => onClose?.()} className={className} />;
+  if (done !== false || data.profile.onboarding_completed_at) return null;
+  return (
+    <Guide
+      mode="first-run"
+      initialStep={initialStep}
+      settings={data}
+      onSettings={settings.setData}
+      onDone={() => {
+        setDone(true);
+        onClose?.();
+      }}
+      className={className}
+    />
+  );
 }
 
 // ─────────────────────────────────────────────────────────────── answers
@@ -136,20 +167,43 @@ function convertDraft(draft: Draft, toImperial: boolean): Draft {
   return next;
 }
 
-function Guide({ settings, onSettings, onDone, className }: { settings: SettingsView; onSettings: (next: SettingsView) => void; onDone: () => void; className?: string }) {
+function Guide({
+  mode,
+  initialStep,
+  settings,
+  onSettings,
+  onDone,
+  className,
+}: {
+  mode: 'first-run' | 'adjust';
+  initialStep?: Step;
+  settings: SettingsView;
+  onSettings: (next: SettingsView) => void;
+  onDone: () => void;
+  className?: string;
+}) {
   const toast = useToast();
   const coach = useCoach();
   const goals = useApi('goals', (signal) => api.goals.overview(signal));
   const progress = useApi('progress:30', (signal) => api.progress.overview(30, signal));
-  const [step, setStep] = useState<Step>(0);
+  const [step, setStep] = useState<Step>(initialStep ?? 0);
+  const [visited, setVisited] = useState<ReadonlySet<Step>>(() => new Set<Step>());
   const [draft, setDraft] = useState<Draft>({});
   const [macros, setMacros] = useState<MacroDraft>({});
-  const [busy, setBusy] = useState<'save' | 'finish' | 'skip' | null>(null);
+  const [busy, setBusy] = useState<'save' | 'stay' | 'finish' | 'skip' | 'auto' | null>(null);
   const [error, setError] = useState<unknown>(null);
   /** The weight this guide already logged, so going back and saving again never logs it twice. */
   const [loggedKg, setLoggedKg] = useState<number | null>(null);
   // Steps 2 and 3 compare against the goals in effect, so they wait for that answer before saving.
   const waitingOnGoals = goals.initial;
+  const adjusting = mode === 'adjust';
+
+  // A deep link (`/?setup=1&step=2`) or a second "Adjust" tap moves the studio to the asked-for step.
+  useEffect(() => {
+    if (initialStep === undefined) return;
+    setError(null);
+    setStep(initialStep);
+  }, [initialStep]);
 
   const units = useUnits(settings);
   const profile = settings.profile;
@@ -233,7 +287,7 @@ function Guide({ settings, onSettings, onDone, className }: { settings: Settings
   // ── writes, one per step
   const patchSettings = async (patch: SettingsPatch) => onSettings(await api.settings.patch(patch));
 
-  const saveBody = async (): Promise<boolean> => {
+  const saveBody = async (): Promise<SaveResult> => {
     if (weightBad || heightBad || birthBad) return false;
     const patch: Partial<Profile> = {};
     if (heightEdited && heightCm !== null && heightCm !== profile.height_cm) patch.height_cm = heightCm;
@@ -254,11 +308,12 @@ function Guide({ settings, onSettings, onDone, className }: { settings: Settings
     if (changed || isNew) {
       notifyDataChanged();
       toast.push({ title: 'Body stats saved', detail: isNew ? `${a.weight.trim()} ${weightUnit} ${queued ? 'queued as' : 'logged as'} today's weigh-in` : undefined, tone: queued ? 'attn' : 'ok', ttlMs: 2600 });
+      return 'saved';
     }
-    return true;
+    return 'same';
   };
 
-  const saveTargets = async (): Promise<boolean> => {
+  const saveTargets = async (): Promise<SaveResult> => {
     if (targetBad || kcalBad) return false;
     let wrote = false;
     if (a.focus && a.focus !== stored.goalFocus) {
@@ -275,19 +330,20 @@ function Guide({ settings, onSettings, onDone, className }: { settings: Settings
     const same =
       untouched ||
       (nutrition !== null &&
-      (values.energy_kcal ?? null) === nutrition.energy_kcal &&
-      (values.protein_g ?? null) === nutrition.protein_g &&
-      (values.carbohydrate_g ?? null) === nutrition.carbohydrate_g &&
-      (values.fat_g ?? null) === nutrition.fat_g);
+        (values.energy_kcal ?? null) === nutrition.energy_kcal &&
+        (values.protein_g ?? null) === nutrition.protein_g &&
+        (values.carbohydrate_g ?? null) === nutrition.carbohydrate_g &&
+        (values.fat_g ?? null) === nutrition.fat_g);
     const notes: string[] = [];
+    const rationale = adjusting ? 'Adjusted in Setup Studio' : 'Set during first-time setup';
     if (Object.keys(values).length > 0 && !same) {
-      const res = await api.goals.activate({ kind: 'nutrition_targets', ...values, rationale: 'Set during first-time setup' });
+      const res = await api.goals.activate({ kind: 'nutrition_targets', ...values, rationale });
       notes.push(...res.safety_notes);
       wrote = true;
     }
     const target = plausibleKg(targetKg) && targetKg !== null ? Math.round(targetKg * 10) / 10 : null;
     if (draft.targetWeight !== undefined && target !== null && target !== bodyGoal?.target_weight_kg) {
-      const res = await api.goals.activate({ kind: 'body_weight', target_weight_kg: target, ...(rateKg !== null ? { target_rate_kg_per_week: rateKg } : {}), rationale: 'Set during first-time setup' });
+      const res = await api.goals.activate({ kind: 'body_weight', target_weight_kg: target, ...(rateKg !== null ? { target_rate_kg_per_week: rateKg } : {}), rationale });
       notes.push(...res.safety_notes);
       wrote = true;
     }
@@ -296,14 +352,15 @@ function Guide({ settings, onSettings, onDone, className }: { settings: Settings
       goals.reload();
       toast.push({
         title: values.energy_kcal != null ? `Daily target set · ${formatEnergy(values.energy_kcal, units)}` : 'Goal saved',
-        detail: notes.length > 0 ? notes.join(' · ') : 'Adjust it any time on Goals',
+        detail: notes.length > 0 ? notes.join(' · ') : 'Adjust it any time from Today or Goals',
         tone: notes.length > 0 ? 'attn' : 'ok',
       });
+      return 'saved';
     }
-    return true;
+    return 'same';
   };
 
-  const saveContext = async (): Promise<boolean> => {
+  const saveContext = async (): Promise<SaveResult> => {
     const patch = coachProfilePatch(stored, {
       goalFocus: stored.goalFocus,
       dietaryPreferences: a.diets,
@@ -315,21 +372,33 @@ function Guide({ settings, onSettings, onDone, className }: { settings: Settings
     const changed = Object.keys(patch).length > 0;
     if (changed) await patchSettings({ preferences: patch });
     const newFrequency = a.days !== null && a.days !== frequency?.sessions_per_week;
-    if (newFrequency && a.days !== null) await api.goals.activate({ kind: 'training_frequency', sessions_per_week: a.days, rationale: 'Set during first-time setup' });
+    if (newFrequency && a.days !== null) await api.goals.activate({ kind: 'training_frequency', sessions_per_week: a.days, rationale: adjusting ? 'Adjusted in Setup Studio' : 'Set during first-time setup' });
     if (changed || newFrequency) {
       notifyDataChanged();
       goals.reload();
       toast.push({ title: 'Coach context saved', detail: newFrequency && a.days !== null ? `Training goal · ${a.days} session${a.days === 1 ? '' : 's'}/wk` : undefined, tone: 'ok', ttlMs: 2600 });
+      return 'saved';
     }
-    return true;
+    return 'same';
   };
 
-  const advance = async () => {
-    setBusy('save');
+  const saveStep = (): Promise<SaveResult> => (step === 0 ? saveBody() : step === 1 ? saveTargets() : step === 2 ? saveContext() : Promise.resolve('same'));
+
+  const markVisited = (at: Step) => setVisited((v) => (v.has(at) ? v : new Set(v).add(at)));
+
+  /** Saves the step on screen; `stay` keeps it open (adjust mode), otherwise the next step follows. */
+  const commit = async (stay: boolean) => {
+    setBusy(stay ? 'stay' : 'save');
     setError(null);
     try {
-      const ok = step === 0 ? await saveBody() : step === 1 ? await saveTargets() : await saveContext();
-      if (ok) setStep((s) => Math.min(LAST_STEP, s + 1) as Step);
+      const result = await saveStep();
+      if (result === false) return;
+      markVisited(step);
+      if (stay) {
+        if (result === 'same') toast.push({ title: 'Nothing changed', detail: `${STEPS[step]?.tab ?? 'This step'} already matches`, tone: 'ok', ttlMs: 2000 });
+      } else {
+        setStep((s) => Math.min(LAST_STEP, s + 1) as Step);
+      }
     } catch (cause) {
       setError(cause);
     } finally {
@@ -339,10 +408,16 @@ function Guide({ settings, onSettings, onDone, className }: { settings: Settings
 
   const go = (to: number) => {
     setError(null);
+    markVisited(step);
     setStep(Math.max(0, Math.min(LAST_STEP, to)) as Step);
   };
 
   const close = async (how: 'finish' | 'skip') => {
+    if (adjusting) {
+      if (how === 'finish') toast.push({ title: 'Setup updated', detail: 'Adjust it again any time from Today', tone: 'ok', ttlMs: 2400 });
+      onDone();
+      return;
+    }
     setBusy(how);
     try {
       onSettings(await api.settings.patchProfile({ onboarding_completed_at: new Date().toISOString() }));
@@ -350,7 +425,7 @@ function Guide({ settings, onSettings, onDone, className }: { settings: Settings
       // Older servers do not store the timestamp. The device remembers instead; nothing else is lost.
     }
     writeOnboardingDone();
-    if (how === 'finish') toast.push({ title: 'Setup finished', detail: 'Change any of it in Settings → Profile', tone: 'ok' });
+    if (how === 'finish') toast.push({ title: 'Setup finished', detail: 'Adjust any step from Today → Adjust setup', tone: 'ok' });
     onDone();
   };
 
@@ -377,7 +452,7 @@ function Guide({ settings, onSettings, onDone, className }: { settings: Settings
   // written until the athlete approves a proposal, so the manual steps stay available alongside it.
   const askCoach = () =>
     coach.compose(
-      `Set up Tidemark for me. Ask me what you need (body stats, goal, training days and food preferences), one question at a time, then propose my daily energy and macro targets for me to approve. Start with: ${STEPS[step]?.title ?? 'body stats'}.`,
+      `${adjusting ? 'Help me adjust my Tidemark setup' : 'Set up Tidemark for me'}. Ask me what you need (body stats, goal, training days and food preferences), one question at a time, then propose my daily energy and macro targets for me to approve. Start with: ${STEPS[step]?.title ?? 'body stats'}.`,
       'nutritionist',
     );
 
@@ -391,75 +466,121 @@ function Guide({ settings, onSettings, onDone, className }: { settings: Settings
     }
   };
 
+  const autoLog = settings.preferences[AUTO_LOG_PREF] === true;
+  const setAutoLog = async (next: boolean) => {
+    setBusy('auto');
+    try {
+      await patchSettings({ preferences: { [AUTO_LOG_PREF]: next } });
+      toast.push({ title: next ? 'Fast Coach Auto-Log on' : 'Coach will ask first', detail: next ? 'Routine logs apply at once with Undo' : undefined, tone: 'ok', ttlMs: 2400 });
+    } catch (cause) {
+      toast.fail("Auto-log wasn't changed", cause);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const titleId = useId();
+  const locked = busy !== null;
+  const waiting = step > 0 && step < LAST_STEP && waitingOnGoals;
+
   return (
-    <section aria-label="First-time setup" className={cx('@container/guide card animate-enter p-4 sm:p-6', className)}>
-      <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-3 sm:gap-x-5 @2xl/guide:grid-cols-[auto_minmax(0,1fr)_auto]">
-        <TideMascot stage="rookie" mood="encouraging" size={76} interactive ariaLabel="Tide the otter, cheering you on" className="shrink-0" />
+    <section aria-labelledby={titleId} className={cx('@container/guide card animate-enter p-5 sm:p-7', className)}>
+      {/* ── Header: Tide, one title, one subtitle, the Coach route and the way out. */}
+      <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-4 @2xl/guide:grid-cols-[auto_minmax(0,1fr)_auto]">
+        <TideMascot stage="rookie" mood="encouraging" size={68} interactive ariaLabel="Tide, your training companion, cheering you on" className="shrink-0" />
         <div className="min-w-0">
-          <p className="eyebrow">
-            Setup · <span className="num">{step + 1}</span> of <span className="num">{STEPS.length}</span>
+          <p className="text-[12.5px] font-semibold text-accent-ink">
+            {adjusting ? 'Setup Studio · adjusting' : 'Setup Studio'} · step <span className="num">{step + 1}</span> of <span className="num">{STEPS.length}</span>
           </p>
-          <h2 className="mt-1 text-[19px] font-semibold tracking-[-0.02em] text-ink">{STEPS[step]?.title}</h2>
-          <p className="mt-0.5 text-[12.5px] text-ink-3">{STEPS[step]?.note}</p>
-          <p className="mt-1.5 hidden text-[12.5px] font-medium text-ink-2 sm:block">Tide&apos;s got you. Fill it in yourself, or let the Coach ask the questions.</p>
+          <h2 id={titleId} className="mt-1 text-[20px] font-semibold tracking-[-0.025em] text-ink sm:text-[22px]">
+            {adjusting ? 'Adjust your setup' : "Let's set up Tidemark"}
+          </h2>
+          <p className="mt-1 text-[13px] leading-relaxed text-ink-2">
+            {adjusting ? 'Change any step. Your history stays intact and goals update from today.' : 'Four short steps. Fill them in yourself, or let the Coach ask the questions.'}
+          </p>
         </div>
         <div className="col-span-2 flex flex-wrap items-center gap-2 @2xl/guide:col-span-1 @2xl/guide:justify-end">
-          <button type="button" className="btn btn-primary tactile min-w-0 flex-1 @2xl/guide:flex-none" disabled={busy !== null} onClick={askCoach}>
-            <IconCoach size={16} tone="ink" className="shrink-0" /> <span className="truncate">Let Coach set this up for me</span>
+          <button type="button" className="btn tactile min-w-0 flex-1 @2xl/guide:flex-none" disabled={locked} onClick={askCoach}>
+            <IconCoach size={16} tone="accent" className="shrink-0 text-accent" /> <span className="truncate">Ask Coach to set up</span>
           </button>
-          <button type="button" className="btn btn-quiet btn-sm" disabled={busy !== null} onClick={() => void close('skip')}>
-            {busy === 'skip' ? <Loader2 size={13} className="animate-spin" aria-hidden /> : null} Skip for now
-          </button>
+          {adjusting ? (
+            <button type="button" className="btn btn-quiet btn-sm" disabled={locked} onClick={() => void close('skip')}>
+              <X size={14} aria-hidden /> Close
+            </button>
+          ) : (
+            <button type="button" className="btn btn-quiet btn-sm" disabled={locked} onClick={() => void close('skip')}>
+              {busy === 'skip' ? <Loader2 size={13} className="animate-spin" aria-hidden /> : null} Skip for now
+            </button>
+          )}
         </div>
       </div>
 
-      <ol className="mt-3 flex gap-1.5" aria-label="Setup steps">
-        {STEPS.map((s, i) => (
-          <li key={s.title} className="min-w-0 flex-1">
-            <button type="button" onClick={() => go(i)} aria-current={i === step ? 'step' : undefined} aria-label={`Step ${i + 1}: ${s.title}`} className="group block w-full py-1.5">
-              <span className={cx('block h-[3px] rounded-full transition-colors duration-200', i === step ? 'bg-accent' : i < step ? 'bg-ink-2' : 'bg-line-strong group-hover:bg-ink-3')} />
-            </button>
-          </li>
-        ))}
+      {/* ── Named, clickable stepper. A 2×2 grid on a phone so every step stays whole; one wrapping row above. */}
+      <ol className="mt-5 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap" aria-label="Setup steps">
+        {STEPS.map((s, i) => {
+          const on = i === step;
+          const seen = !on && visited.has(i as Step);
+          return (
+            <li key={s.tab} className="min-w-0 sm:shrink-0">
+              <button
+                type="button"
+                onClick={() => go(i)}
+                aria-current={on ? 'step' : undefined}
+                aria-label={`Step ${i + 1}: ${s.title}${seen ? ', visited' : ''}`}
+                className={cx(
+                  'tactile inline-flex h-10 w-full min-w-0 items-center gap-2 whitespace-nowrap rounded-full border px-3.5 text-[13px] sm:w-auto font-semibold transition-colors duration-150',
+                  on ? 'border-accent bg-accent text-on-accent' : seen ? 'border-line-strong bg-elevated text-ink hover:border-accent' : 'border-line bg-elevated text-ink-2 hover:border-line-strong hover:text-ink',
+                )}
+              >
+                {seen ? <Check size={14} strokeWidth={2.6} className="shrink-0 text-accent" aria-hidden /> : <span className="num shrink-0">{i + 1}.</span>}
+                <span className="min-w-0 truncate">{s.tab}</span>
+              </button>
+            </li>
+          );
+        })}
       </ol>
 
-      <div className="mt-3">
-        {step === 0 ? (
-          <BodyStep
-            profile={profile}
-            a={a}
-            set={set}
-            imperial={imperial}
-            weightUnit={weightUnit}
-            year={year}
-            bad={{ weight: weightBad, height: heightBad, birth: birthBad }}
-            hasWeighIn={knownKg !== null}
-            disabled={busy !== null}
-            onUnits={(to) => void switchUnits(to)}
-            onSaveNow={(patch, label) => void saveNow(patch, label)}
-          />
-        ) : null}
-        {step === 1 ? (
-          <TargetsStep
-            units={units}
-            a={a}
-            set={set}
-            weightUnit={weightUnit}
-            imperial={imperial}
-            estimate={estimate}
-            suggestion={suggestion}
-            fields={{ kcal: kcalText, protein: proteinText, carbs: carbsText, fat: fatText }}
-            numbers={{ kcal, protein, carbs, fat }}
-            onMacro={(patch) => setMacros((m) => ({ ...m, ...patch }))}
-            onUseEstimate={() => suggestion && setMacros({ kcal: String(Math.round(kcalToDisplay(suggestion.kcal, units.energy_unit))), protein: String(suggestion.proteinG), carbs: String(suggestion.carbsG), fat: String(suggestion.fatG) })}
-            inEffect={followGoal}
-            bad={{ target: targetBad, kcal: kcalBad }}
-            pace={gapKg === null || targetKg === null ? null : { gapKg, rateKg, targetText: a.targetWeight.trim() }}
-            onBack={() => go(0)}
-          />
-        ) : null}
-        {step === 2 ? <ContextStep a={a} set={set} /> : null}
-        {step === 3 ? <LaunchStep /> : null}
+      <div className="mt-5 border-t border-line pt-5">
+        <h3 className="text-[15px] font-semibold tracking-[-0.01em] text-ink">{STEPS[step]?.title}</h3>
+        <p className="mt-0.5 text-[13px] leading-relaxed text-ink-2">{STEPS[step]?.note}</p>
+        <div className="mt-5">
+          {step === 0 ? (
+            <BodyStep
+              profile={profile}
+              a={a}
+              set={set}
+              imperial={imperial}
+              weightUnit={weightUnit}
+              year={year}
+              bad={{ weight: weightBad, height: heightBad, birth: birthBad }}
+              hasWeighIn={knownKg !== null}
+              disabled={locked}
+              onUnits={(to) => void switchUnits(to)}
+              onSaveNow={(patch, label) => void saveNow(patch, label)}
+            />
+          ) : null}
+          {step === 1 ? (
+            <TargetsStep
+              units={units}
+              a={a}
+              set={set}
+              weightUnit={weightUnit}
+              imperial={imperial}
+              estimate={estimate}
+              suggestion={suggestion}
+              fields={{ kcal: kcalText, protein: proteinText, carbs: carbsText, fat: fatText }}
+              numbers={{ kcal, protein, carbs, fat }}
+              onMacro={(patch) => setMacros((m) => ({ ...m, ...patch }))}
+              onUseEstimate={() => suggestion && setMacros({ kcal: String(Math.round(kcalToDisplay(suggestion.kcal, units.energy_unit))), protein: String(suggestion.proteinG), carbs: String(suggestion.carbsG), fat: String(suggestion.fatG) })}
+              inEffect={followGoal}
+              bad={{ target: targetBad, kcal: kcalBad }}
+              pace={gapKg === null || targetKg === null ? null : { gapKg, rateKg, targetText: a.targetWeight.trim() }}
+              onBack={() => go(0)}
+            />
+          ) : null}
+          {step === 2 ? <ContextStep a={a} set={set} /> : null}
+          {step === 3 ? <LaunchStep autoLog={autoLog} autoBusy={busy === 'auto'} onAutoLog={(next) => void setAutoLog(next)} /> : null}
+        </div>
       </div>
 
       {error ? (
@@ -468,22 +589,29 @@ function Guide({ settings, onSettings, onDone, className }: { settings: Settings
         </div>
       ) : null}
 
-      <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
-        <button type="button" className={cx('btn btn-quiet', step === 0 && 'invisible')} disabled={busy !== null} onClick={() => go(step - 1)}>
+      {/* ── Footer */}
+      <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5">
+        <button type="button" className={cx('btn btn-quiet', step === 0 && 'invisible')} disabled={locked} onClick={() => go(step - 1)}>
           Back
         </button>
         {step < LAST_STEP ? (
-          <span className="flex items-center gap-2">
-            <button type="button" className="btn btn-quiet" disabled={busy !== null} onClick={() => go(step + 1)}>
-              Skip step
-            </button>
-            <button type="button" className="btn btn-ink tactile" disabled={busy !== null || (step > 0 && waitingOnGoals)} onClick={() => void advance()}>
+          <span className="flex flex-wrap items-center justify-end gap-2">
+            {adjusting ? (
+              <button type="button" className="btn tactile" disabled={locked || waiting} onClick={() => void commit(true)}>
+                {busy === 'stay' ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <Check size={15} aria-hidden />} Save step
+              </button>
+            ) : (
+              <button type="button" className="btn btn-quiet" disabled={locked} onClick={() => go(step + 1)}>
+                Skip step
+              </button>
+            )}
+            <button type="button" className="btn btn-primary tactile" disabled={locked || waiting} onClick={() => void commit(false)}>
               {busy === 'save' ? <Loader2 size={15} className="animate-spin" aria-hidden /> : null} Save &amp; continue <ArrowRight size={15} aria-hidden />
             </button>
           </span>
         ) : (
-          <button type="button" className="btn btn-primary tactile" disabled={busy !== null} onClick={() => void close('finish')}>
-            {busy === 'finish' ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <Check size={15} aria-hidden />} Finish setup
+          <button type="button" className="btn btn-primary tactile" disabled={locked} onClick={() => void close('finish')}>
+            {busy === 'finish' ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <Check size={15} aria-hidden />} {adjusting ? 'Done adjusting' : 'Finish setup'}
           </button>
         )}
       </div>
@@ -505,19 +633,57 @@ function useDeviceZone(): string | null {
   return zone;
 }
 
-function Row({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
+/** One question: a 13.5px label, the control, then a calm 12.5px hint (or the error in its place). */
+function Question({ label, hint, error, htmlFor, className, children }: { label: ReactNode; hint?: ReactNode; error?: ReactNode; htmlFor?: string; className?: string; children: ReactNode }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3">
-      <dt className="min-w-0 max-w-[46ch]">
-        <span className="block text-[13.5px] font-medium text-ink">{label}</span>
-        {hint ? <span className="block text-[11.5px] leading-snug text-ink-3">{hint}</span> : null}
-      </dt>
-      <dd className="shrink-0">{children}</dd>
+    <div className={cx('min-w-0', className)}>
+      {htmlFor ? (
+        <label htmlFor={htmlFor} className="mb-1.5 block text-[13.5px] font-semibold text-ink">
+          {label}
+        </label>
+      ) : (
+        <p className="mb-1.5 text-[13.5px] font-semibold text-ink">{label}</p>
+      )}
+      {children}
+      {error ? <p className="mt-1.5 text-[12.5px] font-medium text-err">{error}</p> : hint ? <p className="mt-1.5 text-[12.5px] leading-snug text-ink-3">{hint}</p> : null}
     </div>
   );
 }
 
-const bad = (message: string) => <span className="text-err">{message}</span>;
+/** A compact numeric input: left-aligned value, the unit as a quiet suffix inside the field. */
+function UnitInput({ unit, invalid, className, ...props }: { unit: string; invalid?: boolean; className?: string } & Omit<InputHTMLAttributes<HTMLInputElement>, 'className' | 'aria-invalid'>) {
+  return (
+    <span className={cx('relative block min-w-0', className)}>
+      <input
+        {...props}
+        aria-invalid={invalid || undefined}
+        className={cx('input num h-11 !min-h-11 font-medium text-ink sm:text-[15px]', unit.length > 2 ? '!pr-14' : '!pr-10')}
+      />
+      <span aria-hidden className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-[12.5px] font-medium text-ink-3">
+        {unit}
+      </span>
+    </span>
+  );
+}
+
+/** Cobalt-selected choice pills (single or multi). */
+function ChoicePills<T extends string>({ label, options, isOn, onPick, multi = false }: { label: string; options: readonly { value: T; label: string }[]; isOn: (value: T) => boolean; onPick: (value: T) => void; multi?: boolean }) {
+  return (
+    <div role={multi ? 'group' : 'radiogroup'} aria-label={label} className="flex flex-wrap gap-2">
+      {options.map((o) => {
+        const on = isOn(o.value);
+        return (
+          <button key={o.value} type="button" role={multi ? 'checkbox' : 'radio'} aria-checked={on} data-on={on} data-tone="accent" className="pill tactile min-h-10 !px-3.5 !text-[13px]" onClick={() => onPick(o.value)}>
+            {multi && on ? <Check size={13} strokeWidth={2.6} aria-hidden /> : null}
+            {o.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+const Section = ({ children, className }: { children: ReactNode; className?: string }) => <div className={cx('mt-6 border-t border-line pt-5', className)}>{children}</div>;
 
 // ─────────────────────────────────────────────────────────────── 1 · body stats & units
 
@@ -548,19 +714,18 @@ function BodyStep({
   onSaveNow: (patch: SettingsPatch, label: string) => void;
 }) {
   const deviceZone = useDeviceZone();
-  const level = ACTIVITY_LEVELS.find((l) => l.value === a.activity);
+  const id = useId();
 
   return (
-    <div className={cx(disabled && ' transition-opacity')}>
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-y border-line py-3">
-        <p className="min-w-0">
-          <span className="block text-[13.5px] font-medium text-ink">Units</span>
-          <span className="block text-[11.5px] text-ink-3">{imperial ? 'lb · ft/in · mi' : 'kg · cm · km'}</span>
-        </p>
+    <div aria-busy={disabled || undefined}>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="min-w-0">
+          <p className="text-[13.5px] font-semibold text-ink">Units</p>
+          <p className="text-[12.5px] text-ink-3">{imperial ? 'lb · ft/in · mi · fl oz' : 'kg · cm · km · ml'}</p>
+        </div>
         <Segmented
           label="Unit system"
           tone="accent"
-          size="sm"
           value={profile.unit_system}
           onChange={onUnits}
           options={[
@@ -570,34 +735,66 @@ function BodyStep({
         />
       </div>
 
-      <div className="grid grid-cols-2 gap-x-3 gap-y-3 py-4 @xl/guide:grid-cols-3">
-        <Field label={`Body weight (${weightUnit})`} hint={invalid.weight ? bad(imperial ? '44–880 lb.' : '20–400 kg.') : hasWeighIn ? 'Your latest weigh-in. Change it to log a new one.' : "Logged as today's weigh-in."}>
-          <input className="input input-num" inputMode="decimal" placeholder="—" aria-invalid={invalid.weight} value={a.weight} onChange={(e) => set({ weight: e.target.value })} />
-        </Field>
+      <div className="mt-5 grid gap-4 @lg/guide:grid-cols-3">
+        <Question
+          label="Body weight"
+          htmlFor={`${id}-w`}
+          error={invalid.weight ? (imperial ? 'Enter 44–880 lb.' : 'Enter 20–400 kg.') : undefined}
+          hint={hasWeighIn ? 'Your latest weigh-in. Change it to log a new one.' : "Logged as today's weigh-in."}
+        >
+          <UnitInput id={`${id}-w`} unit={weightUnit} inputMode="decimal" placeholder={imperial ? '180' : '80'} invalid={invalid.weight} value={a.weight} onChange={(e) => set({ weight: e.target.value })} />
+        </Question>
         {imperial ? (
-          <div>
-            <span className="label">Height (ft / in)</span>
-            <span className="flex gap-1.5">
-              <input className="input input-num" inputMode="numeric" placeholder="ft" aria-label="Height, feet" aria-invalid={invalid.height} value={a.heightFt} onChange={(e) => set({ heightFt: e.target.value })} />
-              <input className="input input-num" inputMode="decimal" placeholder="in" aria-label="Height, inches" aria-invalid={invalid.height} value={a.heightIn} onChange={(e) => set({ heightIn: e.target.value })} />
+          <Question label="Height" error={invalid.height ? '1 ft 8 in – 8 ft 11 in.' : undefined}>
+            <span className="grid grid-cols-2 gap-2">
+              <UnitInput unit="ft" inputMode="numeric" placeholder="5" aria-label="Height, feet" invalid={invalid.height} value={a.heightFt} onChange={(e) => set({ heightFt: e.target.value })} />
+              <UnitInput unit="in" inputMode="decimal" placeholder="10" aria-label="Height, inches" invalid={invalid.height} value={a.heightIn} onChange={(e) => set({ heightIn: e.target.value })} />
             </span>
-            {invalid.height ? <span className="mt-1 block text-[11.5px] text-err">1 ft 8 in – 8 ft 11 in.</span> : null}
-          </div>
+          </Question>
         ) : (
-          <Field label="Height (cm)" hint={invalid.height ? bad('50–272 cm.') : undefined}>
-            <input className="input input-num" inputMode="decimal" placeholder="—" aria-invalid={invalid.height} value={a.heightCm} onChange={(e) => set({ heightCm: e.target.value })} />
-          </Field>
+          <Question label="Height" htmlFor={`${id}-h`} error={invalid.height ? 'Enter 50–272 cm.' : undefined}>
+            <UnitInput id={`${id}-h`} unit="cm" inputMode="decimal" placeholder="178" invalid={invalid.height} value={a.heightCm} onChange={(e) => set({ heightCm: e.target.value })} />
+          </Question>
         )}
-        <Field label="Birth year" hint={invalid.birth ? bad(`1900–${year}.`) : undefined} className="col-span-2 @xl/guide:col-span-1">
-          <input className="input input-num" inputMode="numeric" placeholder="—" aria-invalid={invalid.birth} value={a.birthYear} onChange={(e) => set({ birthYear: e.target.value })} />
-        </Field>
+        <Question label="Birth year" htmlFor={`${id}-y`} error={invalid.birth ? `Enter 1900–${year}.` : undefined}>
+          <UnitInput id={`${id}-y`} unit="year" inputMode="numeric" placeholder="1992" invalid={invalid.birth} value={a.birthYear} onChange={(e) => set({ birthYear: e.target.value })} />
+        </Question>
       </div>
 
-      <dl className="divide-y divide-line border-y border-line">
-        <Row label="Sex for the energy equation" hint="Only picks the constant in the BMR estimate (Mifflin-St Jeor). Skip it and the midpoint is used.">
+      <Section>
+        <p className="text-[13.5px] font-semibold text-ink">Activity level</p>
+        <p className="mt-0.5 text-[12.5px] text-ink-3">Your usual week, training included. Tap again to clear.</p>
+        <div role="radiogroup" aria-label="Activity level" className="mt-3 grid gap-2 @md/guide:grid-cols-2 @4xl/guide:grid-cols-5">
+          {ACTIVITY_LEVELS.map((level) => {
+            const on = a.activity === level.value;
+            return (
+              <button
+                key={level.value}
+                type="button"
+                role="radio"
+                aria-checked={on}
+                onClick={() => set({ activity: on ? null : level.value })}
+                className={cx(
+                  'tactile flex min-h-[68px] min-w-0 flex-col justify-center rounded-xl px-3.5 py-2.5 text-left transition-colors duration-150',
+                  on ? 'bg-accent-soft text-accent-ink ring-2 ring-accent' : 'bg-surface hover:bg-sunken',
+                )}
+              >
+                <span className={cx('flex items-center justify-between gap-2 text-[13.5px] font-semibold', on ? 'text-accent-ink' : 'text-ink')}>
+                  {level.label}
+                  {on ? <Check size={15} strokeWidth={2.6} className="shrink-0 text-accent" aria-hidden /> : <span className="num text-[12px] font-medium text-ink-3">×{level.factor}</span>}
+                </span>
+                <span className="mt-0.5 text-[12.5px] leading-snug text-ink-2">{level.tip}</span>
+              </button>
+            );
+          })}
+        </div>
+      </Section>
+
+      <Section className="grid gap-5 @2xl/guide:grid-cols-2">
+        <Question label="Sex for the energy equation" hint="Only picks the constant in the Mifflin-St Jeor estimate. Skip it and the midpoint is used.">
           <Segmented
             label="Sex used in the energy equation"
-            size="sm"
+            tone="accent"
             value={a.sex ?? 'skip'}
             onChange={(v) => set({ sex: v === 'skip' ? null : v })}
             options={[
@@ -606,39 +803,32 @@ function BodyStep({
               { value: 'skip', label: 'Skip', tip: 'Prefer not to say' },
             ]}
           />
-        </Row>
-        <Row label="Activity level" hint={level ? level.tip : 'Your usual week, training included.'}>
-          <select className="input input-sm !w-[148px]" aria-label="Activity level" value={a.activity ?? ''} onChange={(e) => set({ activity: (e.target.value || null) as ActivityLevel | null })}>
-            <option value="">Not set</option>
-            {ACTIVITY_LEVELS.map((l) => (
-              <option key={l.value} value={l.value}>
-                {l.label}
-              </option>
-            ))}
-          </select>
-        </Row>
-        <Row label="Day ends at" hint="A late snack before this time counts toward the previous day.">
-          <select
-            className="input input-sm !w-[148px]"
-            aria-label="Day boundary"
+        </Question>
+        <Question label="Day ends at" hint="A late snack before this time counts toward the previous day. Saves at once.">
+          <Segmented
+            label="Day boundary"
+            size="sm"
+            tone="accent"
             value={String(profile.day_boundary_minutes)}
-            onChange={(e) => onSaveNow({ profile: { day_boundary_minutes: Number(e.target.value) } }, 'Day boundary saved')}
-          >
-            {DAY_BOUNDARIES.map((m) => (
-              <option key={m} value={String(m)}>
-                {m === 0 ? 'Midnight' : `${m / 60}:00 am`}
-              </option>
-            ))}
-          </select>
-        </Row>
-        {deviceZone && deviceZone !== profile.timezone ? (
-          <Row label="Time zone" hint={`Days are filed in ${profile.timezone}. This device is on ${deviceZone}.`}>
-            <button type="button" className="btn btn-sm" onClick={() => onSaveNow({ timezone: deviceZone }, 'Time zone saved')}>
-              Use device zone
-            </button>
-          </Row>
-        ) : null}
-      </dl>
+            onChange={(v) => onSaveNow({ profile: { day_boundary_minutes: Number(v) } }, 'Day boundary saved')}
+            options={DAY_BOUNDARIES.map((m) => ({ value: String(m), label: m === 0 ? 'Midnight' : `${m / 60} am` }))}
+          />
+        </Question>
+      </Section>
+
+      {deviceZone && deviceZone !== profile.timezone ? (
+        <Section className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-[13.5px] font-semibold text-ink">Time zone</p>
+            <p className="text-[12.5px] leading-snug text-ink-3">
+              Days are filed in {profile.timezone}. This device is on {deviceZone}.
+            </p>
+          </div>
+          <button type="button" className="btn btn-sm" onClick={() => onSaveNow({ timezone: deviceZone }, 'Time zone saved')}>
+            Use device zone
+          </button>
+        </Section>
+      ) : null}
     </div>
   );
 }
@@ -679,114 +869,122 @@ function TargetsStep({
   pace: { gapKg: number; rateKg: number | null; targetText: string } | null;
   onBack: () => void;
 }) {
+  const id = useId();
   const focus = GOAL_FOCUS.find((g) => g.value === a.focus);
   const matchesEstimate = suggestion !== null && Math.round(numbers.kcal ?? 0) === suggestion.kcal && numbers.protein === suggestion.proteinG && numbers.carbs === suggestion.carbsG && numbers.fat === suggestion.fatG;
   const { kcal, protein, carbs, fat } = numbers;
   const macroKcal = protein !== null && carbs !== null && fat !== null ? protein * 4 + carbs * 4 + fat * 9 : null;
   const mismatch = macroKcal !== null && kcal !== null && kcal > 0 && Math.abs(macroKcal - kcal) > Math.max(50, kcal * 0.05);
   const why = 'A Day-1 estimate from the equation, not a measurement';
+  const shift = focus && focus.energy !== 1 ? `${focus.label} · ${focus.energy > 1 ? '+' : '−'}${Math.round(Math.abs(focus.energy - 1) * 100)}%` : focus ? focus.label : 'At expenditure';
 
   return (
     <div>
-      <span className="label">Goal focus</span>
-      <Pills label="Goal focus" options={GOAL_FOCUS} isOn={(v) => v === a.focus} onPick={(v) => set({ focus: v })} />
-      <p className="mt-1.5 text-[11.5px] text-ink-3">{focus ? focus.blurb : 'Pick one to shape the suggestion. You can change it later.'}</p>
+      <Question label="Goal focus" hint={focus ? focus.blurb : 'Pick one to shape the suggestion. You can change it later.'}>
+        <ChoicePills label="Goal focus" options={GOAL_FOCUS} isOn={(v) => v === a.focus} onPick={(v) => set({ focus: v })} />
+      </Question>
 
-      {/* The working hangs off a rule on the open canvas: an estimate, shown with its arithmetic. */}
-      <div className="mt-4 border-l-2 border-accent pl-4">
-        <p className="eyebrow">Day-1 estimate · {estimate?.method === 'per_kg' ? `${formatEnergy(32, units)} per kg` : 'Mifflin-St Jeor'}</p>
+      {/* Day-1 estimate: two calm figures; the arithmetic is one tap away, never a wall of tiny type. */}
+      <Section>
+        <p className="text-[13.5px] font-semibold text-ink">Day-1 estimate</p>
         {estimate ? (
           <>
-            <p className="mt-1.5 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-ink">
-              <span>
-                <span className="text-[24px] font-semibold leading-none tracking-[-0.03em]">
+            <div className="mt-3 grid gap-3 @md/guide:grid-cols-2">
+              <div className="rounded-xl bg-surface px-4 py-3.5">
+                <p className="text-[13px] text-ink-2">Estimated daily burn</p>
+                <p className="mt-1 text-[22px] font-semibold leading-none tracking-[-0.02em] text-ink">
                   <Num value={kcalToDisplay(estimate.tdeeKcal, units.energy_unit)} unit={units.energy_unit} estimated why={why} />
-                </span>
-                <span className="ml-1.5 text-[12px] text-ink-3">burned per day</span>
-              </span>
-              {suggestion ? (
-                <span>
-                  <span className="text-[24px] font-semibold leading-none tracking-[-0.03em]">
-                    <Num value={kcalToDisplay(suggestion.kcal, units.energy_unit)} unit={units.energy_unit} estimated why={why} />
-                  </span>
-                  <span className="ml-1.5 text-[12px] text-ink-3">
-                    to eat{focus && focus.energy !== 1 ? ` · ${focus.label.toLowerCase()} ${focus.energy > 1 ? '+' : '−'}${Math.round(Math.abs(focus.energy - 1) * 100)}%` : ''}
-                  </span>
-                </span>
-              ) : null}
-            </p>
-            <ul className="num mt-2 space-y-0.5 text-[11.5px] leading-snug text-ink-3">
-              {estimate.steps.map((line) => (
-                <li key={line}>{line}</li>
-              ))}
-              {suggestion ? (
-                <li>
-                  Macros: protein {suggestion.proteinG} g ({focus?.proteinPerKg ?? 1.6} g/kg), fat {suggestion.fatG} g (28% of energy), carbs {suggestion.carbsG} g (the rest)
-                </li>
-              ) : null}
-            </ul>
-            <p className="mt-2 max-w-[62ch] text-[12px] leading-snug text-ink-2">A starting point, not a measurement. Tidemark replaces it with your own expenditure as weigh-ins and diary days build a trend.</p>
+                </p>
+              </div>
+              <div className="rounded-xl bg-surface px-4 py-3.5">
+                <p className="text-[13px] text-ink-2">Suggested target · {shift}</p>
+                <p className="mt-1 text-[22px] font-semibold leading-none tracking-[-0.02em] text-ink">
+                  {suggestion ? <Num value={kcalToDisplay(suggestion.kcal, units.energy_unit)} unit={units.energy_unit} estimated why={why} /> : <Num value={null} unknownTip="Pick a goal focus" />}
+                </p>
+              </div>
+            </div>
+            <details className="group mt-3">
+              <summary className="link-target inline-flex min-h-9 cursor-pointer list-none items-center gap-1.5 text-[13px] font-semibold text-accent-ink [&::-webkit-details-marker]:hidden">
+                <ChevronDown size={15} className="transition-transform duration-200 group-open:rotate-180" aria-hidden />
+                {estimate.method === 'per_kg' ? `Show the ${formatEnergy(32, units)}-per-kg working` : 'Show Mifflin-St Jeor formula'}
+              </summary>
+              <ul className="num mt-2 space-y-1 border-l-2 border-accent pl-4 text-[12.5px] leading-relaxed text-ink-2">
+                {estimate.steps.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+                {suggestion ? (
+                  <li>
+                    Macros: protein {suggestion.proteinG} g ({focus?.proteinPerKg ?? 1.6} g/kg), fat {suggestion.fatG} g (28% of energy), carbs {suggestion.carbsG} g (the rest)
+                  </li>
+                ) : null}
+              </ul>
+            </details>
+            <p className="mt-2 max-w-[66ch] text-[13px] leading-relaxed text-ink-2">A starting point, not a measurement. Tidemark replaces it with your own expenditure as weigh-ins and diary days build a trend.</p>
           </>
         ) : (
-          <p className="mt-1.5 text-[13px] leading-snug text-ink-2">
+          <p className="mt-2 text-[13px] leading-relaxed text-ink-2">
             Add your body weight to see an estimate.{' '}
-            <button type="button" className="font-semibold text-ink underline decoration-dotted underline-offset-4" onClick={onBack}>
+            <button type="button" className="link-target font-semibold text-accent-ink underline underline-offset-4" onClick={onBack}>
               Back to body stats
             </button>
           </p>
         )}
-      </div>
+      </Section>
 
-      <div className="mt-5 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <span className="label !mb-0">Daily targets{inEffect ? ' · in effect now' : ''}</span>
-        {suggestion && !matchesEstimate ? (
-          <button type="button" className="btn btn-quiet btn-sm" onClick={onUseEstimate}>
-            Use the estimate
-          </button>
-        ) : null}
-      </div>
-      <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-3 @xl/guide:grid-cols-4">
-        <Field label={`Energy (${units.energy_unit})`}>
-          <input className="input input-num" inputMode="numeric" placeholder={String(Math.round(kcalToDisplay(2000, units.energy_unit)))} aria-invalid={invalid.kcal} value={fields.kcal} onChange={(e) => onMacro({ kcal: e.target.value })} />
-        </Field>
-        <Field label="Protein (g)">
-          <input className="input input-num" inputMode="numeric" placeholder="—" value={fields.protein} onChange={(e) => onMacro({ protein: e.target.value })} />
-        </Field>
-        <Field label="Carbs (g)">
-          <input className="input input-num" inputMode="numeric" placeholder="—" value={fields.carbs} onChange={(e) => onMacro({ carbs: e.target.value })} />
-        </Field>
-        <Field label="Fat (g)">
-          <input className="input input-num" inputMode="numeric" placeholder="—" value={fields.fat} onChange={(e) => onMacro({ fat: e.target.value })} />
-        </Field>
-      </div>
-      <p className={cx('mt-2 text-[11.5px]', invalid.kcal ? 'text-err' : 'text-ink-3')}>
-        {invalid.kcal
-          ? `Tidemark never sets an energy target at or below ${formatEnergy(ENERGY_FLOOR_KCAL, units)}.`
-          : mismatch && macroKcal !== null
-            ? `These macros add up to ${formatEnergy(macroKcal, units)} against a target of ${formatEnergy(kcal ?? 0, units)}.`
-            : 'A blank field means no target for it, not zero.'}
-      </p>
+      <Section>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <p className="flex items-center gap-2 text-[13.5px] font-semibold text-ink">
+            Daily targets
+            {inEffect ? <span className="chip chip-accent">In effect now</span> : null}
+          </p>
+          {suggestion && !matchesEstimate ? (
+            <button type="button" className="btn btn-primary btn-sm tactile" onClick={onUseEstimate}>
+              Apply estimate
+            </button>
+          ) : null}
+        </div>
+        <div className="mt-3 grid grid-cols-2 gap-3 @2xl/guide:grid-cols-4">
+          <Question label="Energy" htmlFor={`${id}-e`}>
+            <UnitInput id={`${id}-e`} unit={units.energy_unit} inputMode="numeric" placeholder={String(Math.round(kcalToDisplay(2000, units.energy_unit)))} invalid={invalid.kcal} value={fields.kcal} onChange={(e) => onMacro({ kcal: e.target.value })} />
+          </Question>
+          <Question label="Protein" htmlFor={`${id}-p`}>
+            <UnitInput id={`${id}-p`} unit="g" inputMode="numeric" placeholder="—" value={fields.protein} onChange={(e) => onMacro({ protein: e.target.value })} />
+          </Question>
+          <Question label="Carbs" htmlFor={`${id}-c`}>
+            <UnitInput id={`${id}-c`} unit="g" inputMode="numeric" placeholder="—" value={fields.carbs} onChange={(e) => onMacro({ carbs: e.target.value })} />
+          </Question>
+          <Question label="Fat" htmlFor={`${id}-f`}>
+            <UnitInput id={`${id}-f`} unit="g" inputMode="numeric" placeholder="—" value={fields.fat} onChange={(e) => onMacro({ fat: e.target.value })} />
+          </Question>
+        </div>
+        <p className={cx('mt-2 text-[12.5px] leading-snug', invalid.kcal ? 'font-medium text-err' : 'text-ink-3')}>
+          {invalid.kcal
+            ? `Tidemark never sets an energy target at or below ${formatEnergy(ENERGY_FLOOR_KCAL, units)}.`
+            : mismatch && macroKcal !== null
+              ? `These macros add up to ${formatEnergy(macroKcal, units)} against a target of ${formatEnergy(kcal ?? 0, units)}.`
+              : 'A blank field means no target for it, not zero.'}
+        </p>
+      </Section>
 
-      <div className="mt-4 flex flex-wrap items-end gap-x-4 gap-y-2 border-t border-line pt-4">
-        <Field label={`Target weight (${weightUnit}) · optional`} className="w-[168px]">
-          <input className="input input-num" inputMode="decimal" placeholder="—" aria-invalid={invalid.target} value={a.targetWeight} onChange={(e) => set({ targetWeight: e.target.value })} />
-        </Field>
-        <p className={cx('min-w-0 flex-1 basis-[220px] pb-2 text-[12px] leading-snug', invalid.target ? 'text-err' : 'text-ink-3')}>
-          {invalid.target ? (
-            imperial ? '44–880 lb.' : '20–400 kg.'
-          ) : pace === null ? (
+      <Section className="grid gap-4 @xl/guide:grid-cols-[200px_minmax(0,1fr)] @xl/guide:items-start">
+        <Question label="Target weight" htmlFor={`${id}-t`} error={invalid.target ? (imperial ? 'Enter 44–880 lb.' : 'Enter 20–400 kg.') : undefined} hint="Optional">
+          <UnitInput id={`${id}-t`} unit={weightUnit} inputMode="decimal" placeholder="—" invalid={invalid.target} value={a.targetWeight} onChange={(e) => set({ targetWeight: e.target.value })} />
+        </Question>
+        <p className="text-[13px] leading-relaxed text-ink-2 @xl/guide:pt-8">
+          {pace === null ? (
             'Saved as a body-weight goal. Leave blank to skip.'
           ) : Math.abs(pace.gapKg) < 0.05 ? (
             'You are already at this weight.'
           ) : pace.rateKg !== null ? (
             <>
-              At this intake you {pace.rateKg < 0 ? 'lose' : 'gain'} <Num value={Math.abs(imperial ? pace.rateKg * LB_PER_KG : pace.rateKg)} decimals={2} unit={`${weightUnit}/wk`} estimated why="From the Day-1 estimate" />, about <span className="num font-medium text-ink-2">{fmt(Math.max(1, Math.round(Math.abs(pace.gapKg / pace.rateKg))))}</span> weeks to {pace.targetText} {weightUnit}.
+              At this intake you {pace.rateKg < 0 ? 'lose' : 'gain'} <Num value={Math.abs(imperial ? pace.rateKg * LB_PER_KG : pace.rateKg)} decimals={2} unit={`${weightUnit}/wk`} estimated why="From the Day-1 estimate" />, about{' '}
+              <span className="num font-semibold text-ink">{fmt(Math.max(1, Math.round(Math.abs(pace.gapKg / pace.rateKg))))}</span> weeks to {pace.targetText} {weightUnit}.
             </>
           ) : (
             'At this intake the estimate does not move toward that weight; the goal is saved without a pace.'
           )}
         </p>
-      </div>
+      </Section>
     </div>
   );
 }
@@ -794,41 +992,43 @@ function TargetsStep({
 // ─────────────────────────────────────────────────────────────── 3 · training & food context
 
 function ContextStep({ a, set }: { a: Answers; set: (patch: Draft) => void }) {
+  const id = useId();
   return (
     <div>
-      <span className="label">Where you train</span>
-      <Pills label="Training environment" options={TRAINING_EQUIPMENT} isOn={(v) => v === a.equipment} onPick={(v) => set({ equipment: v })} />
+      <Question label="Where you train">
+        <ChoicePills label="Training environment" options={TRAINING_EQUIPMENT} isOn={(v) => v === a.equipment} onPick={(v) => set({ equipment: v })} />
+      </Question>
 
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-line pt-4">
-        <p className="min-w-0">
-          <span className="block text-[13.5px] font-medium text-ink">Training sessions per week</span>
-          <span className="block text-[11.5px] text-ink-3">Saved as your weekly training goal.</span>
-        </p>
-        <Segmented label="Training sessions per week" size="sm" value={a.days !== null ? String(a.days) : null} onChange={(v) => set({ days: Number(v) })} options={['1', '2', '3', '4', '5', '6', '7'].map((n) => ({ value: n, label: n }))} />
-      </div>
+      <Section>
+        <Question label="Training sessions per week" hint="Saved as your weekly training goal.">
+          <Segmented label="Training sessions per week" tone="accent" value={a.days !== null ? String(a.days) : null} onChange={(v) => set({ days: Number(v) })} options={['1', '2', '3', '4', '5', '6', '7'].map((n) => ({ value: n, label: <span className="num min-w-[1.25rem] text-center">{n}</span> }))} />
+        </Question>
+      </Section>
 
-      <div className="mt-4 border-t border-line pt-4">
-        <span className="label">How you eat</span>
-        <Pills label="Dietary preferences" multi options={DIETARY_PREFERENCES} isOn={(v) => a.diets.includes(v)} onPick={(v) => set({ diets: toggleDiet(a.diets, v) })} />
-      </div>
+      <Section>
+        <Question label="How you eat" hint="Pick any that apply.">
+          <ChoicePills label="Dietary preferences" multi options={DIETARY_PREFERENCES} isOn={(v) => a.diets.includes(v)} onPick={(v) => set({ diets: toggleDiet(a.diets, v) })} />
+        </Question>
+      </Section>
 
-      <div className="mt-4 grid gap-3 @xl/guide:grid-cols-2">
-        <Field label="Allergies, dislikes, foods to avoid">
-          <textarea className="input !min-h-[72px] text-[13.5px]" maxLength={NOTE_MAX} placeholder="Optional" value={a.dietNotes} onChange={(e) => set({ dietNotes: e.target.value })} />
-        </Field>
-        <Field label="Injuries or anything to work around">
-          <textarea className="input !min-h-[72px] text-[13.5px]" maxLength={NOTE_MAX} placeholder="Optional" value={a.injuries} onChange={(e) => set({ injuries: e.target.value })} />
-        </Field>
-      </div>
-      <p className="mt-2 max-w-[68ch] text-[11.5px] leading-snug text-ink-3">The Coach reads these with your stats and goals, so they also reach any AI model or assistant app you connect.</p>
+      <Section className="grid gap-4 @xl/guide:grid-cols-2">
+        <Question label="Allergies, dislikes, foods to avoid" htmlFor={`${id}-diet`}>
+          <textarea id={`${id}-diet`} className="input !min-h-[88px] sm:text-[14px]" maxLength={NOTE_MAX} placeholder="Optional" value={a.dietNotes} onChange={(e) => set({ dietNotes: e.target.value })} />
+        </Question>
+        <Question label="Injuries or anything to work around" htmlFor={`${id}-inj`}>
+          <textarea id={`${id}-inj`} className="input !min-h-[88px] sm:text-[14px]" maxLength={NOTE_MAX} placeholder="Optional" value={a.injuries} onChange={(e) => set({ injuries: e.target.value })} />
+        </Question>
+      </Section>
+      <p className="mt-3 max-w-[70ch] text-[12.5px] leading-snug text-ink-3">The Coach reads these with your stats and goals, so they also reach any AI model or assistant app you connect.</p>
     </div>
   );
 }
 
 // ─────────────────────────────────────────────────────────────── 4 · AI, apps & phone
 
-function LaunchStep() {
+function LaunchStep({ autoLog, autoBusy, onAutoLog }: { autoLog: boolean; autoBusy: boolean; onAutoLog: (next: boolean) => void }) {
   const toast = useToast();
+  const id = useId();
   const models = useApi('models', (signal) => api.models.list(signal));
   const installer = useInstallPrompt();
   const chat = (models.data ?? []).filter((m) => m.purpose === 'chat');
@@ -840,47 +1040,66 @@ function LaunchStep() {
   };
 
   return (
-    <ul className="grid border-y border-line @2xl/guide:grid-cols-3">
-      <Launch icon={<Plug size={18} aria-hidden />} title="Link ChatGPT or Claude" where="Settings → Apps" href="/settings#apps">
-        Add Tidemark as an MCP app and sign in with your own account. Voice, photos and analysis then run on your ChatGPT Plus or Pro plan.
-      </Launch>
-      <Launch icon={<IconCoach size={19} />} title="AI Coach & Vision models" where="Settings → Models" href="/settings#models" chip={active ? (active.scope === 'instance' ? 'Shared by admin' : 'Ready') : undefined}>
-        {active ? `${active.display_name} drives the built-in Coach.` : 'Typed logging already works. A model adds conversation, meal photos and voice inside Tidemark.'}
-      </Launch>
-      <Launch
-        icon={<Smartphone size={18} aria-hidden />}
-        title="Add to your Home Screen"
-        where="Settings → Account"
-        href="/settings#install"
-        chip={installer.installed ? 'Installed' : undefined}
-        action={
-          installer.canInstall ? (
-            <button type="button" className="btn btn-sm tactile" onClick={() => void install()}>
-              <Download size={13} aria-hidden /> Install app
-            </button>
-          ) : undefined
-        }
-      >
-        {installer.platform === 'ios' ? 'In Safari: Share, then Add to Home Screen.' : 'Install Tidemark like an app: full screen, one tap from your phone.'}
-      </Launch>
-    </ul>
+    <div>
+      <ul className="grid @2xl/guide:grid-cols-3">
+        <Launch icon={<Plug size={18} aria-hidden />} title="Link ChatGPT or Claude" where="Settings / Apps" href="/settings#apps">
+          Add Tidemark as an MCP app and sign in with your own account. Voice, photos and analysis then run on your own plan.
+        </Launch>
+        <Launch icon={<IconCoach size={19} tone="ink" />} title="AI Coach & Vision models" where="Settings / Models" href="/settings#models" chip={active ? (active.scope === 'instance' ? 'Shared by admin' : 'Ready') : undefined}>
+          {active ? `${active.display_name} drives the built-in Coach.` : 'Typed logging already works. A model adds conversation, meal photos and voice inside Tidemark.'}
+        </Launch>
+        <Launch
+          icon={<Smartphone size={18} aria-hidden />}
+          title="Add to your Home Screen"
+          where="Settings / Account"
+          href="/settings#install"
+          chip={installer.installed ? 'Installed' : undefined}
+          action={
+            installer.canInstall ? (
+              <button type="button" className="btn btn-sm tactile" onClick={() => void install()}>
+                <Download size={13} aria-hidden /> Install app
+              </button>
+            ) : undefined
+          }
+        >
+          {installer.platform === 'ios' ? 'In Safari: Share, then Add to Home Screen.' : 'Install Tidemark like an app: full screen, one tap from your phone.'}
+        </Launch>
+      </ul>
+
+      {/* Fast Coach Auto-Log: the same `agent.auto_execute_tier1` preference as Settings → Coach. */}
+      <Section className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <p id={`${id}-auto`} className="flex flex-wrap items-center gap-2 text-[13.5px] font-semibold text-ink">
+            Fast Coach Auto-Log
+            <span className={cx('chip', autoLog ? 'chip-accent' : '')}>{autoLog ? 'On' : 'Off'}</span>
+          </p>
+          <p id={`${id}-auto-note`} className="mt-1 max-w-[62ch] text-[13px] leading-relaxed text-ink-2">
+            Auto-log routine meals, sets &amp; weigh-ins with Undo; goals &amp; deletions always ask.
+          </p>
+        </div>
+        <span className="flex shrink-0 items-center gap-2">
+          {autoBusy ? <Loader2 size={15} className="animate-spin text-ink-3" aria-hidden /> : null}
+          <Switch on={autoLog} onChange={onAutoLog} disabled={autoBusy} labelledBy={`${id}-auto`} describedBy={`${id}-auto-note`} />
+        </span>
+      </Section>
+    </div>
   );
 }
 
 /** One launchpad entry: open type on the canvas, split from its neighbours by a hairline only. */
 function Launch({ icon, title, where, href, chip, action, children }: { icon: ReactNode; title: string; where: string; href: string; chip?: string; action?: ReactNode; children: ReactNode }) {
   return (
-    <li className="flex min-w-0 flex-col border-t border-line py-4 first:border-t-0 @2xl/guide:border-l @2xl/guide:border-t-0 @2xl/guide:px-5 @2xl/guide:first:border-l-0 @2xl/guide:first:pl-0 @2xl/guide:last:pr-0">
-      <p className="flex items-center gap-2 text-ink">
-        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-surface text-ink-2">{icon}</span>
+    <li className="flex min-w-0 flex-col border-t border-line py-4 first:border-t-0 first:pt-0 @2xl/guide:border-l @2xl/guide:border-t-0 @2xl/guide:px-5 @2xl/guide:py-0 @2xl/guide:first:border-l-0 @2xl/guide:first:pl-0 @2xl/guide:last:pr-0">
+      <p className="flex items-center gap-2.5 text-ink">
+        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-accent-soft text-accent-ink">{icon}</span>
         <span className="min-w-0 text-[14px] font-semibold tracking-[-0.01em]">{title}</span>
-        {chip ? <span className="chip chip-ok ml-auto shrink-0">{chip}</span> : null}
+        {chip ? <span className="chip chip-accent ml-auto shrink-0">{chip}</span> : null}
       </p>
-      <p className="mt-2 flex-1 text-[12.5px] leading-snug text-ink-3">{children}</p>
+      <p className="mt-2.5 flex-1 text-[13px] leading-relaxed text-ink-2">{children}</p>
       <p className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
         {action}
-        <Link href={href} className="group inline-flex min-h-9 items-center gap-1 text-[12.5px] font-semibold text-ink-2 transition-colors hover:text-ink">
-          {where} <ArrowRight size={13} className="transition-transform group-hover:translate-x-0.5" aria-hidden />
+        <Link href={href} className="group inline-flex min-h-9 items-center gap-1 text-[13px] font-semibold text-accent-ink transition-colors hover:text-ink">
+          {where} <ArrowRight size={14} className="transition-transform group-hover:translate-x-0.5" aria-hidden />
         </Link>
       </p>
     </li>

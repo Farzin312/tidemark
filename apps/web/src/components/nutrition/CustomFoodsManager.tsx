@@ -101,8 +101,8 @@ export function CustomFoodsManager() {
                       </span>
                     )}
                   </p>
-                  <p className="mt-0.5 flex flex-wrap items-center gap-x-2.5 text-[12px] text-ink-3">
-                    <span className="min-w-0 truncate">
+                  <p className="mt-1 flex flex-wrap items-center gap-x-2.5 text-[12.5px] text-ink-2">
+                    <span className="min-w-0 truncate text-ink-3">
                       {portion ? (
                         <>
                           {portion.label} · <span className="num">{fmt(portion.gram_weight, Number.isInteger(portion.gram_weight) ? 0 : 1)} g</span>

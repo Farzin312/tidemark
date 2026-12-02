@@ -3,8 +3,8 @@
  * accent-filled shape per glyph. Geometry is built from arcs and straight runs so the set reads as one
  * architectural family next to Geist. Every fill is a solid colour.
  *
- * The `terracotta` tone name is kept for older call sites; it resolves to the theme accent (Tide's harbour
- * teal). `coral` is the warm brand tone.
+ * The `terracotta` tone name is kept for older call sites; it resolves to the theme accent. `coral` is the
+ * warm brand tone.
  *
  * The set is static art, with one exception: `IconLiveBars`, the three-bar equaliser that marks a live
  * session (still under reduced motion). `active` deepens the soft accent fill (0.2 → 0.35, 180 ms) to mark the
@@ -69,11 +69,16 @@ function Base({ size = 20, tone = 'terracotta', strokeWidth = 1.5, active = fals
 
 // ─────────────────────────────────────────────────────────────── brand
 
+/** Brand constants for the emblem: fixed so the mark reads identically in every theme. */
+const BRAND_COBALT = '#2563EB';
+const BRAND_TANGERINE = '#FF4F28';
+
 /**
- * The Tidemark emblem: Tide's head (two ears, one broad skull) rising out of the water, with the high-water
- * crest drawn across it and, below, the datum tick the tide has reached. Three flat pieces: the head in
- * `currentColor`, the crest in the accent, the tick in coral. Eyes, nose and the channel around the crest
- * are cut in `--bg`, so place the mark on the page canvas.
+ * The Tidemark emblem: Tide's geometric fox head (two pointed ears, a tapered muzzle) rising out of the
+ * water, with the Electric Cobalt high-water crest drawn across the chin and, below, the Vibrant Tangerine
+ * datum tick the tide has reached. Three flat pieces: the head in `currentColor`, the crest in cobalt, the
+ * tick in tangerine. Inner ears, the cheek-mask line, eyes, nose and the crest channel are cut in `--bg`, so place the
+ * mark on the page canvas.
  */
 export function TidemarkMark({ size = 22, className, title }: { size?: number; className?: string; title?: string }) {
   return (
@@ -88,18 +93,19 @@ export function TidemarkMark({ size = 22, className, title }: { size?: number; c
       aria-hidden={title ? undefined : true}
       focusable="false"
     >
-      {/* Ears, then the broad skull */}
-      <path d="M6.3 8.3a2.3 2.3 0 1 1 2.2-3.2M17.7 8.3a2.3 2.3 0 1 0-2.2-3.2" fill="currentColor" stroke="currentColor" strokeWidth={1} strokeLinejoin="round" />
-      <path d="M4.2 17V11.5a7.8 7.2 0 0 1 15.6 0V17Z" fill="currentColor" />
-      {/* Eyes and nose: negative space */}
-      <ellipse cx="9" cy="11" rx="1.15" ry="1.5" fill="var(--bg)" />
-      <ellipse cx="15" cy="11" rx="1.15" ry="1.5" fill="var(--bg)" />
-      <path d="M10.7 13.3h2.6L12 14.9Z" fill="var(--bg)" stroke="var(--bg)" strokeWidth={0.7} strokeLinejoin="round" />
-      {/* High-water crest: a clear channel, then the wave */}
-      <path d="M1.6 18c1.75-1.8 3.45-1.8 5.2 0s3.45 1.8 5.2 0 3.45-1.8 5.2 0 3.45 1.8 5.2 0" stroke="var(--bg)" strokeWidth={5} strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M2 18c1.7-1.75 3.3-1.75 5 0s3.3 1.75 5 0 3.3-1.75 5 0 3.3 1.75 5 0" stroke="var(--accent)" strokeWidth={2.3} strokeLinecap="round" strokeLinejoin="round" />
+      {/* Pointed ears, flared cheek ruff and tapered muzzle: one flat shape */}
+      <path d="M4 1.4L9.3 5.8H14.7L20 1.4L20.6 8.9L21.8 10.6L16.8 13.6L12 17L7.2 13.6L2.2 10.6L3.4 8.9Z" fill="currentColor" stroke="currentColor" strokeWidth={0.9} strokeLinejoin="round" />
+      {/* Inner ears, cheek-mask line, eyes and nose: negative space */}
+      <path d="M5.3 3.8L8.1 6.2L4.9 8Z M18.7 3.8L15.9 6.2L19.1 8Z" fill="var(--bg)" stroke="var(--bg)" strokeWidth={0.5} strokeLinejoin="round" />
+      <path d="M3.4 10.3L8.8 11.3L12 13.6L15.2 11.3L20.6 10.3" stroke="var(--bg)" strokeWidth={0.65} strokeLinecap="round" strokeLinejoin="round" />
+      <ellipse cx="9" cy="9.2" rx="1" ry="1.35" transform="rotate(-14 9 9.2)" fill="var(--bg)" />
+      <ellipse cx="15" cy="9.2" rx="1" ry="1.35" transform="rotate(14 15 9.2)" fill="var(--bg)" />
+      <path d="M11 14.6h2L12 15.8Z" fill="var(--bg)" stroke="var(--bg)" strokeWidth={0.55} strokeLinejoin="round" />
+      {/* High-water crest: a clear channel, then the cobalt wave */}
+      <path d="M1.6 19c1.75-1.8 3.45-1.8 5.2 0s3.45 1.8 5.2 0 3.45-1.8 5.2 0 3.45 1.8 5.2 0" stroke="var(--bg)" strokeWidth={4.4} strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M2 19c1.7-1.75 3.3-1.75 5 0s3.3 1.75 5 0 3.3-1.75 5 0 3.3 1.75 5 0" stroke={BRAND_COBALT} strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" />
       {/* Datum tick: the mark the tide has reached */}
-      <path d="M8 22h8" stroke="var(--coral)" strokeWidth={2} strokeLinecap="round" />
+      <path d="M8 22.6h8" stroke={BRAND_TANGERINE} strokeWidth={1.8} strokeLinecap="round" />
     </svg>
   );
 }

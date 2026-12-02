@@ -354,7 +354,7 @@ export function SetLogger({
             return (
               <li key={s.id} className={cx('border-b border-line', flash.has(s.id) && 'animate-enter bg-gold/10')}>
                 <div className={GRID}>
-                  <span className="num flex h-7 w-7 items-center justify-center rounded-md border border-ok/40 bg-ok-soft/70 text-[12px] font-semibold text-ok" title={TYPE_LABEL[s.set_type] ?? s.set_type}>
+                  <span className="num flex h-7 w-7 items-center justify-center rounded-md border border-accent/35 bg-accent-soft text-[12px] font-semibold text-accent-ink" title={TYPE_LABEL[s.set_type] ?? s.set_type}>
                     {tag ?? i + 1}
                   </span>
                   <button
@@ -410,7 +410,7 @@ export function SetLogger({
 
         {complete && rows.length === 0 ? (
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line py-2.5">
-            <p className="flex items-center gap-1.5 text-[13.5px] font-medium text-ok">
+            <p className="flex items-center gap-1.5 text-[13.5px] font-medium text-accent-ink">
               <Check size={15} strokeWidth={3} aria-hidden /> All {planItem?.plan.sets} planned sets logged
             </p>
             {next ? (
@@ -568,14 +568,14 @@ function PendingRow({
         >
           {row.rpe === null ? '—' : fmtTrim(row.rpe, 1)}
         </button>
-        <button type="submit" className={cx('btn btn-icon tactile !h-11 !min-h-[44px] !w-11', primary ? 'btn-ink' : undefined)} disabled={!ok || busy} aria-label={`Log set ${view.number} of ${exerciseName}: ${label}`} title={ok ? `Log ${label}` : `Enter a load and ${timed ? 'seconds' : 'reps'} first`}>
+        <button type="submit" className={cx('btn btn-icon tactile !h-11 !min-h-[44px] !w-11', primary ? 'btn-primary' : undefined)} disabled={!ok || busy} aria-label={`Log set ${view.number} of ${exerciseName}: ${label}`} title={ok ? `Log ${label}` : `Enter a load and ${timed ? 'seconds' : 'reps'} first`}>
           {busy && primary ? <Loader2 size={17} className="animate-spin" /> : <Check size={17} strokeWidth={3} />}
         </button>
       </form>
       {open ? (
         <div id={stripId} className="rise mb-2.5 ml-1 mt-1 border-l-2 border-line pl-3">
           <span className="label">RPE · tap again to clear</span>
-          <div role="radiogroup" aria-label="Rate of perceived exertion" className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5">
+          <div role="radiogroup" aria-label="Rate of perceived exertion" className="flex flex-wrap gap-2">
             {RPES.map((r) => (
               <button key={r} type="button" role="radio" aria-checked={row.rpe === r} data-on={row.rpe === r} data-tone="quiet" className="pill num shrink-0" onClick={() => onChange({ rpe: row.rpe === r ? null : r })}>
                 {fmtTrim(r, 1)}
@@ -583,7 +583,7 @@ function PendingRow({
             ))}
           </div>
           <span className="label mt-2.5">Set type</span>
-          <div role="radiogroup" aria-label="Set type" className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5">
+          <div role="radiogroup" aria-label="Set type" className="flex flex-wrap gap-2">
             {SET_TYPES.map((t) => (
               <button key={t.value} type="button" role="radio" aria-checked={view.type === t.value} data-on={view.type === t.value} data-tone="quiet" className="pill shrink-0" onClick={() => onChange({ type: t.value })}>
                 {t.label}

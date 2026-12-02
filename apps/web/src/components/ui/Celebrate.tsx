@@ -23,14 +23,14 @@ const MILESTONES = {
   gold: { title: 'Personal record!', color: 'gold', sound: 'pr' },
   accent: { title: 'Workout complete!', color: 'accent', sound: 'workout' },
   cobalt: { title: 'Hydration logged', color: 'cobalt', sound: 'hydrate' },
-  ok: { title: 'Logged!', color: 'ok', sound: 'log' },
+  ok: { title: 'Logged!', color: 'accent', sound: 'log' },
   pr: { title: 'Personal record!', color: 'gold', sound: 'pr' },
   workout: { title: 'Workout complete!', color: 'accent', sound: 'workout' },
   medal: { title: 'Medal earned!', color: 'gold', sound: 'medal' },
   streak: { title: 'Streak milestone!', color: 'coral', sound: 'streak' },
-  goal: { title: 'Goal reached!', color: 'ok', sound: 'goal' },
+  goal: { title: 'Goal reached!', color: 'accent', sound: 'goal' },
   hydrate: { title: 'Hydration milestone!', color: 'cobalt', sound: 'hydrate' },
-  level_up: { title: 'Tide leveled up!', color: 'accent', sound: 'level_up' },
+  level_up: { title: 'Tide leveled up!', color: 'violet', sound: 'level_up' },
 } as const satisfies Record<CelebrateTone, { title: string; color: string; sound: SoundEffect }>;
 
 export function celebrate(opts: CelebrateOptions = {}): void {
@@ -63,9 +63,9 @@ const BURSTS = [
   { path: 'M0 -5 3 0 0 5 -3 0Z', x: -46, y: -27, spin: -25, color: 'gold' },
   { path: 'M-5 -3 0 0 5 -3 5 1 0 4 -5 1Z', x: -16, y: -47, spin: -34, color: 'cobalt' },
   { path: 'M0 -6 2 -2 6 0 2 2 0 6 -2 2 -6 0 -2 -2Z', x: 28, y: -38, spin: 25, color: 'accent' },
-  { path: 'M0 -5 3 0 0 5 -3 0Z', x: 49, y: 6, spin: 38, color: 'gold' },
-  { path: 'M-5 -3 0 0 5 -3 5 1 0 4 -5 1Z', x: 20, y: 42, spin: 55, color: 'cobalt' },
-  { path: 'M0 -6 2 -2 6 0 2 2 0 6 -2 2 -6 0 -2 -2Z', x: -36, y: 31, spin: -50, color: 'accent' },
+  { path: 'M0 -5 3 0 0 5 -3 0Z', x: 49, y: 6, spin: 38, color: 'coral' },
+  { path: 'M-5 -3 0 0 5 -3 5 1 0 4 -5 1Z', x: 20, y: 42, spin: 55, color: 'violet' },
+  { path: 'M0 -6 2 -2 6 0 2 2 0 6 -2 2 -6 0 -2 -2Z', x: -36, y: 31, spin: -50, color: 'gold' },
 ] as const;
 
 const MOTION = `
@@ -116,9 +116,9 @@ export function CelebrateLayer() {
             top: `clamp(calc(env(safe-area-inset-top) + 4rem), ${active.y == null ? '18%' : active.y + 'px'}, calc(100% - 4rem))`,
           }}>
           <style>{MOTION}</style>
-          <div className="tide-milestone-card flex items-center gap-3 rounded-2xl border border-line-strong border-l-4 bg-elevated px-4 py-3" style={{ borderLeftColor: `var(--${milestone.color})` }}>
+          <div className="tide-milestone-card flex items-center gap-3 rounded-2xl border border-line-strong border-l-[5px] bg-elevated px-4 py-3 shadow-[0_3px_0_var(--line-strong)]" style={{ borderLeftColor: `var(--${milestone.color})` }}>
             <div className="relative shrink-0">
-              {active.medalId ? <MedalArt id={active.medalId} tier="gold" size={56} /> : <TideAvatar mood="celebrating" size={56} />}
+              {active.medalId ? <MedalArt id={active.medalId} tier="gold" size={60} /> : <TideAvatar mood="celebrating" size={60} />}
               <svg viewBox="-58 -58 116 116" aria-hidden className="absolute left-1/2 top-1/2 h-[116px] w-[116px] -translate-x-1/2 -translate-y-1/2 overflow-visible motion-reduce:hidden">
                 {BURSTS.map(({ path, x, y, spin, color }) => (
                   <path key={x} d={path} fill={`var(--${color})`} className="tide-milestone-shard"
@@ -128,7 +128,7 @@ export function CelebrateLayer() {
             </div>
             <div className="min-w-0">
               <p className="line-clamp-2 text-base font-bold leading-tight tracking-tight text-ink">{title}</p>
-              {active.detail && <p className="mt-1 line-clamp-2 text-xs leading-snug text-ink-2">{active.detail}</p>}
+              {active.detail && <p className="mt-1 line-clamp-2 text-[13px] leading-snug text-ink-2">{active.detail}</p>}
             </div>
           </div>
         </div>
