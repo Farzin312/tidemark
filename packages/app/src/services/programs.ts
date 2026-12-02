@@ -11,7 +11,11 @@ type Day = ProgramPreset['days'][number];
 type Plan = Day['planned_exercises'][number];
 
 function lift(exercise_name: string, sets: number, reps: [number, number], target_rir: number, rest_s: number, notes: string, superset_group?: string): Plan {
-  return { exercise_name, sets, reps_min: reps[0], reps_max: reps[1], target_rir, rest_s, notes, ...(superset_group ? { superset_group } : {}) };
+  return {
+    exercise_name, sets, reps_min: reps[0], reps_max: reps[1], target_rir, rest_s, notes,
+    ...(reps[0] < reps[1] ? { progression_rule: { type: 'double_progression' } } : {}),
+    ...(superset_group ? { superset_group } : {}),
+  };
 }
 
 function timed(exercise_name: string, sets: number, duration_s: number, rest_s: number, notes: string, superset_group?: string): Plan {
@@ -303,7 +307,7 @@ export const PROGRAM_PRESETS: readonly ProgramPreset[] = [
         timed('Rowing Machine', 5, 60, 60, 'Use an interval pace you can repeat five times.'),
         lift('Dumbbell Walking Lunge', 3, [8, 12], 3, 75, 'Reps per side. Keep your steps controlled.'),
         timed("Farmer's Carry", 4, 40, 75, 'Walk tall and choose a load you can carry without leaning.'),
-        timed('Hip Mobility Flow', 2, 60, 30, 'Use slow, comfortable ranges as you cool down.'),
+        { ...timed('Hip Mobility Flow', 2, 60, 30, 'Use slow, comfortable ranges as you cool down.'), optional: true },
       ]),
     ],
   }),

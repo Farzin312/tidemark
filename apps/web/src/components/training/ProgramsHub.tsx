@@ -12,19 +12,21 @@ import {
 } from '../../lib/client/api';
 import { titleCase } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
-import { CATEGORY_LABEL, DRIFT_LABEL, LEVEL_LABEL, plannedExercisesOf, SCHEDULE_LABEL, WEEKDAYS } from '../../lib/client/programs';
+import { CATEGORY_LABEL, DRIFT_LABEL, LEVEL_LABEL, SCHEDULE_LABEL, WEEKDAYS } from '../../lib/client/programs';
 import { useCoach } from '../coach/CoachProvider';
 import { IconCoach } from '../ui/CadenceIcons';
 import { useToast } from '../ui/Toast';
 import { cx, LoadError, SectionHead, Sheet, SkeletonRows } from '../ui/kit';
 import { ProgramBuilder, seedFromPreset, seedFromTemplate, type ProgramBuilderMode, type ProgramSeed } from './ProgramBuilder';
-import { CyclePlanner, PlannedExerciseList } from './Sections';
+import { planDayMeta, readPlan } from './plan';
+import { CyclePlanner, isDeloadDay, PlannedExerciseList } from './Sections';
 
 type CategoryFilter = 'all' | ProgramCategory;
 
 const CATEGORY_FILTERS: CategoryFilter[] = ['all', 'hypertrophy', 'strength', 'glutes_lower', 'home_dumbbell', 'bootcamp'];
 
 const COACH_PROGRAM_PROMPT = 'Help me design a workout program tailored to my goal and schedule, then save it with training_program_manage.';
+const COACH_REVIEW_PROMPT = (name: string) => `Review my active program “${name}” against my recent training and suggest specific changes. Change it with training_program_manage only after I confirm.`;
 
 interface BuilderState {
   mode: ProgramBuilderMode;
@@ -32,13 +34,19 @@ interface BuilderState {
 }
 
 function exerciseCount(days: { planned_exercises: unknown[] }[]): number {
-  return days.reduce((n, d) => n + plannedExercisesOf(d.planned_exercises).length, 0);
+  return days.reduce((n, d) => n + readPlan(d.planned_exercises).length, 0);
 }
 
 function avgMinutes(days: { estimated_duration_min: number | null }[]): number | null {
   const known = days.map((d) => d.estimated_duration_min).filter((m): m is number => typeof m === 'number' && m > 0);
   if (known.length === 0) return null;
   return Math.round(known.reduce((a, b) => a + b, 0) / known.length / 5) * 5;
+}
+
+/** Day-level deload settings, carried along when a program is copied. */
+function deloadFields(day: object): { is_deload?: true; deload?: { set_fraction?: number; load_fraction?: number } } {
+  const d = day as { is_deload?: unknown; deload?: { set_fraction?: number; load_fraction?: number } | null };
+  return { ...(d.is_deload === true ? { is_deload: true as const } : {}), ...(d.deload && typeof d.deload === 'object' ? { deload: d.deload } : {}) };
 }
 
 function plural(n: number, word: string): string {
@@ -104,7 +112,7 @@ export function ProgramsHub({ overview, onStarted }: { overview: TrainingOvervie
           activate: false,
           days: [...t.days]
             .sort((a, b) => a.cycle_position - b.cycle_position)
-            .map((d) => ({ name: d.name, focus: d.focus, day_offset: d.day_offset, estimated_duration_min: d.estimated_duration_min, planned_exercises: plannedExercisesOf(d.planned_exercises) })),
+            .map((d) => ({ name: d.name, focus: d.focus, day_offset: d.day_offset, estimated_duration_min: d.estimated_duration_min, planned_exercises: readPlan(d.planned_exercises), ...deloadFields(d) })),
         }),
       `${t.name} duplicated`,
       'Saved as a separate program',
@@ -127,7 +135,7 @@ export function ProgramsHub({ overview, onStarted }: { overview: TrainingOvervie
           <>
             <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3 pb-5">
               <div className="min-w-0">
-                <p className="eyebrow !text-accent">Active program</p>
+                <p className="eyebrow">Active program</p>
                 <h3 className="display mt-1 break-words text-[30px] leading-[0.95] sm:text-[36px]">{template.name}</h3>
                 <p className="mt-1.5 text-[13px] text-ink-2">
                   {SCHEDULE_LABEL[template.schedule_mode]} · {DRIFT_LABEL[template.drift_policy]} · <span className="num">{plural(template.cycle_length, 'day')}</span> ·{' '}
@@ -136,11 +144,14 @@ export function ProgramsHub({ overview, onStarted }: { overview: TrainingOvervie
                 {activeFull?.description ? <p className="mt-1 max-w-[62ch] text-[12.5px] leading-snug text-ink-3">{activeFull.description}</p> : null}
               </div>
               <div className="flex flex-wrap gap-2">
-                <button type="button" className="btn tactile min-h-[44px]" onClick={() => setBuilder({ mode: 'edit', seed: seedFromTemplate(activeFull ?? template) })}>
+                <button type="button" className="btn tactile" onClick={() => setBuilder({ mode: 'edit', seed: seedFromTemplate(activeFull ?? template) })}>
                   <Pencil size={14} aria-hidden /> Edit program
                 </button>
-                <button type="button" className="btn btn-quiet tactile min-h-[44px]" onClick={() => setBuilder({ mode: 'create', seed: null })}>
+                <button type="button" className="btn btn-quiet tactile" onClick={() => setBuilder({ mode: 'create', seed: null })}>
                   <Plus size={14} aria-hidden /> New program
+                </button>
+                <button type="button" className="btn btn-quiet tactile" title="Optional: the Coach reviews this program with you. Nothing changes until you confirm." onClick={() => coach.ask(COACH_REVIEW_PROMPT(template.name), 'strength')}>
+                  <IconCoach size={16} /> Ask Coach
                 </button>
               </div>
             </div>
@@ -151,14 +162,14 @@ export function ProgramsHub({ overview, onStarted }: { overview: TrainingOvervie
             <p className="eyebrow">No active program</p>
             <h3 className="display mt-1 text-[28px] leading-[1] sm:text-[34px]">Follow a plan, or write your own.</h3>
             <p className="mt-2 text-[13.5px] leading-snug text-ink-2">
-              A program lays out every training day — sets, rep targets, RIR and rest — and moves to the next day as you finish each one. Pick a starter program below, build one from scratch, or let the Coach draft it with you.
+              A program lays out every training day (sets, rep targets, RIR and rest) and moves to the next day as you finish each one. Pick a starter program below or build one from scratch. Drafting with the Coach is optional.
             </p>
             <div className="mt-4 flex flex-wrap gap-2">
-              <button type="button" className="btn btn-primary tactile min-h-[44px]" onClick={() => setBuilder({ mode: 'create', seed: null })}>
+              <button type="button" className="btn btn-primary tactile" onClick={() => setBuilder({ mode: 'create', seed: null })}>
                 <Plus size={15} aria-hidden /> Build custom program
               </button>
-              <button type="button" className="btn tactile min-h-[44px]" onClick={() => coach.ask(COACH_PROGRAM_PROMPT, 'strength')}>
-                <IconCoach size={16} /> Ask Coach to design one
+              <button type="button" className="btn tactile" title="Optional: the Coach drafts a program with you" onClick={() => coach.ask(COACH_PROGRAM_PROMPT, 'strength')}>
+                <IconCoach size={16} /> Draft with AI
               </button>
             </div>
           </div>
@@ -170,7 +181,14 @@ export function ProgramsHub({ overview, onStarted }: { overview: TrainingOvervie
         <SectionHead
           title="My programs"
           sub="Switch, edit, duplicate or archive. Logged sessions keep their history."
-          aside={templates.length > 0 ? <span className="num text-[11.5px] text-ink-3">{templates.length} saved</span> : undefined}
+          aside={
+            <span className="flex items-center gap-2">
+              {templates.length > 0 ? <span className="num text-[11.5px] text-ink-3">{templates.length} saved</span> : null}
+              <button type="button" className="btn btn-quiet btn-sm" title="Optional: the Coach drafts a new program with you" onClick={() => coach.ask(COACH_PROGRAM_PROMPT, 'strength')}>
+                <IconCoach size={15} /> Draft with AI
+              </button>
+            </span>
+          }
         />
         {list.initial ? (
           <SkeletonRows rows={2} />
@@ -202,22 +220,22 @@ export function ProgramsHub({ overview, onStarted }: { overview: TrainingOvervie
                     {!active ? (
                       <button
                         type="button"
-                        className="btn btn-sm tactile min-h-[44px] shrink-0 sm:min-h-[34px]"
+                        className="btn btn-sm tactile shrink-0"
                         disabled={busy !== null}
                         onClick={() => void run(`activate:${t.id}`, () => api.templates.update(t.id, { is_active: true }), `${t.name} is now active`)}
                       >
                         {busy === `activate:${t.id}` ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} aria-hidden />} Set active
                       </button>
                     ) : null}
-                    <button type="button" className="btn btn-quiet btn-sm min-h-[44px] shrink-0 sm:min-h-[34px]" onClick={() => setBuilder({ mode: 'edit', seed: seedFromTemplate(t) })}>
+                    <button type="button" className="btn btn-quiet btn-sm shrink-0" onClick={() => setBuilder({ mode: 'edit', seed: seedFromTemplate(t) })}>
                       <Pencil size={13} aria-hidden /> Edit
                     </button>
-                    <button type="button" className="btn btn-quiet btn-sm min-h-[44px] shrink-0 sm:min-h-[34px]" disabled={busy !== null} onClick={() => void duplicate(t)}>
+                    <button type="button" className="btn btn-quiet btn-sm shrink-0" disabled={busy !== null} onClick={() => void duplicate(t)}>
                       {busy === `dup:${t.id}` ? <Loader2 size={13} className="animate-spin" /> : <Copy size={13} aria-hidden />} Duplicate
                     </button>
                     <button
                       type="button"
-                      className={cx('btn btn-sm min-h-[44px] shrink-0 sm:min-h-[34px]', arming ? 'border-attn text-attn' : 'btn-quiet')}
+                      className={cx('btn btn-sm shrink-0', arming ? 'border-attn text-attn' : 'btn-quiet')}
                       disabled={busy !== null}
                       aria-label={arming ? `Confirm archiving ${t.name}` : `Archive ${t.name}`}
                       onClick={() => void archive(t)}
@@ -237,7 +255,7 @@ export function ProgramsHub({ overview, onStarted }: { overview: TrainingOvervie
         <SectionHead title="Starter programs" sub="Proven templates. Start as-is in one tap, or customize a copy first." aside={presets.length > 0 ? <span className="num text-[11.5px] text-ink-3">{presets.length} programs</span> : undefined} />
         <div role="radiogroup" aria-label="Program category" className="-mx-1 mb-4 flex gap-1.5 overflow-x-auto px-1 pb-1">
           {CATEGORY_FILTERS.filter((c) => c === 'all' || presentCategories.size === 0 || presentCategories.has(c)).map((c) => (
-            <button key={c} type="button" role="radio" aria-checked={category === c} data-on={category === c} className="pill min-h-[44px] shrink-0 sm:min-h-[32px]" onClick={() => setCategory(c)}>
+            <button key={c} type="button" role="radio" aria-checked={category === c} data-on={category === c} data-tone="quiet" className="pill shrink-0" onClick={() => setCategory(c)}>
               {c === 'all' ? 'All' : CATEGORY_LABEL[c]}
             </button>
           ))}
@@ -269,17 +287,17 @@ export function ProgramsHub({ overview, onStarted }: { overview: TrainingOvervie
                           {titleCase(e.replace(/_/g, ' '))}
                         </span>
                       ))}
-                      {p.equipment.length > 4 ? <span className="chip chip-dashed !h-5 !text-[10.5px]">+{p.equipment.length - 4}</span> : null}
+                      {p.equipment.length > 4 ? <span className="chip num !h-5 !text-[10.5px]">+{p.equipment.length - 4}</span> : null}
                     </p>
                   ) : null}
                   <div className="mt-auto flex flex-wrap gap-1.5 pt-3">
-                    <button type="button" className="btn btn-primary btn-sm tactile min-h-[44px] sm:min-h-[34px]" disabled={busy !== null} onClick={() => void startPreset(p)}>
+                    <button type="button" className="btn btn-primary btn-sm tactile" disabled={busy !== null} onClick={() => void startPreset(p)}>
                       {busy === `install:${p.id}` ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} fill="currentColor" aria-hidden />} Start program
                     </button>
-                    <button type="button" className="btn btn-sm min-h-[44px] sm:min-h-[34px]" onClick={() => setPreview(p)}>
+                    <button type="button" className="btn btn-sm" onClick={() => setPreview(p)}>
                       <Eye size={13} aria-hidden /> Preview
                     </button>
-                    <button type="button" className="btn btn-quiet btn-sm min-h-[44px] sm:min-h-[34px]" onClick={() => setBuilder({ mode: 'preset', seed: seedFromPreset(p) })}>
+                    <button type="button" className="btn btn-quiet btn-sm" onClick={() => setBuilder({ mode: 'preset', seed: seedFromPreset(p) })}>
                       <SlidersHorizontal size={13} aria-hidden /> Customize
                     </button>
                   </div>
@@ -332,10 +350,10 @@ function PresetPreview({
       width={640}
       footer={
         <div className="flex gap-2">
-          <button type="button" className="btn min-h-[44px] flex-1" onClick={() => onCustomize(preset)}>
+          <button type="button" className="btn flex-1" onClick={() => onCustomize(preset)}>
             <SlidersHorizontal size={14} aria-hidden /> Customize copy
           </button>
-          <button type="button" className="btn btn-primary tactile min-h-[44px] flex-[1.4]" disabled={disabled} onClick={() => onStart(preset)}>
+          <button type="button" className="btn btn-primary tactile flex-[1.4]" disabled={disabled} onClick={() => onStart(preset)}>
             {busy ? <Loader2 size={15} className="animate-spin" /> : <Play size={15} fill="currentColor" aria-hidden />} Start this program
           </button>
         </div>
@@ -377,7 +395,7 @@ function PresetPreview({
                 {d.estimated_duration_min ? ` · ~${d.estimated_duration_min} min` : ''}
               </span>
             </div>
-            <PlannedExerciseList planned={plannedExercisesOf(d.planned_exercises)} dense />
+            <PlannedExerciseList planned={readPlan(d.planned_exercises)} dense dayDeload={isDeloadDay(d) || planDayMeta(d.planned_exercises).is_deload} />
           </li>
         ))}
       </ol>

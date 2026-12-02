@@ -18,8 +18,11 @@ export interface AnimatedNumberProps {
 }
 
 /**
- * A tabular-numeral roll-up driven by requestAnimationFrame. Screen readers get the final value only.
- * Renders the final value immediately on the server and under `prefers-reduced-motion`.
+ * A tabular-numeral roll-up driven by requestAnimationFrame. It renders exactly one text node, so reading the
+ * DOM (`textContent`, copy, the accessibility tree) never yields the value twice. While the number is still
+ * rolling, the element is exposed as a single labelled graphic carrying the final value, so a screen reader
+ * hears `2,450` rather than whichever frame it lands on. Renders the final value immediately on the server and
+ * under `prefers-reduced-motion`.
  */
 export function AnimatedNumber({ value, decimals = 0, duration = 720, rollOnMount = true, format, className }: AnimatedNumberProps) {
   const [shown, setShown] = useState(value);
@@ -51,10 +54,12 @@ export function AnimatedNumber({ value, decimals = 0, duration = 720, rollOnMoun
   }, [value, duration, rollOnMount]);
 
   const text = (n: number) => (format ? format(n) : fmt(n, decimals));
+  const final = text(value);
+  const current = text(shown);
+  const rolling = current !== final;
   return (
-    <span className={`num ${className ?? ''}`}>
-      <span className="sr-only">{text(value)}</span>
-      <span aria-hidden>{text(shown)}</span>
+    <span className={`num${className ? ` ${className}` : ''}`} aria-live="off" role={rolling ? 'img' : undefined} aria-label={rolling ? final : undefined}>
+      {current}
     </span>
   );
 }

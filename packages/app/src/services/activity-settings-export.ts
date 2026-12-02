@@ -5,7 +5,7 @@
  */
 import { z } from 'zod/v4';
 import { APP_UNDO_TOOLS, executeAppUndo } from './daily-log';
-import { UndoRef, type ActivityItemDto, type ActivityKind, type InboxItemDto, type McpClientDto, type SettingsDto } from '@cadence/contracts';
+import { PreferenceUndoRef, UndoRef, type ActivityItemDto, type ActivityKind, type InboxItemDto, type McpClientDto, type SettingsDto } from '@cadence/contracts';
 import { identityRepo, mcpRepo, type UserTx } from '@cadence/db';
 import type { AppConfig } from '../config';
 import type { ActorContext } from '../core';
@@ -122,14 +122,45 @@ function activityText(action: string, meta: Record<string, unknown>): { title: s
     case 'cardio_activity.log':
       return { title: `Logged ${(str(meta.activity_type) ?? 'cardio').replace(/_/g, ' ')}`, detail: meta.duration_s ? `${Math.round(Number(meta.duration_s) / 60)} min` : null };
     case 'goal.proposed':
-      return { title: `Goal proposed (${(str(meta.kind) ?? '').replace(/_/g, ' ')})`, detail: 'Needs your approval' };
+      return { title: withKind('Goal proposed', meta.kind), detail: 'Needs your approval' };
     case 'goal.activated':
-      return { title: `Goal activated (${(str(meta.kind) ?? '').replace(/_/g, ' ')})`, detail: null };
+      return { title: withKind('Goal activated', meta.kind), detail: null };
     case 'auth.login':
       return { title: 'Signed in', detail: str(meta.method) };
     default:
-      return { title: action.replace(/[._]/g, ' '), detail: null };
+      return { title: humanizeAction(action), detail: null };
   }
+}
+
+/** "Goal proposed (nutrition targets)"; the parenthetical is omitted when the kind is missing or blank. */
+function withKind(title: string, kind: unknown): string {
+  const k = (str(kind) ?? '').replace(/_/g, ' ').trim();
+  return k ? `${title} (${k})` : title;
+}
+
+const ACTION_VERBS: Readonly<Record<string, string>> = {
+  log: 'logged', logged: 'logged', create: 'created', created: 'created', add: 'added', added: 'added',
+  update: 'updated', updated: 'updated', delete: 'deleted', deleted: 'deleted', remove: 'removed', removed: 'removed',
+  undo: 'undone', undone: 'undone', void: 'voided', voided: 'voided', archive: 'archived', archived: 'archived',
+  propose: 'proposed', proposed: 'proposed', confirm: 'confirmed', confirmed: 'confirmed', reject: 'rejected', rejected: 'rejected',
+  activate: 'activated', activated: 'activated', revoke: 'revoked', revoked: 'revoked', authorize: 'authorized', authorized: 'authorized',
+  start: 'started', started: 'started', finish: 'finished', finished: 'finished', complete: 'completed', completed: 'completed',
+  set_target: 'target set', set_total: 'total set', set_default: 'default set', install: 'installed', installed: 'installed',
+  duplicate: 'duplicated', export: 'exported', import: 'imported', restore: 'restored', revise: 'revised', accept: 'accepted', dismiss: 'dismissed',
+  snooze: 'snoozed', login: 'signed in', logout: 'signed out',
+};
+/** Entries the athlete logs: their create/log events read as "<Thing> logged". */
+const LOGGED_SUBJECTS = new Set(['meal', 'meal entry', 'hydration', 'cardio', 'cardio activity', 'body measurement', 'measurement', 'exercise set', 'daily metric']);
+
+/** Fallback receipt title for audit actions without a bespoke label: "hydration.log" → "Hydration logged". */
+export function humanizeAction(action: string): string {
+  const dot = action.lastIndexOf('.');
+  const subject = (dot > 0 ? action.slice(0, dot) : action).replace(/[._]+/g, ' ').trim();
+  const rawVerb = dot > 0 ? action.slice(dot + 1) : '';
+  let verb = ACTION_VERBS[rawVerb] ?? rawVerb.replace(/_/g, ' ').trim();
+  if ((rawVerb === 'create' || rawVerb === 'created') && LOGGED_SUBJECTS.has(subject)) verb = 'logged';
+  const text = [subject, verb].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : 'Activity';
 }
 
 function channelOf(actor: AuditRowX['actor_type']): ActivityItemDto['source_channel'] {
@@ -194,7 +225,7 @@ const UndoArgs = {
   cardio_log: z.object({ op: z.enum(['delete', 'restore']), cardio_activity_id: Uuid }),
 } as const;
 
-export const UndoRequest = z.object({ tool: z.union([UndoRef.shape.tool, z.enum(APP_UNDO_TOOLS)]), args: z.record(z.string(), z.unknown()) });
+export const UndoRequest = z.object({ tool: z.union([UndoRef.shape.tool, z.enum(APP_UNDO_TOOLS), PreferenceUndoRef.shape.tool]), args: z.record(z.string(), z.unknown()) });
 export type UndoRequest = z.infer<typeof UndoRequest>;
 
 function parseArgs<S extends z.ZodType>(schema: S, args: unknown): z.infer<S> {
@@ -232,6 +263,22 @@ export async function executeUndo(tx: UserTx, ctx: ActorContext, now: Date, req:
       const a = parseArgs(UndoArgs.cardio_log, req.args);
       const result = a.op === 'delete' ? await deleteCardio(tx, ctx, a.cardio_activity_id) : await restoreCardio(tx, ctx, a.cardio_activity_id);
       return { tool: req.tool, result };
+    }
+    case 'preference_restore': {
+      // Restores an allow-listed preference changed by the coach / MCP (`null` clears it back to the default).
+      const a = parseArgs(PreferenceUndoRef.shape.args, req.args);
+      const dot = a.key.indexOf('.');
+      const namespace = a.key.slice(0, dot);
+      const key = a.key.slice(dot + 1);
+      if (a.value === null || a.value === undefined) {
+        await tx.query(`DELETE FROM preferences WHERE user_id = $1 AND namespace = $2 AND key = $3`, [tx.userId, namespace, key]);
+      } else {
+        const schema = KNOWN_PREFS[a.key];
+        if (schema && !schema.safeParse(a.value).success) throw Errors.validation(`Invalid value for ${a.key}`, 'args.value');
+        await identityRepo.setPreference(tx, namespace, key, a.value, 'user');
+      }
+      await audit(tx, ctx, { action: 'preference.restore', entityType: 'preference', entityId: null, metadata: { key: a.key } });
+      return { tool: req.tool, result: { key: a.key, value: a.value ?? null } };
     }
   }
 }
@@ -363,9 +410,11 @@ const KNOWN_PREFS: Record<string, z.ZodType> = {
   'ui.shell': z.enum(['atelier', 'chronicle']),
   'ui.theme': z.enum(['light', 'dark', 'system']),
   'ui.units': z.enum(['metric', 'imperial']),
+  'units.fluid_unit': z.enum(['ml', 'fl oz']),
   'coach.default_mode': z.enum(COACH_MODES),
   'hydration.target_ml': HydrationTargetInput,
   'training.rest_timer_s': z.number().int().min(0).max(900),
+  'training.rest_timer_default_s': z.number().int().min(15).max(600),
   'notifications.daily_digest': z.boolean(),
 };
 
@@ -487,6 +536,13 @@ export async function updateSettings(tx: UserTx, ctx: ActorContext, config: AppC
     profile.unit_system = units;
     if (units === 'imperial') Object.assign(profile, { body_weight_unit: profile.body_weight_unit ?? 'lb', load_unit: profile.load_unit ?? 'lb', length_unit: profile.length_unit ?? 'in', distance_unit: profile.distance_unit ?? 'mi' });
     else Object.assign(profile, { body_weight_unit: profile.body_weight_unit ?? 'kg', load_unit: profile.load_unit ?? 'kg', length_unit: profile.length_unit ?? 'cm', distance_unit: profile.distance_unit ?? 'km' });
+  }
+
+  // The fluid unit follows a unit-system switch (imperial → fl oz, metric → ml) unless this same patch sets it explicitly.
+  const nextSystem = profile.unit_system;
+  if ((nextSystem === 'metric' || nextSystem === 'imperial') && !Object.hasOwn(prefs, 'units.fluid_unit')) {
+    const current = await identityRepo.getProfile(tx);
+    if (!current || current.unit_system !== nextSystem) prefs['units.fluid_unit'] = nextSystem === 'imperial' ? 'fl oz' : 'ml';
   }
 
   const changedPrefs: string[] = [];

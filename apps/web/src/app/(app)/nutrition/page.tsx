@@ -9,8 +9,7 @@ import { useDayRoute } from '../../../lib/client/calendar';
 import { addDays, fmt, fmtDate, SLOT_LABEL, slotForHour } from '../../../lib/client/format';
 import { useApi } from '../../../lib/client/hooks';
 import { mealsFromEntries } from '../../../lib/client/repeat';
-import { useCoach } from '../../../components/coach/CoachProvider';
-import { QuickLogBar } from '../../../components/coach/QuickLogBar';
+import { energyValue, useUnits } from '../../../lib/client/units';
 import { AddFoodSheet } from '../../../components/nutrition/AddFoodSheet';
 import { AliasManager } from '../../../components/nutrition/AliasManager';
 import { BarcodeModal, type ScanTab } from '../../../components/nutrition/BarcodeModal';
@@ -37,7 +36,7 @@ const VIEWS: readonly NutritionView[] = ['log', 'targets', 'recipes'];
 const COMPLETENESS: { value: Completeness; label: string; tip: string }[] = [
   { value: 'complete', label: 'Complete', tip: 'Everything eaten is logged' },
   { value: 'partial', label: 'Partial', tip: 'Some meals missing — totals are lower bounds' },
-  { value: 'skipped', label: 'Skipped', tip: 'Not tracking — excluded, not 0 kcal' },
+  { value: 'skipped', label: 'Skipped', tip: 'Exclude this day from energy tracking' },
 ];
 
 const MACROS: { code: CoreCode; label: string; short: string; unit: string }[] = [
@@ -49,15 +48,21 @@ const MACROS: { code: CoreCode; label: string; short: string; unit: string }[] =
 
 const TARGET_ROWS: { code: CoreCode; label: string; unit: string }[] = [{ code: 'energy_kcal', label: 'Energy', unit: 'kcal' }, ...MACROS.map((m) => ({ code: m.code, label: m.label, unit: m.unit }))];
 
+function mealSlotNow() {
+  const now = new Date();
+  return slotForHour(now.getHours() + now.getMinutes() / 60);
+}
+
 export default function NutritionPage() {
   const { date, today, setDate, markersByDate, onMonthChange } = useDayRoute();
+  const units = useUnits();
   const [bulk, setBulk] = useState(false);
   const [scan, setScan] = useState<{ tab: ScanTab; slot?: MealSlot } | null>(null);
   const [adding, setAdding] = useState<MealSlot | null>(null);
   const [savingState, setSavingState] = useState<Completeness | null>(null);
   const [tab, setTab] = useState<NutritionView>('log');
   const [repeating, setRepeating] = useState<MealSlot | null>(null);
-  const coach = useCoach();
+  const [typeMeal, setTypeMeal] = useState(false);
   const toast = useToast();
 
   // Deep links: /nutrition?date=YYYY-MM-DD&bulk=1 · &scan=1 · &view=recipes (read in an effect so the route
@@ -65,7 +70,8 @@ export default function NutritionPage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get('bulk') === '1') setBulk(true);
-    if (params.get('scan') === '1') setScan({ tab: 'meal' });
+    else if (params.get('add') === '1') setAdding(mealSlotNow());
+    else if (params.get('scan') === '1') setScan({ tab: 'meal' });
     const view = params.get('view');
     if (view && (VIEWS as readonly string[]).includes(view)) setTab(view as NutritionView);
   }, []);
@@ -109,12 +115,16 @@ export default function NutritionPage() {
   const filled = SLOT_ORDER.filter((s) => bySlot.has(s));
   const empty = QUICK_SLOTS.filter((s) => !bySlot.has(s));
   const completeness = view && view.logging_completeness !== 'unlogged' ? view.logging_completeness : null;
-  const nowSlot = slotForHour(new Date().getHours() + new Date().getMinutes() / 60);
+  const nowSlot = mealSlotNow();
   const energyTarget = view?.targets?.energy_kcal ?? null;
   const energy = totalsState(view?.totals, 'energy_kcal');
   const energyLeft = energyTarget !== null && energy.value !== null ? energyTarget - energy.value : null;
   const energyEst = view?.totals.estimated_totals?.energy_kcal ?? null;
   const energyKnown = view?.totals.energy_kcal ?? null;
+  const displayEnergyTarget = energyValue(energyTarget, units);
+  const displayEnergyLeft = energyValue(energyLeft, units);
+  const displayEnergyEst = energyValue(energyEst, units);
+  const displayEnergyKnown = energyValue(energyKnown, units);
   const yesterdayEntries = yesterdayDate && yesterday.data && yesterday.data.date === yesterdayDate ? yesterday.data.entries.filter((e) => e.status === 'active' && e.items.length > 0) : [];
   const repeatable = view ? empty.filter((slot) => yesterdayEntries.some((e) => e.meal_slot === slot)) : [];
 
@@ -149,8 +159,6 @@ export default function NutritionPage() {
         actions={<DateStepper date={date} today={today} onChange={setDate} markersByDate={markersByDate} onMonthChange={onMonthChange} maxDate={null} />}
       />
 
-      <QuickLogBar context="nutrition" date={date} className="mb-6" />
-
       <ViewTabs
         label="Nutrition views"
         value={tab}
@@ -173,26 +181,26 @@ export default function NutritionPage() {
                 <div className="min-w-0">
                   <div className="flex items-baseline justify-between gap-2">
                     <p className="eyebrow">Energy</p>
-                    {energyLeft !== null ? (
-                      <p className={cx('text-[11.5px] font-medium', energyLeft < 0 ? 'text-attn' : 'text-ink-3')}>
-                        <span className="num">{Math.abs(Math.round(energyLeft)).toLocaleString('en-US')}</span> {energyLeft < 0 ? 'over' : 'left'}
+                    {displayEnergyLeft !== null ? (
+                      <p className={cx('text-[11.5px] font-medium', displayEnergyLeft < 0 ? 'text-attn' : 'text-ink-3')}>
+                        <span className="num">{Math.abs(Math.round(displayEnergyLeft)).toLocaleString('en-US')}</span> {displayEnergyLeft < 0 ? 'over' : 'left'}
                       </p>
                     ) : null}
                   </div>
-                  <p className="mt-1.5 flex items-baseline gap-2">
-                    <span className="text-[34px] font-medium leading-none tracking-[-0.045em] text-ink @3xl/nutrition:text-[40px]">
+                  <div className="mt-1.5 flex items-baseline gap-2">
+                    <div className="text-[34px] font-medium leading-none tracking-[-0.045em] text-ink @3xl/nutrition:text-[40px]">
                       {view ? <TotalNum totals={view.totals} code="energy_kcal" decimals={0} /> : <Skeleton className="inline-block h-8 w-24" />}
-                    </span>
+                    </div>
                     <span className="text-[12.5px] text-ink-3">
-                      of <Num value={energyTarget} unit="kcal" unknownTip="No target" />
+                      of <Num value={displayEnergyTarget} unit={units.energy_unit} unknownTip="No target" />
                     </span>
-                  </p>
+                  </div>
                   <div className="mt-2.5">
                     <Meter value={energy.value} max={energyTarget} tone="accent" label="Energy toward target" />
                   </div>
-                  {energyEst !== null && energyEst > 0 && energyKnown !== null && energyKnown > 0 ? (
+                  {displayEnergyEst !== null && displayEnergyEst > 0 && displayEnergyKnown !== null && displayEnergyKnown > 0 ? (
                     <p className="mt-1.5 text-[11.5px] text-ink-3">
-                      <span className="num">{fmt(energyKnown, 0)}</span> verified + <span className="num">~{fmt(energyEst, 0)}</span> est.
+                      <span className="num">{fmt(displayEnergyKnown, 0)}</span> verified + <span className="num">~{fmt(displayEnergyEst, 0)}</span> est.
                     </p>
                   ) : null}
                 </div>
@@ -205,9 +213,9 @@ export default function NutritionPage() {
                       <div key={m.code} className="flex min-w-0 flex-col">
                         <dt className="eyebrow truncate !text-[10px]">{m.short}</dt>
                         <dd className="mt-auto pt-1">
-                          <p className="truncate text-[17px] font-medium leading-none tracking-[-0.03em] text-ink @3xl/nutrition:text-[22px]">
+                          <div className="truncate text-[17px] font-medium leading-none tracking-[-0.03em] text-ink @3xl/nutrition:text-[22px]">
                             {view ? <TotalNum totals={view.totals} code={m.code} decimals={0} /> : <Skeleton className="inline-block h-5 w-10" />}
-                          </p>
+                          </div>
                           <p className="mb-1.5 mt-1 truncate text-[11px] text-ink-3">
                             of <Num value={target} unit={m.unit} unknownTip="No target" />
                           </p>
@@ -237,8 +245,8 @@ export default function NutritionPage() {
             ) : null}
           </section>
 
-          {/* ── One row of actions; scrolls sideways on phones instead of stacking */}
-          <div className="no-scrollbar -mx-1 mt-5 flex gap-2 overflow-x-auto px-1 pb-1">
+          {/* ── Meal actions wrap on narrow screens */}
+          <div className="mt-5 flex flex-wrap gap-2">
             <button type="button" className="btn btn-ink min-h-[44px] shrink-0 sm:min-h-[40px]" onClick={() => setAdding(nowSlot)}>
               <Plus size={15} aria-hidden /> Add food
             </button>
@@ -248,8 +256,8 @@ export default function NutritionPage() {
             <button type="button" className="btn min-h-[44px] shrink-0 sm:min-h-[40px]" onClick={() => setBulk(true)}>
               <Layers size={15} aria-hidden /> Bulk add
             </button>
-            <button type="button" className="btn min-h-[44px] shrink-0 sm:min-h-[40px]" onClick={() => coach.compose('', 'nutritionist')} aria-label="Ask the Nutritionist coach">
-              <IconNutritionist size={17} /> Coach
+            <button type="button" className="btn min-h-[44px] shrink-0 sm:min-h-[40px]" onClick={() => { setTypeMeal(true); setAdding(nowSlot); }}>
+              <IconNutritionist size={17} /> Type / speak meal
             </button>
           </div>
 
@@ -273,8 +281,8 @@ export default function NutritionPage() {
                         <span className="flex shrink-0 items-center gap-2">
                           <span className="text-[13px] text-ink-2">
                             <Num
-                              value={kcal === 0 && unknown > 0 ? null : kcal}
-                              unit="kcal"
+                              value={kcal === 0 && unknown > 0 ? null : energyValue(kcal, units)}
+                              unit={units.energy_unit}
                               estimated={slotEstimated}
                               why={slotEstimated ? 'Includes estimated values — not lab-verified' : undefined}
                               partial={unknown > 0 ? { known: entries.length - unknown, total: entries.length } : null}
@@ -296,7 +304,7 @@ export default function NutritionPage() {
                 })}
 
                 {empty.length > 0 ? (
-                  <div className="no-scrollbar flex min-h-[52px] items-center gap-x-1 overflow-x-auto border-b border-line" role="group" aria-label="Add to an empty meal">
+                  <div className="flex min-h-[52px] flex-wrap items-center gap-x-1 border-b border-line" role="group" aria-label="Add to an empty meal">
                     <span className="shrink-0 pr-1.5 text-[12.5px] font-medium text-ink-3">Add:</span>
                     {empty.map((slot, i) => (
                       <span key={slot} className="flex shrink-0 items-center gap-x-1">
@@ -319,7 +327,7 @@ export default function NutritionPage() {
                 ) : null}
 
                 {repeatable.length > 0 ? (
-                  <div className="no-scrollbar flex min-h-[52px] items-center gap-x-1 overflow-x-auto border-b border-line" role="group" aria-label="Repeat a meal from yesterday">
+                  <div className="flex min-h-[52px] flex-wrap items-center gap-x-1 border-b border-line" role="group" aria-label="Repeat a meal from yesterday">
                     <span className="flex shrink-0 items-center gap-1.5 pr-1.5 text-[12.5px] font-medium text-ink-3">
                       <Repeat size={13} aria-hidden /> Repeat yesterday:
                     </span>
@@ -345,7 +353,7 @@ export default function NutritionPage() {
                             {repeating === slot ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <MealSlotIcon slot={slot} size={16} tone="ink" className="text-ink-3" />}
                             {SLOT_LABEL[slot]}
                             <span className="text-[12px] font-normal text-ink-3">
-                              <Num value={kcal} unit="kcal" estimated={st.some((x) => x.estimated)} unknownTip="Energy not reported" />
+                              <Num value={energyValue(kcal, units)} unit={units.energy_unit} estimated={st.some((x) => x.estimated)} unknownTip="Energy not reported" />
                             </span>
                           </button>
                         </span>
@@ -371,8 +379,8 @@ export default function NutritionPage() {
           </section>
 
           {/* ── Water sits under the meals: it is the second question, not the first */}
-          <div className="pt-5">
-            <HydrationBar date={date} hydration={hydration} />
+          <div className="pt-5 max-sm:[&_.pill]:min-h-11">
+            <HydrationBar key={date} date={date} hydration={hydration} />
           </div>
         </div>
       ) : null}
@@ -392,7 +400,11 @@ export default function NutritionPage() {
                   {TARGET_ROWS.map((row) => {
                     const target = view.targets?.[row.code] ?? null;
                     const state = totalsState(view.totals, row.code);
-                    const left = target !== null && state.value !== null ? target - state.value : null;
+                    const rawLeft = target !== null && state.value !== null ? target - state.value : null;
+                    const isEnergyRow = row.code === 'energy_kcal';
+                    const displayTarget = isEnergyRow ? energyValue(target, units) : target;
+                    const left = isEnergyRow ? energyValue(rawLeft, units) : rawLeft;
+                    const displayUnit = isEnergyRow ? units.energy_unit : row.unit;
                     return (
                       <div key={row.code} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 py-3 @2xl/nutrition:grid-cols-[120px_minmax(0,1fr)_auto]">
                         <dt className="text-[13.5px] font-medium text-ink">{row.label}</dt>
@@ -403,7 +415,7 @@ export default function NutritionPage() {
                           <span className="font-semibold text-ink">
                             <TotalNum totals={view.totals} code={row.code} decimals={0} />
                           </span>{' '}
-                          / <Num value={target} unit={row.unit} unknownTip="No target" />
+                          / <Num value={displayTarget} unit={displayUnit} unknownTip="No target" />
                           {left !== null ? (
                             <span className={cx('ml-2 text-[11.5px]', left < 0 ? 'text-attn' : 'text-ink-3')}>
                               <span className="num">{Math.abs(Math.round(left)).toLocaleString('en-US')}</span> {left < 0 ? 'over' : 'left'}
@@ -468,11 +480,13 @@ export default function NutritionPage() {
       <BulkStudio open={bulk} onClose={() => setBulk(false)} date={date} />
       <AddFoodSheet
         open={adding !== null}
-        onClose={() => setAdding(null)}
+        initialTab={typeMeal ? 'quick' : 'recent'}
+        onClose={() => { setAdding(null); setTypeMeal(false); }}
         date={date}
         slot={adding ?? nowSlot}
         onScan={(scanTab, slot) => {
           setAdding(null);
+          setTypeMeal(false);
           setScan({ tab: scanTab, slot });
         }}
       />

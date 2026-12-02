@@ -121,6 +121,7 @@ export function LoginClient({ initialStatus, next: rawNext, oauthError }: { init
               <InlineError error={error} />
             )
           ) : null}
+          {/* Disabled (empty form) it reads as a flat surface with a hairline: see `.btn-ink:disabled`. */}
           <button type="submit" className="btn btn-ink btn-lg w-full" disabled={busy !== null || !identifier.trim() || !password}>
             {busy === 'login' ? <Loader2 size={16} className="animate-spin" aria-hidden /> : null} Sign in
           </button>
@@ -147,8 +148,8 @@ export function LoginClient({ initialStatus, next: rawNext, oauthError }: { init
       </div>
 
       {setupLink ? (
-        <p className="mt-6 text-[13.5px]">
-          <Link href="/setup" className="font-semibold text-ink underline decoration-line-strong underline-offset-4 transition-colors hover:decoration-ink">
+        <p className="mt-4 text-[13.5px]">
+          <Link href="/setup" className="link-target font-semibold text-ink underline decoration-line-strong underline-offset-4 transition-colors hover:decoration-ink">
             {setupLink}
           </Link>
         </p>

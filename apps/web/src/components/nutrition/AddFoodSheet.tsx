@@ -7,6 +7,7 @@ import { api, isQueued, notifyDataChanged, runUndo, type FoodAliasDto, type Food
 import { aliasGrams, foodDetailToResult, isEstimatedFood, recipeToResult } from '../../lib/client/foods';
 import { fmt, fmtDate, SLOT_LABEL, toNumber, uuid } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
+import { energyValue, useUnits } from '../../lib/client/units';
 import { countFoodPhrases, macrosFor, stageFromText, sumMacros, type MacroLine, type StagedRow } from '../../lib/client/staging';
 import { VoiceRecorder } from '../coach/VoiceRecorder';
 import { MealSlotIcon } from '../ui/CadenceIcons';
@@ -62,6 +63,7 @@ export function AddFoodSheet({
 
 function AddFoodBody({ date, slot: initialSlot, onClose, onScan, initialTab }: { date: string; slot: MealSlot; onClose: () => void; onScan: (tab: ScanTab, slot: MealSlot) => void; initialTab: AddTab }) {
   const toast = useToast();
+  const units = useUnits();
   const [tab, setTab] = useState<AddTab>(initialTab);
   const [slot, setSlot] = useState<MealSlot>(initialSlot);
   const [picked, setPicked] = useState<Picked[]>([]);
@@ -117,7 +119,7 @@ function AddFoodBody({ date, slot: initialSlot, onClose, onScan, initialTab }: {
           <div className="flex flex-wrap items-center gap-3 pb-[env(safe-area-inset-bottom)] sm:flex-nowrap sm:pb-0">
             <p className="min-w-0 flex-1 text-[12.5px] text-ink-2">
               <span className="num font-semibold text-ink">{picked.length}</span> item{picked.length === 1 ? '' : 's'} ·{' '}
-              <Num value={sum.totals.energy_kcal} unit="kcal" partial={{ known: sum.known.energy_kcal, total: sum.count }} />
+              <Num value={energyValue(sum.totals.energy_kcal, units)} unit={units.energy_unit} partial={{ known: sum.known.energy_kcal, total: sum.count }} />
             </p>
             <button type="button" className="btn btn-primary tactile min-h-[44px] shrink-0" disabled={busy || loggable.length === 0} onClick={() => void log()}>
               {busy ? <Loader2 size={15} className="animate-spin" aria-hidden /> : null} Log to {SLOT_LABEL[slot]}
@@ -126,7 +128,7 @@ function AddFoodBody({ date, slot: initialSlot, onClose, onScan, initialTab }: {
         ) : undefined
       }
     >
-      <div className="no-scrollbar -mx-1 -mt-1 mb-3 flex gap-1.5 overflow-x-auto px-1" role="radiogroup" aria-label="Meal slot">
+      <div className="-mt-1 mb-3 flex flex-wrap gap-1.5" role="radiogroup" aria-label="Meal slot">
         {SLOTS.map((s) => (
           <button key={s} type="button" role="radio" aria-checked={slot === s} data-on={slot === s} className="pill min-h-[44px] shrink-0 px-3.5 sm:min-h-[30px] sm:px-3" onClick={() => setSlot(s)}>
             {SLOT_LABEL[s]}
@@ -166,7 +168,7 @@ function AddFoodBody({ date, slot: initialSlot, onClose, onScan, initialTab }: {
                         <p className="truncate text-[13.5px] font-medium text-ink">{p.food.name}</p>
                         <p className="flex flex-wrap items-center gap-x-1.5 text-[11.5px] text-ink-3">
                           <span>
-                            <Num value={macros.energy_kcal} unit="kcal" estimated={est} why={est ? 'Your estimate — not lab-verified' : undefined} /> · P{' '}
+                            <Num value={energyValue(macros.energy_kcal, units)} unit={units.energy_unit} estimated={est} why={est ? 'Your estimate — not lab-verified' : undefined} /> · P{' '}
                             <Num value={macros.protein_g} decimals={1} estimated={est} />
                           </span>
                           {est ? <SourceChip food={p.food} /> : null}

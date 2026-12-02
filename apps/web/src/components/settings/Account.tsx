@@ -33,9 +33,9 @@ export function CopyButton({ text, label = 'Copy', className }: { text: string; 
 
 export function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 py-2">
-      <dt className="text-[12.5px] text-ink-3">{label}</dt>
-      <dd className="min-w-0 text-right text-[13.5px] font-medium text-ink">{children}</dd>
+    <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 py-2.5">
+      <dt className="shrink-0 text-[12.5px] text-ink-3">{label}</dt>
+      <dd className="min-w-0 break-words text-right text-[13.5px] font-medium text-ink">{children}</dd>
     </div>
   );
 }
@@ -225,11 +225,13 @@ function AccountDetailsForm({ username, email, onDone }: { username: string; ema
           <InlineError error={error} />
         </div>
       ) : null}
-      <div className="mt-3 flex items-center gap-3">
+      <div className="mt-3 flex flex-wrap items-center gap-3">
         <button type="submit" className="btn btn-primary tactile" disabled={!dirty || nameBad || mailBad || busy}>
           {busy ? <Loader2 size={14} className="animate-spin" /> : null} Save details
         </button>
-        <p className="text-[11.5px] text-ink-3">{dirty ? 'Unsaved changes' : 'Up to date'}</p>
+        <p aria-live="polite" className="text-[12px]">
+          {busy ? <span className="font-medium text-ink-2">Saving…</span> : dirty ? <span className="font-medium text-attn">Unsaved changes</span> : <span className="text-ink-3">Up to date</span>}
+        </p>
       </div>
     </InlineForm>
   );
@@ -281,10 +283,21 @@ function PasswordForm({ onDone }: { onDone: () => void }) {
           <InlineError error={error} />
         </div>
       ) : null}
-      <div className="mt-3">
+      <div className="mt-3 flex flex-wrap items-center gap-3">
         <button type="submit" className="btn btn-primary tactile" disabled={!ready || busy}>
           {busy ? <Loader2 size={14} className="animate-spin" /> : null} Change password
         </button>
+        <p aria-live="polite" className="text-[12px]">
+          {busy ? (
+            <span className="font-medium text-ink-2">Saving…</span>
+          ) : ready ? (
+            <span className="font-medium text-ok">Ready to update</span>
+          ) : short || mismatch ? (
+            <span className="font-medium text-err">Check requirements above</span>
+          ) : (
+            <span className="text-ink-3">Enter a new password</span>
+          )}
+        </p>
       </div>
     </InlineForm>
   );
@@ -455,12 +468,12 @@ export function InvitesPanel({ instance, isOwner = false }: { instance: Settings
   };
 
   return (
-    <div>
+    <div className="min-w-0">
       {singleUser ? (
         <p className="text-[13px] leading-snug text-ink-3">Invites are off while this instance runs in single-user mode.</p>
       ) : (
         <form
-          className={cx('grid gap-3 sm:items-end', isOwner ? 'sm:grid-cols-[1fr_auto_auto]' : 'sm:grid-cols-[1fr_auto]')}
+          className={cx('grid min-w-0 grid-cols-1 gap-3 sm:items-end', isOwner ? 'sm:grid-cols-[minmax(0,1fr)_auto_auto]' : 'sm:grid-cols-[minmax(0,1fr)_auto]')}
           onSubmit={(e) => {
             e.preventDefault();
             if (validEmail && !busy) void create();

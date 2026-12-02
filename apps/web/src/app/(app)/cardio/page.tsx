@@ -4,17 +4,19 @@ import { CopyPlus, HelpCircle, Layers, Loader2, Plus, Trash2, X } from 'lucide-r
 import { useId, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import type { CardioActivityType } from '@cadence/contracts';
 import { api, notifyDataChanged, runUndo, type CardioInput, type CardioOverviewDto, type UndoAction } from '../../../lib/client/api';
+import { useSharedSettings, useUnits, distanceValue, metersToDisplay, formatDistance, formatPace, kmToDisplay, speedUnit, energyValue, type DistanceUnit } from '../../../lib/client/units';
 import { ACTIVITY_LABEL, pacePreview, ZONES, zoneSummary, type SegmentDraft } from '../../../lib/client/cardio-math';
-import { addDays, fmtClock, fmtDate, fmtDuration, fmtPace, fmtTrim, localDate, toNumber, uuid } from '../../../lib/client/format';
+import { addDays, fmtClock, fmtDate, fmtDuration, fmtTrim, localDate, toNumber, uuid } from '../../../lib/client/format';
 import { linear, linePath, niceTicks } from '../../../lib/client/geometry';
 import { useApi, useMounted } from '../../../lib/client/hooks';
 import { estimateMaxHr, useMaxHr } from '../../../lib/client/maxhr';
 import { describeCardio, type QuickAction } from '../../../lib/client/quicklog';
 import { ChannelBadge } from '../../../components/activity/Receipts';
 import { pathLength, ScrubChart, useContainerWidth } from '../../../components/charts/Scrub';
-import { AiPrefill, QuickLogBar } from '../../../components/coach/QuickLogBar';
+import { useCoach } from '../../../components/coach/CoachProvider';
+import { AiPrefill } from '../../../components/coach/QuickLogBar';
 import { AnimatedNumber } from '../../../components/ui/AnimatedNumber';
-import { CardioIcon } from '../../../components/ui/CadenceIcons';
+import { IconSpark, CardioIcon } from '../../../components/ui/CadenceIcons';
 import { Num } from '../../../components/ui/Num';
 import { useToast } from '../../../components/ui/Toast';
 import { cx, EmptyState, InlineError, LoadError, PageHeader, SectionHead, Segmented, Sheet, Skeleton, SkeletonRows, ViewTabs } from '../../../components/ui/kit';
@@ -23,14 +25,14 @@ const TYPES: CardioActivityType[] = ['run', 'walk', 'hike', 'cycle', 'indoor_cyc
 type RangeKey = '4' | '12' | '26';
 type CardioTab = 'overview' | 'activities';
 
-const seg = (label: string, minutes: number | null, distance: number | null = null, unit: SegmentDraft['unit'] = 'km', targetZone: number | null = null): SegmentDraft => ({ id: uuid(), label, minutes, distance, unit, targetZone });
+const seg = (label: string, minutes: number | null, distance: number | null, unit: SegmentDraft['unit'], targetZone: number | null = null): SegmentDraft => ({ id: uuid(), label, minutes, distance, unit, targetZone });
 
 interface Template {
   name: string;
   blurb: string;
   type: CardioActivityType;
   note?: string;
-  build: () => SegmentDraft[];
+  build: (unit: DistanceUnit) => SegmentDraft[];
 }
 
 /** One-tap presets: open the logger already filled, so a common session is two taps from the page. */
@@ -51,18 +53,16 @@ const QUICK_PRESETS: QuickPreset[] = [
   { id: 'rowing', label: '20m Rowing', type: 'row', segment: 'Steady row', minutes: 20, zone: 3 },
 ];
 
-const presetSegments = (p: QuickPreset): SegmentDraft[] => [seg(p.segment, p.minutes, null, 'km', p.zone)];
-
 const TEMPLATES: Template[] = [
-  { name: 'Zone 2 · 45 min Base', blurb: 'Steady aerobic block', type: 'run', build: () => [seg('Zone 2 steady', 45, null, 'km', 2)] },
+  { name: 'Zone 2 · 45 min Base', blurb: 'Steady aerobic block', type: 'run', build: (unit) => [seg('Zone 2 steady', 45, null, unit, 2)] },
   {
     name: '4×4 Norwegian VO₂max',
     blurb: '4 min hard / 3 min easy × 4',
     type: 'run',
-    build: () => [seg('Warm-up', 10, null, 'km', 2), ...[1, 2, 3, 4].flatMap((n) => [seg(`Interval ${n}`, 4, null, 'km', 5), seg(`Recover ${n}`, 3, null, 'km', 2)]), seg('Cool-down', 5, null, 'km', 1)],
+    build: (unit) => [seg('Warm-up', 10, null, unit, 2), ...[1, 2, 3, 4].flatMap((n) => [seg(`Interval ${n}`, 4, null, unit, 5), seg(`Recover ${n}`, 3, null, unit, 2)]), seg('Cool-down', 5, null, unit, 1)],
   },
-  { name: 'Tempo · 25 min', blurb: 'Warm-up, 25 min tempo, cool-down', type: 'run', build: () => [seg('Warm-up', 10, null, 'km', 2), seg('Tempo', 25, null, 'km', 3), seg('Cool-down', 5, null, 'km', 1)] },
-  { name: 'Incline 12% Walk', blurb: '30 min treadmill climb', type: 'walk', note: 'Treadmill at 12% incline', build: () => [seg('12% incline', 30, null, 'km', 2)] },
+  { name: 'Tempo · 25 min', blurb: 'Warm-up, 25 min tempo, cool-down', type: 'run', build: (unit) => [seg('Warm-up', 10, null, unit, 2), seg('Tempo', 25, null, unit, 3), seg('Cool-down', 5, null, unit, 1)] },
+  { name: 'Incline 12% Walk', blurb: '30 min treadmill climb', type: 'walk', note: 'Treadmill at 12% incline', build: (unit) => [seg('12% incline', 30, null, unit, 2)] },
   { name: '2000 m Row', blurb: 'Classic erg test piece', type: 'row', build: () => [seg('2000 m piece', null, 2000, 'm', 5)] },
 ];
 
@@ -72,25 +72,18 @@ export default function CardioPage() {
   const [range, setRange] = useState<RangeKey>('12');
   const [tab, setTab] = useState<CardioTab>('overview');
   const [logOpen, setLogOpen] = useState(false);
-  const [logSeed, setLogSeed] = useState<{ key: string; preset: QuickPreset | null }>({ key: 'blank', preset: null });
-  const openLog = (preset: QuickPreset | null = null) => {
-    setLogSeed({ key: uuid(), preset });
-    setLogOpen(true);
-  };
+  const coach = useCoach();
+  const openLog = () => setLogOpen(true);
   const from = today ? addDays(today, -(Number(range) * 7 - 1)) : null;
   const overview = useApi(today && from ? `cardio:${from}:${today}` : null, (signal) => api.cardio.overview({ from: from ?? '', to: today ?? '', limit: 200 }, signal));
-  const settings = useApi('settings', (signal) => api.settings.get(signal));
+  const settings = useSharedSettings();
+  const units = useUnits();
   const data = overview.data;
 
   return (
     <div>
       <PageHeader
-        eyebrow="Cardio"
-        title={
-          <>
-            Engine <span className="display-italic">work</span>.
-          </>
-        }
+        title="Cardio"
         lede="Zones, weekly volume, and interval logging."
         actions={
           <>
@@ -108,22 +101,10 @@ export default function CardioPage() {
             <button type="button" className="btn btn-primary tactile" onClick={() => openLog()}>
               <Plus size={15} /> Log activity
             </button>
+            <button type="button" className="btn btn-sm rounded-full" onClick={() => coach.compose('Review my recent cardio and heart-rate zones.')}><IconSpark size={14} /> Ask Coach</button>
           </>
         }
       />
-
-      <QuickLogBar context="cardio" className="-mt-1 mb-5" />
-
-      <section aria-label="Quick presets" className="mb-6">
-        <p className="eyebrow !text-[10px]">Quick start</p>
-        <div className="mt-2 flex gap-1.5 overflow-x-auto pb-1" role="group" aria-label="Open the logger with a preset">
-          {QUICK_PRESETS.map((p) => (
-            <button key={p.id} type="button" className="pill tactile min-h-[44px] shrink-0 whitespace-nowrap !text-[13px]" onClick={() => openLog(p)} title={`Open the logger prefilled: ${p.label}${p.zone ? `, target zone ${p.zone}` : ''}`}>
-              <CardioIcon type={p.type} size={16} /> <span className="num">{p.label}</span>
-            </button>
-          ))}
-        </div>
-      </section>
 
       {overview.initial || !today ? (
         <div className="space-y-6">
@@ -148,7 +129,7 @@ export default function CardioPage() {
             <div role="tabpanel" aria-label="Overview" className="animate-enter space-y-8 pt-6">
               <section aria-label="Heart-rate zones">
                 <SectionHead title="Heart-rate zones" />
-                <ZonePanel data={data} birthYear={settings.data?.profile.birth_year ?? null} />
+                <ZonePanel data={data} birthYear={settings?.data?.profile.birth_year ?? null} />
               </section>
 
               <section aria-label="Weekly volume and pace" className="border-t border-line pt-8">
@@ -167,8 +148,8 @@ export default function CardioPage() {
         </div>
       )}
 
-      <Sheet open={logOpen} onClose={() => setLogOpen(false)} eyebrow={logSeed.preset ? 'Quick preset' : 'Interval builder'} title={logSeed.preset ? logSeed.preset.label : 'Log cardio'} width={760}>
-        {logOpen ? <Builder key={logSeed.key} preset={logSeed.preset} onLogged={() => setLogOpen(false)} /> : null}
+      <Sheet open={logOpen} onClose={() => setLogOpen(false)} eyebrow="Interval builder" title="Log cardio" width={760}>
+        {logOpen && units.ready ? <Builder onLogged={() => setLogOpen(false)} /> : <SkeletonRows rows={3} />}
       </Sheet>
     </div>
   );
@@ -270,7 +251,7 @@ function ZonePanel({ data, birthYear }: { data: CardioOverviewDto; birthYear: nu
               const pct = (m / totalBar) * 100;
               return (
                 <span key={z.zone} className="relative h-full overflow-hidden" style={{ width: `${pct}%` }} title={`Zone ${z.zone} · ${z.name} · ${fmtTrim(m, 0)} min`}>
-                  <span className="animate-enter grid h-full w-full origin-left place-items-center text-[11px] font-bold text-white" style={{ background: z.color, ['--enter-delay' as string]: `${i * 40}ms` } as CSSProperties}>
+                  <span className="animate-enter grid h-full w-full origin-left place-items-center text-[11px] font-bold" style={{ color: z.ink, background: z.color, ['--enter-delay' as string]: `${i * 40}ms` } as CSSProperties}>
                     {m / totalBar > 0.08 ? `Z${z.zone}` : ''}
                   </span>
                 </span>
@@ -318,6 +299,7 @@ function ZonePanel({ data, birthYear }: { data: CardioOverviewDto; birthYear: nu
 // ─────────────────────────────────────────────────────────────── weekly chart
 
 function WeeklyChart({ data, onOpenLog }: { data: CardioOverviewDto; onOpenLog: () => void }) {
+  const units = useUnits();
   const gradId = useId();
   const [wrapRef, measuredW] = useContainerWidth<HTMLDivElement>(720);
   const weeks = useMemo(() => {
@@ -373,15 +355,15 @@ function WeeklyChart({ data, onOpenLog }: { data: CardioOverviewDto; onOpenLog: 
           <Roll label="Distance">
             {r.total_distance_m !== null ? (
               <>
-                <AnimatedNumber value={r.total_distance_m / 1000} decimals={1} />
-                <span className="ml-1 text-[12px] font-normal text-ink-3">km</span>
+                <AnimatedNumber value={metersToDisplay(r.total_distance_m, units.distance_unit)} decimals={1} />
+                <span className="ml-1 text-[12px] font-normal text-ink-3">{units.distance_unit}</span>
               </>
             ) : (
               <Num value={null} unknownTip="No distance recorded in range" />
             )}
           </Roll>
           <Roll label="Avg pace">
-            {r.avg_pace_s_per_km !== null ? <span className="num">{fmtPace(r.avg_pace_s_per_km)} /km</span> : <Num value={null} unknownTip="Needs an activity with distance" />}
+            {r.avg_pace_s_per_km !== null ? <span className="num">{formatPace(r.avg_pace_s_per_km, units)}</span> : <Num value={null} unknownTip="Needs an activity with distance" />}
           </Roll>
           <Roll label="Avg HR">
             {r.avg_heart_rate !== null ? (
@@ -418,12 +400,12 @@ function WeeklyChart({ data, onOpenLog }: { data: CardioOverviewDto; onOpenLog: 
             if (!w) return null;
             return (
               <>
-                <span className="block text-[10.5px] font-bold uppercase tracking-[0.1em] opacity-70">Week of {fmtDate(w.week_start)}</span>
+                <span className="block text-[10.5px] font-bold uppercase tracking-[0.1em]">Week of {fmtDate(w.week_start)}</span>
                 <span className="num block text-[13px] font-semibold">
                   {Math.round(w.total_moving_s / 60)} min · {w.count} session{w.count === 1 ? '' : 's'}
                 </span>
                 <span className="num block">
-                  {w.total_distance_m !== null ? `${fmtTrim(w.total_distance_m / 1000, 1)} km` : 'distance —'} · {w.pace !== null ? `${fmtPace(w.pace)} /km` : 'pace —'}
+                  {w.total_distance_m !== null ? formatDistance(w.total_distance_m, units, { decimals: 1 }) : 'distance —'} · {w.pace !== null ? formatPace(w.pace, units) : 'pace —'}
                 </span>
               </>
             );
@@ -440,7 +422,7 @@ function WeeklyChart({ data, onOpenLog }: { data: CardioOverviewDto; onOpenLog: 
               {ticks.map((t) => (
                 <g key={t}>
                   <line x1={pad.l} x2={W - pad.r} y1={y(t)} y2={y(t)} stroke="var(--line)" strokeWidth={1} strokeDasharray={t === 0 ? undefined : '2 5'} />
-                  <text x={pad.l - 6} y={y(t)} textAnchor="end" dominantBaseline="central" fontSize={11} fontFamily="var(--font-mono)" fill="var(--ink-3)">
+                  <text x={pad.l - 6} y={y(t)} textAnchor="end" dominantBaseline="central" fontSize={11} fontFamily="var(--font-sans)" className="tabular-nums" fill="var(--ink-3)">
                     {t}
                   </text>
                 </g>
@@ -449,14 +431,14 @@ function WeeklyChart({ data, onOpenLog }: { data: CardioOverviewDto; onOpenLog: 
                 MIN
               </text>
               <text x={W - pad.r + 6} y={pad.t - 8} fontSize={9.5} fontWeight={700} letterSpacing="0.1em" fill="var(--cobalt)">
-                PACE
+                /{units.distance_unit}
               </text>
               {paces.length > 0
                 ? [pLo, pHi]
                     .filter((v, i, a) => a.indexOf(v) === i)
                     .map((v) => (
-                      <text key={v} x={W - pad.r + 6} y={py(v)} dominantBaseline="central" fontSize={11} fontFamily="var(--font-mono)" fill="var(--cobalt)">
-                        {fmtPace(v)}
+                      <text key={v} x={W - pad.r + 6} y={py(v)} dominantBaseline="central" fontSize={11} fontFamily="var(--font-sans)" className="tabular-nums" fill="var(--cobalt)">
+                        {formatPace(v, units, { unit: false })}
                       </text>
                     ))
                 : null}
@@ -483,7 +465,7 @@ function WeeklyChart({ data, onOpenLog }: { data: CardioOverviewDto; onOpenLog: 
                       }}
                     />
                     {showLabel ? (
-                      <text x={cx0} y={H - pad.b + 16} textAnchor="middle" fontSize={11} fontFamily="var(--font-mono)" fill={active === i ? 'var(--ink)' : 'var(--ink-3)'}>
+                      <text x={cx0} y={H - pad.b + 16} textAnchor="middle" fontSize={11} fontFamily="var(--font-sans)" className="tabular-nums" fill={active === i ? 'var(--ink)' : 'var(--ink-3)'}>
                         {fmtDate(w.week_start, { weekday: false })}
                       </text>
                     ) : null}
@@ -536,15 +518,16 @@ interface Staged {
   input: CardioInput;
 }
 
-function Builder({ onLogged, preset = null }: { onLogged?: () => void; preset?: QuickPreset | null }) {
+function Builder({ onLogged }: { onLogged?: () => void }) {
+  const units = useUnits();
   const toast = useToast();
-  const [type, setType] = useState<CardioActivityType>(preset?.type ?? 'run');
-  const [segments, setSegments] = useState<SegmentDraft[]>(() => (preset ? presetSegments(preset) : [seg('Main', 30)]));
+  const [type, setType] = useState<CardioActivityType>('run');
+  const [segments, setSegments] = useState<SegmentDraft[]>(() => [seg('Main', 30, null, units.distance_unit)]);
   const [avgHr, setAvgHr] = useState('');
   const [maxHr, setMaxHr] = useState('');
   const [rpe, setRpe] = useState<number | null>(null);
   const [when, setWhen] = useState('');
-  const [note, setNote] = useState(preset?.note ?? '');
+  const [note, setNote] = useState('');
   const [batch, setBatch] = useState<Staged[]>([]);
   const [busy, setBusy] = useState<'one' | 'batch' | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -628,7 +611,7 @@ function Builder({ onLogged, preset = null }: { onLogged?: () => void; preset?: 
     if (!a) return false;
     const unit = a.input.distance?.unit;
     setType(a.input.activity_type);
-    setSegments([seg('Main', a.input.duration_s > 0 ? Number((a.input.duration_s / 60).toFixed(2)) : null, a.input.distance?.value ?? null, unit === 'mi' || unit === 'm' ? unit : 'km')]);
+    setSegments([seg('Main', a.input.duration_s > 0 ? Number((a.input.duration_s / 60).toFixed(2)) : null, a.input.distance?.value ?? null, unit ?? units.distance_unit)]);
     setAvgHr(a.input.avg_heart_rate ? String(a.input.avg_heart_rate) : '');
     setMaxHr(a.input.max_heart_rate ? String(a.input.max_heart_rate) : '');
     setRpe(a.input.rpe ?? null);
@@ -637,6 +620,21 @@ function Builder({ onLogged, preset = null }: { onLogged?: () => void; preset?: 
 
   return (
     <div className="space-y-6">
+      <section aria-label="Quick presets" className="mb-6">
+        <p className="eyebrow !text-[10px]">Quick start</p>
+        <div className="mt-2 flex flex-wrap gap-1.5 pb-1" role="group" aria-label="Prefill the activity">
+          {QUICK_PRESETS.map((p) => (
+            <button key={p.id} type="button" className="pill tactile min-h-[44px] shrink-0 whitespace-nowrap !text-[13px]"
+              onClick={() => {
+                setType(p.type);
+                setSegments([seg(p.segment, p.minutes, null, units.distance_unit, p.zone)]);
+                setNote(p.note ?? '');
+              }} title={`Prefill this activity: ${p.label}${p.zone ? `, target zone ${p.zone}` : ''}`}>
+              <CardioIcon type={p.type} size={16} /> <span className="num">{p.label}</span>
+            </button>
+          ))}
+        </div>
+      </section>
       {/* live readout strip */}
       <div className="rounded-2xl bg-surface/70 px-4 py-4 sm:px-5">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
@@ -648,15 +646,14 @@ function Builder({ onLogged, preset = null }: { onLogged?: () => void; preset?: 
               {fmtClock(Math.round(pace.movingSeconds))}
             </p>
           </div>
-          <dl className="grid grid-cols-2 gap-x-5 gap-y-2.5 sm:grid-cols-4 sm:gap-x-6">
+          <dl className="grid grid-cols-2 gap-x-5 gap-y-2.5 sm:grid-cols-3 sm:gap-x-6">
             <Roll label="Distance">
-              <Num value={pace.distanceM > 0 ? pace.distanceM / 1000 : null} decimals={2} unit="km" unknownTip="No distance set" />
+              <Num value={pace.distanceM > 0 ? metersToDisplay(pace.distanceM, units.distance_unit) : null} decimals={2} unit={units.distance_unit} unknownTip="No distance set" />
             </Roll>
             <Roll label="Speed">
-              <Num value={pace.kmh} decimals={1} unit="km/h" unknownTip="Needs distance and time" />
+              <Num value={pace.kmh === null ? null : kmToDisplay(pace.kmh, units.distance_unit)} decimals={1} unit={speedUnit(units)} unknownTip="Needs distance and time" />
             </Roll>
-            <Roll label="Pace / km">{pace.secondsPerKm !== null ? <span className="num">{fmtPace(pace.secondsPerKm)}</span> : <Num value={null} unknownTip="Needs distance and time" />}</Roll>
-            <Roll label="Pace / mi">{pace.secondsPerMile !== null ? <span className="num">{fmtPace(pace.secondsPerMile)}</span> : <Num value={null} unknownTip="Needs distance and time" />}</Roll>
+            <Roll label="Pace">{pace.secondsPerKm !== null ? <span className="num">{formatPace(pace.secondsPerKm, units)}</span> : <Num value={null} unknownTip="Needs distance and time" />}</Roll>
           </dl>
         </div>
         {pace.missingSegments > 0 && pace.distanceM > 0 ? (
@@ -668,7 +665,7 @@ function Builder({ onLogged, preset = null }: { onLogged?: () => void; preset?: 
 
       <div className="min-w-0">
         <div className="mb-3 flex flex-wrap items-center gap-2">
-          <AiPrefill example="Ran 5km in 24:30 avg hr 156" onPlan={prefill} />
+          <AiPrefill example={units.distance_unit === 'mi' ? 'Ran 3mi in 24:30 avg hr 156' : 'Ran 5km in 24:30 avg hr 156'} onPlan={prefill} />
         </div>
 
         <div role="radiogroup" aria-label="Activity type" className="flex flex-wrap gap-1.5">
@@ -682,21 +679,6 @@ function Builder({ onLogged, preset = null }: { onLogged?: () => void; preset?: 
         <div className="mt-4">
           <span className="label">Templates</span>
           <div className="flex flex-wrap gap-1.5">
-            {QUICK_PRESETS.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                className="pill tactile min-h-[44px] sm:min-h-[30px]"
-                title={`${p.minutes} min${p.zone ? ` · zone ${p.zone}` : ''}`}
-                onClick={() => {
-                  setType(p.type);
-                  setSegments(presetSegments(p));
-                  setNote(p.note ?? '');
-                }}
-              >
-                <CardioIcon type={p.type} size={14} /> {p.label}
-              </button>
-            ))}
             {TEMPLATES.map((t) => (
               <button
                 key={t.name}
@@ -705,7 +687,7 @@ function Builder({ onLogged, preset = null }: { onLogged?: () => void; preset?: 
                 title={t.blurb}
                 onClick={() => {
                   setType(t.type);
-                  setSegments(t.build());
+                  setSegments(t.build(units.distance_unit));
                   setNote(t.note ?? '');
                 }}
               >
@@ -745,6 +727,7 @@ function Builder({ onLogged, preset = null }: { onLogged?: () => void; preset?: 
                     <option value="km">km</option>
                     <option value="mi">mi</option>
                     <option value="m">m</option>
+                    <option value="yd">yd</option>
                   </select>
                 </div>
                 <div>
@@ -769,7 +752,7 @@ function Builder({ onLogged, preset = null }: { onLogged?: () => void; preset?: 
               </li>
             ))}
           </ol>
-          <button type="button" className="btn btn-quiet btn-sm mt-2" disabled={segments.length >= 24} onClick={() => setSegments((list) => [...list, seg(`Segment ${list.length + 1}`, 5)])}>
+          <button type="button" className="btn btn-quiet btn-sm mt-2" disabled={segments.length >= 24} onClick={() => setSegments((list) => [...list, seg(`Segment ${list.length + 1}`, 5, null, units.distance_unit)])}>
             <Plus size={13} /> Add segment
           </button>
         </div>
@@ -853,6 +836,7 @@ function Builder({ onLogged, preset = null }: { onLogged?: () => void; preset?: 
 
 function ActivityList({ data, onOpenLog }: { data: CardioOverviewDto; onOpenLog: () => void }) {
   const toast = useToast();
+  const units = useUnits();
   const [busy, setBusy] = useState<string | null>(null);
   if (data.activities.length === 0) {
     return (
@@ -923,17 +907,17 @@ function ActivityList({ data, onOpenLog }: { data: CardioOverviewDto; onOpenLog:
           </div>
           <div className="grid grid-cols-3 gap-x-3 gap-y-2 sm:grid-cols-5 lg:w-[400px] lg:shrink-0">
             <Cell label="Distance">
-              <Num value={a.distance_m === null ? null : a.distance_m / 1000} decimals={2} unit="km" unknownTip="No distance recorded" />
+              <Num value={distanceValue(a.distance_m, units)} decimals={2} unit={units.distance_unit} unknownTip="No distance recorded" />
             </Cell>
             <Cell label="Time">
               <span className="num">{fmtClock(a.duration_s)}</span>
             </Cell>
-            <Cell label="Pace">{a.avg_pace_s_per_km !== null ? <span className="num">{fmtPace(a.avg_pace_s_per_km)}</span> : <Num value={null} unknownTip="Needs distance" />}</Cell>
+            <Cell label="Pace">{a.avg_pace_s_per_km !== null ? <span className="num">{formatPace(a.avg_pace_s_per_km, units)}</span> : <Num value={null} unknownTip="Needs distance" />}</Cell>
             <Cell label="Avg HR">
               <Num value={a.avg_heart_rate} unknownTip="No HR recorded" />
             </Cell>
             <Cell label="Energy">
-              <Num value={a.energy_kcal_estimate} estimated unit="kcal" why="MET estimate from activity, duration and weight" unknownTip="No estimate" />
+              <Num value={energyValue(a.energy_kcal_estimate, units)} estimated unit={units.energy_unit} why="MET estimate from activity, duration and weight" unknownTip="No estimate" />
             </Cell>
           </div>
           <button type="button" className={cx('btn btn-quiet btn-icon btn-sm hidden shrink-0 lg:inline-flex')} aria-label={`Remove this ${ACTIVITY_LABEL[a.activity_type] ?? 'activity'}`} disabled={busy === a.id} onClick={() => void remove(a)}>

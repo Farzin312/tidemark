@@ -1,7 +1,9 @@
 'use client';
 
 import { CloudOff, RefreshCw, ServerOff, X } from 'lucide-react';
-import { useEffect, useId, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type TouchEvent } from 'react';
+import { useLayoutEffect, useId, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type TouchEvent } from 'react';
+import { createPortal } from 'react-dom';
+import { useMounted } from '../../lib/client/hooks';
 import { ApiError, errorMessage } from '../../lib/client/api';
 
 export function cx(...parts: (string | false | null | undefined)[]): string {
@@ -44,7 +46,7 @@ export function PageHeader({
   lede,
   actions,
 }: {
-  eyebrow: ReactNode;
+  eyebrow?: ReactNode;
   title: ReactNode;
   lede?: ReactNode;
   actions?: ReactNode;
@@ -52,11 +54,11 @@ export function PageHeader({
   return (
     <header className="flex flex-col gap-3.5 pb-5 pt-1 md:flex-row md:items-end md:justify-between md:gap-6">
       <div className="min-w-0">
-        <p className="eyebrow">{eyebrow}</p>
-        <h1 className="display mt-1.5 text-[28px] text-ink sm:text-[34px] md:text-[42px]">{title}</h1>
+        {eyebrow && <p className="eyebrow mb-1.5">{eyebrow}</p>}
+        <h1 className="text-[26px] font-semibold leading-[1.12] tracking-[-0.03em] text-ink sm:text-[30px] md:text-[34px]">{title}</h1>
         {lede ? <p className="mt-2 max-w-[62ch] text-[14px] leading-snug text-ink-3">{lede}</p> : null}
       </div>
-      {actions ? <div className="flex min-w-0 flex-wrap items-center gap-2 md:shrink-0 md:justify-end">{actions}</div> : null}
+      {actions ? <div className="flex min-w-0 flex-wrap items-center gap-2 md:justify-end">{actions}</div> : null}
     </header>
   );
 }
@@ -221,8 +223,12 @@ export function Meter({
 
 // ─────────────────────────────────────────────────────────────── states
 
+/**
+ * A loading placeholder. It is a block-level `<span>`, so it is valid anywhere a number or a line of copy
+ * goes, including inside a `<p>` (pass `inline-block` to sit on the text line).
+ */
 export function Skeleton({ className }: { className?: string }) {
-  return <div className={cx('skel', className)} aria-hidden />;
+  return <span className={cx('skel', className)} aria-hidden />;
 }
 
 export function SkeletonRows({ rows = 3, className }: { rows?: number; className?: string }) {
@@ -268,7 +274,7 @@ export function LoadError({ error, onRetry, what, compact = false }: { error: un
         <p className="text-[13.5px] font-semibold text-ink first-letter:uppercase">{headline}</p>
         <p className="mt-0.5 break-words text-[12.5px] text-ink-3">
           {errorMessage(error)}
-          {api && !api.offline ? <span className="num ml-1.5 opacity-80">[{api.code}]</span> : null}
+          {api && !api.offline ? <span className="num ml-1.5">[{api.code}]</span> : null}
         </p>
       </div>
       {onRetry ? (
@@ -291,6 +297,29 @@ export function InlineError({ error }: { error: unknown }) {
 }
 
 // ─────────────────────────────────────────────────────────────── sheets & modals
+
+// Nested sheets share the background lock, even if the parent unmounts first.
+let openSheets = 0;
+let unlockBackground: (() => void) | undefined;
+function lockSheetBackground() {
+  if (openSheets++ === 0) {
+    const root = document.querySelector<HTMLElement>('[data-app-shell]');
+    const wasInert = root?.inert ?? false;
+    const overflow = document.body.style.overflow;
+    if (root) root.inert = true;
+    document.body.style.overflow = 'hidden';
+    unlockBackground = () => {
+      if (root) root.inert = wasInert;
+      document.body.style.overflow = overflow;
+    };
+  }
+  return () => {
+    if (--openSheets === 0) {
+      unlockBackground?.();
+      unlockBackground = undefined;
+    }
+  };
+}
 
 /**
  * Drawer / modal. `side="right"` slides in as a rail on desktop and rises as a bottom sheet on phones;
@@ -318,6 +347,10 @@ export function Sheet({
   kinetic?: boolean;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const mounted = useMounted();
+  const closeRef = useRef(onClose);
+  useLayoutEffect(() => { closeRef.current = onClose; }, [onClose]);
   const titleId = useId();
   const drag = useRef<{ y0: number; dy: number } | null>(null);
 
@@ -344,36 +377,50 @@ export function Sheet({
     if (d.dy > 96) onClose();
   };
 
-  useEffect(() => {
-    if (!open) return;
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    document.addEventListener('keydown', onKey);
-    const overflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    panelRef.current?.focus();
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!open || !dialog) return;
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialog.showModal();
+    panelRef.current?.focus({ preventScroll: true });
+    const unlock = lockSheetBackground();
     return () => {
-      document.removeEventListener('keydown', onKey);
-      document.body.style.overflow = overflow;
-      previous?.focus?.();
+      unlock();
+      dialog.close();
+      if (trigger?.isConnected && document.activeElement === document.body) trigger.focus({ preventScroll: true });
     };
-  }, [open, onClose]);
+  }, [open, mounted]);
 
-  if (!open) return null;
+  const onDialogKeyDown = (event: ReactKeyboardEvent<HTMLDialogElement>) => {
+    const panel = panelRef.current;
+    if (event.defaultPrevented || !panel || (event.target as Element).closest('dialog') !== event.currentTarget) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeRef.current();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const stops = Array.from(panel.querySelectorAll<HTMLElement>('a[href],button,input,textarea,select,summary,[tabindex],[contenteditable="true"]'))
+      .filter((el) => el.tabIndex >= 0 && !el.matches(':disabled') && !el.closest('[inert]') && el.getClientRects().length > 0);
+    const first = stops[0];
+    const last = stops.at(-1);
+    const active = document.activeElement;
+    if (!first || (event.shiftKey ? active === first || !stops.includes(active as HTMLElement) : active === last)) {
+      event.preventDefault();
+      (event.shiftKey ? last ?? panel : first ?? panel).focus();
+    }
+  };
+
+  if (!open || !mounted) return null;
   const center = side === 'center';
-  return (
-    <div className={cx('fixed inset-0 z-[70] flex', center ? 'items-end justify-center sm:items-center sm:p-6' : 'items-end justify-end sm:items-stretch')}>
-      <button type="button" aria-label="Close" tabIndex={-1} className="fade-in absolute inset-0 cursor-default" style={{ background: 'var(--scrim)' }} onClick={onClose} />
+  return createPortal(
+    <dialog ref={dialogRef} aria-labelledby={titleId} onKeyDown={onDialogKeyDown}
+      onCancel={(event) => { event.preventDefault(); closeRef.current(); }}
+      className={cx('fixed inset-0 m-0 h-dvh max-h-none w-screen max-w-none border-0 bg-transparent p-0 text-ink open:flex backdrop:bg-transparent', center ? 'items-end justify-center sm:items-center sm:p-6' : 'items-end justify-end sm:items-stretch')}>
+      <div aria-hidden="true" className="fade-in absolute inset-0 cursor-default" style={{ background: 'var(--scrim)' }} onClick={onClose} />
       <div
         ref={panelRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
         tabIndex={-1}
         style={{ maxWidth: width, boxShadow: 'var(--shadow-sheet)' }}
         className={cx(
@@ -405,7 +452,8 @@ export function Sheet({
         <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-5 sm:px-7">{children}</div>
         {footer ? <footer className="safe-b border-t border-line bg-elevated px-5 py-3.5 sm:px-7">{footer}</footer> : null}
       </div>
-    </div>
+    </dialog>,
+    document.body,
   );
 }
 
@@ -430,7 +478,7 @@ export function EnvPill({ env, className }: { env: string | null | undefined; cl
 
 export function Kbd({ children }: { children: ReactNode }) {
   return (
-    <kbd className="num inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-md border border-line-strong bg-surface px-1.5 text-[11px] text-ink-2">
+    <kbd className="font-mono inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-md border border-line-strong bg-surface px-1.5 text-[11px] text-ink-2">
       {children}
     </kbd>
   );

@@ -11,7 +11,7 @@ import type { MacroTargetsDto, MealEntryDto, MealSlot, NutrientTotals, Nutrition
 import { MEAL_SLOTS, PREP_STATES } from '@cadence/contracts';
 import type { UserTx } from '@cadence/db';
 import type { ActorContext } from '../core';
-import { audit, getPreferenceValue, getProfileInfo, makeUndo, todayFor, type ProfileInfo } from '../core';
+import { audit, getPreferenceValue, getProfileInfo, makeUndo, todayFor, withIdempotency, withSavepoint, type ProfileInfo } from '../core';
 import { AppError, Errors } from '../errors';
 import { round, toNum } from '../util/num';
 import { addDays, calendarDateIn, localDate, localHour, localTimeOfDay, SLOT_DEFAULT_TIME, zonedInstant } from '../util/time';
@@ -27,6 +27,7 @@ import {
   loadMealEntries,
   loadPortions,
   MACRO_CODES,
+  markUnresolved,
   type FoodRecord,
   type MacroValues,
   type MealItemRow,
@@ -34,7 +35,7 @@ import {
   type Per100,
 } from './food-core';
 import { getHydrationDay, type HydrationDay } from './hydration';
-import { findStateSibling, resolveFoodText } from './foods';
+import { findStateSibling, resolveFoodText, type MatchInfo, type MatchQuality } from './foods';
 
 // ─────────────────────────────────────────── input schemas
 
@@ -153,6 +154,10 @@ export interface PreparedItem {
   snapshotNutrientId: string | null;
   macros: MacroValues;
   assumptions: string[];
+  /** How the food was matched: explicit picks/aliases are `exact`; text resolution is `exact`/`strong` (never a substitute). */
+  matchQuality?: MatchInfo['match_quality'];
+  missingBrandOrProduct?: boolean;
+  substituteReason?: string;
 }
 
 function asPrep(s: string): PrepState {
@@ -216,7 +221,20 @@ export interface UnresolvedItem {
   item_index: number;
   text: string;
   reason: 'ambiguous' | 'unresolved';
-  candidates: { food_id: string; name: string; preparation_state: PrepState; score: number }[];
+  candidates: {
+    food_id: string;
+    name: string;
+    preparation_state: PrepState;
+    score: number;
+    match_quality?: MatchInfo['match_quality'];
+    missing_brand_or_product?: boolean;
+    substitute_reason?: string;
+  }[];
+  /** Best available match for the text (`unresolved` when the catalogue has nothing related). */
+  match_quality: MatchQuality;
+  /** True when the user named a brand / product / flavour that the best candidate lacks (generic substitute only). */
+  missing_brand_or_product: boolean;
+  substitute_reason?: string;
 }
 
 /** Resolve item specs to prepared items. Ambiguous text items are reported instead of guessed. */
@@ -244,6 +262,7 @@ export async function prepareSpecs(
     let quantity = spec.quantity;
     let unit = spec.unit;
     const assumptions: string[] = [];
+    let match: MatchInfo = { match_quality: 'exact', missing_brand_or_product: false };
     if (spec.food_id) {
       food = foods.get(spec.food_id);
       if (!food) throw Errors.notFound(`Food ${spec.food_id}`);
@@ -255,7 +274,11 @@ export async function prepareSpecs(
     } else {
       const resolved = await resolveFoodText(tx, spec.text!, spec.preparation_state ?? null);
       if (!resolved) {
-        unresolved.push({ item_index: index, text: spec.text!, reason: 'unresolved', candidates: [] });
+        // Never invent a custom food for a missing brand/item: leave it explicitly unresolved for the user/agent.
+        unresolved.push({
+          item_index: index, text: spec.text!, reason: 'unresolved', candidates: [], match_quality: 'unresolved', missing_brand_or_product: true,
+          substitute_reason: 'No matching food in the catalogue; pick a food or create one explicitly',
+        });
         continue;
       }
       if (resolved.ambiguous) {
@@ -263,13 +286,26 @@ export async function prepareSpecs(
           item_index: index,
           text: spec.text!,
           reason: 'ambiguous',
-          candidates: resolved.candidates.slice(0, 5).map((c) => ({ food_id: c.food.id, name: c.food.name, preparation_state: asPrep(c.food.preparationState), score: c.score })),
+          candidates: resolved.candidates.slice(0, 5).map((c) => ({
+            food_id: c.food.id, name: c.food.name, preparation_state: asPrep(c.food.preparationState), score: c.score,
+            ...(c.match ? {
+              match_quality: c.match.match_quality, missing_brand_or_product: c.match.missing_brand_or_product,
+              ...(c.match.substitute_reason ? { substitute_reason: c.match.substitute_reason } : {}),
+            } : {}),
+          })),
+          match_quality: resolved.matchQuality,
+          missing_brand_or_product: resolved.missingBrandOrProduct,
+          ...(resolved.substituteReason ? { substitute_reason: resolved.substituteReason } : {}),
         });
         continue;
       }
       food = resolved.food;
       method = resolved.method;
       confidence = resolved.confidence;
+      match = {
+        match_quality: resolved.matchQuality, missing_brand_or_product: resolved.missingBrandOrProduct,
+        ...(resolved.substituteReason ? { substitute_reason: resolved.substituteReason } : {}),
+      };
       if (resolved.method === 'user_alias' && resolved.aliasDefaultGrams !== null && ['serving', 'default', 'portion', 'x', 'usual', ''].includes(unit.toLowerCase())) {
         quantity = round(spec.quantity * resolved.aliasDefaultGrams, 2);
         unit = 'g';
@@ -289,13 +325,20 @@ export async function prepareSpecs(
     prepared.quantity = spec.quantity;
     prepared.unit = spec.unit;
     prepared.assumptions.push(...assumptions);
+    prepared.matchQuality = match.match_quality;
+    prepared.missingBrandOrProduct = match.missing_brand_or_product;
+    if (match.substitute_reason) prepared.substituteReason = match.substitute_reason;
     items.push(prepared);
   }
   return { items, unresolved };
 }
 
-export function preparedTotals(items: readonly PreparedItem[]): NutrientTotals {
-  return aggregateTotals(items.map((i) => ({ values: i.macros, estimated: i.snapshot.estimated_core_codes ?? [] })));
+/**
+ * Totals for prepared (not yet committed) items. `unresolvedCount` items that could not be resolved are counted as
+ * unknown contributions, so a partial preview never reports `complete` coverage (and an empty one is `unavailable`).
+ */
+export function preparedTotals(items: readonly PreparedItem[], unresolvedCount = 0): NutrientTotals {
+  return markUnresolved(aggregateTotals(items.map((i) => ({ values: i.macros, estimated: i.snapshot.estimated_core_codes ?? [] }))), unresolvedCount);
 }
 
 // ─────────────────────────────────────────── slot / time inference
@@ -586,6 +629,19 @@ export async function createMealFromPrepared(
   extra: { title?: string | null | undefined; notes?: string | null | undefined; repeatOf?: string | null; idempotencyKey?: string | null | undefined; toolInvocationId?: string | null } = {},
 ): Promise<MealWriteResult> {
   if (!items.length) throw Errors.validation('A meal needs at least one item', 'items');
+  // entry + items + revision #1 + diary day + audit are all-or-nothing, even if a caller catches the error and continues.
+  return withSavepoint(tx, () => insertMealFromPrepared(tx, ctx, profile, now, when, items, extra));
+}
+
+async function insertMealFromPrepared(
+  tx: UserTx,
+  ctx: ActorContext,
+  profile: ProfileInfo,
+  now: Date,
+  when: ResolvedWhen,
+  items: readonly PreparedItem[],
+  extra: { title?: string | null | undefined; notes?: string | null | undefined; repeatOf?: string | null; idempotencyKey?: string | null | undefined; toolInvocationId?: string | null },
+): Promise<MealWriteResult> {
   const { rows } = await tx.query<{ id: string }>(
     `INSERT INTO meal_entries (user_id, logged_date, logged_at, user_timezone, meal_slot, title, source_channel, repeat_of_meal_entry_id, agent_run_id, notes)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
@@ -614,14 +670,26 @@ export async function createMealFromPrepared(
   return { entry, revision_number: 1, day_totals: await dayTotals(tx, when.loggedDate), undo, warnings, assumptions };
 }
 
+/** Request payload minus its idempotency key (the key itself is the dedupe handle, not part of the request hash). */
+function withoutKey<T extends { idempotency_key?: string | undefined }>(input: T): Omit<T, 'idempotency_key'> {
+  const { idempotency_key: _k, ...rest } = input;
+  return rest;
+}
+
+/**
+ * Creates a meal atomically: every item must resolve (exact/strong) or nothing is written. With an
+ * `idempotency_key`, a retry (including a concurrent duplicate) replays the first response instead of logging twice.
+ */
 export async function createMeal(tx: UserTx, ctx: ActorContext, now: Date, input: MealCreateInput): Promise<MealWriteResult> {
-  const profile = await getProfileInfo(tx);
-  const { items, unresolved } = await prepareSpecs(tx, input.items);
-  if (unresolved.length) {
-    throw Errors.ambiguous('Some items need a food choice before they can be logged', { unresolved });
-  }
-  const when = await resolveWhen(tx, profile, now, input);
-  return createMealFromPrepared(tx, ctx, profile, now, when, items, { title: input.title, notes: input.notes, idempotencyKey: input.idempotency_key });
+  return withIdempotency(tx, ctx, input.idempotency_key, 'meals.create', withoutKey(input), async () => {
+    const profile = await getProfileInfo(tx);
+    const { items, unresolved } = await prepareSpecs(tx, input.items);
+    if (unresolved.length) {
+      throw Errors.ambiguous('Some items need a food choice before they can be logged', { unresolved });
+    }
+    const when = await resolveWhen(tx, profile, now, input);
+    return createMealFromPrepared(tx, ctx, profile, now, when, items, { title: input.title, notes: input.notes, idempotencyKey: input.idempotency_key });
+  });
 }
 
 // ─────────────────────────────────────────── revise
@@ -642,6 +710,18 @@ export async function reviseMeal(
   entryId: string,
   input: MealReviseInput,
   opts: { toolInvocationId?: string | null } = {},
+): Promise<ReviseResult> {
+  return withIdempotency(tx, ctx, input.idempotency_key, 'meals.revise', { meal_entry_id: entryId, ...withoutKey(input) }, () =>
+    withSavepoint(tx, () => reviseMealOnce(tx, ctx, now, entryId, input, opts)));
+}
+
+async function reviseMealOnce(
+  tx: UserTx,
+  ctx: ActorContext,
+  now: Date,
+  entryId: string,
+  input: MealReviseInput,
+  opts: { toolInvocationId?: string | null },
 ): Promise<ReviseResult> {
   const entry = await lockEntry(tx, entryId);
   if (entry.current_revision_number !== input.expected_revision) {
@@ -831,6 +911,18 @@ export async function undoMeal(
   revisionNumber?: number,
   opts: { idempotencyKey?: string | undefined; toolInvocationId?: string | null } = {},
 ): Promise<UndoResult> {
+  return withIdempotency(tx, ctx, opts.idempotencyKey, 'meals.undo', { meal_entry_id: entryId, revision_number: revisionNumber ?? null }, () =>
+    withSavepoint(tx, () => undoMealOnce(tx, ctx, now, entryId, revisionNumber, opts)));
+}
+
+async function undoMealOnce(
+  tx: UserTx,
+  ctx: ActorContext,
+  now: Date,
+  entryId: string,
+  revisionNumber: number | undefined,
+  opts: { idempotencyKey?: string | undefined; toolInvocationId?: string | null },
+): Promise<UndoResult> {
   const entry = await lockEntry(tx, entryId);
   const target = revisionNumber ?? entry.current_revision_number;
   if (target !== entry.current_revision_number) {
@@ -995,9 +1087,12 @@ async function runBulk(tx: UserTx, ctx: ActorContext, now: Date, input: BulkMeal
   }
   for (const c of created) warnings.push(...c.warnings);
   const entries = created.map((c) => c.entry);
-  const totals = aggregateTotals(
+  const totals = markUnresolved(aggregateTotals(
     entries.flatMap((e) => e.items.map((i) => ({ values: { energy_kcal: i.nutrients.energy_kcal, protein_g: i.nutrients.protein_g, carbohydrate_g: i.nutrients.carbohydrate_g, fat_g: i.nutrients.fat_g, fiber_g: i.nutrients.fiber_g }, estimated: [] }))),
-  );
+  ), unresolved.length);
+  if (input.dry_run && unresolved.length) {
+    warnings.push({ code: 'NUTRIENT_DATA_INCOMPLETE', message: `${unresolved.length} item(s) are unresolved or ambiguous; preview totals are incomplete lower bounds.` });
+  }
   if (created.length > 0) {
     await audit(tx, ctx, { action: 'meal_entry.bulk', entityType: 'meal_entry', entityId: null, metadata: { mode: input.mode, count: created.length, dry_run: input.dry_run } });
   }
@@ -1016,7 +1111,9 @@ function dedupeWarnings(ws: readonly Warning[]): Warning[] {
 
 export async function bulkMeals(tx: UserTx, ctx: ActorContext, now: Date, input: BulkMealInput): Promise<BulkResult> {
   if (input.dry_run) return dryRun(tx, () => runBulk(tx, ctx, now, input));
-  return runBulk(tx, ctx, now, input);
+  // The whole batch is all-or-nothing; a keyed retry replays the first batch instead of duplicating it.
+  return withIdempotency(tx, ctx, input.idempotency_key, `meals.bulk.${input.mode}`, withoutKey(input), () =>
+    withSavepoint(tx, () => runBulk(tx, ctx, now, input)));
 }
 
 // ─────────────────────────────────────────── day completeness / targets / day view

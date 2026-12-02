@@ -2,15 +2,14 @@
 
 import { Check, CircleAlert, Undo2, X } from 'lucide-react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { UndoRef } from '@cadence/contracts';
-import { api, errorMessage, notifyDataChanged } from '../../lib/client/api';
+import { api, errorMessage, notifyDataChanged, type UndoAction } from '../../lib/client/api';
 
 export interface ToastInput {
   title: string;
   detail?: string;
   tone?: 'ok' | 'attn' | 'err';
   /** One-tap undo. Either a server UndoRef or a custom compensating action. */
-  undo?: UndoRef | (() => Promise<void>) | null;
+  undo?: UndoAction;
   ttlMs?: number;
 }
 
@@ -101,26 +100,26 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             style={{ boxShadow: 'var(--shadow-sheet)' }}
           >
             {item.tone === 'err' ? (
-              <CircleAlert size={16} className="shrink-0 text-err" aria-hidden />
+              <CircleAlert size={16} className="shrink-0" aria-hidden />
             ) : (
-              <Check size={16} className="shrink-0 opacity-80" aria-hidden />
+              <Check size={16} className="shrink-0" aria-hidden />
             )}
             <div className="min-w-0 flex-1">
               <p className="truncate text-[13.5px] font-semibold">{item.title}</p>
-              {item.detail ? <p className="truncate text-[12px] opacity-70">{item.detail}</p> : null}
+              {item.detail ? <p className="truncate text-[12px]">{item.detail}</p> : null}
             </div>
             {item.undo ? (
               <button
                 type="button"
                 disabled={item.busy}
                 onClick={() => void runUndo(item)}
-                className="inline-flex h-9 min-w-[36px] shrink-0 items-center gap-1.5 rounded-full bg-bg px-3.5 text-[12.5px] font-semibold text-ink transition-transform active:scale-[0.97] disabled:opacity-60"
+                className="inline-flex h-11 min-w-[44px] shrink-0 md:h-9 md:min-w-[36px] items-center gap-1.5 rounded-full bg-bg px-3.5 text-[12.5px] font-semibold text-ink transition-transform active:scale-[0.97] disabled:opacity-60"
               >
                 <Undo2 size={13} aria-hidden />
                 {item.busy ? 'Undoing…' : 'Undo'}
               </button>
             ) : null}
-            <button type="button" onClick={() => dismiss(item.id)} aria-label="Dismiss" className="grid h-9 min-w-[36px] shrink-0 place-items-center rounded-full opacity-70 transition-opacity hover:opacity-100">
+            <button type="button" onClick={() => dismiss(item.id)} aria-label="Dismiss" className="grid h-11 min-w-[44px] shrink-0 md:h-9 md:min-w-[36px] place-items-center rounded-full transition-colors hover:bg-bg/10">
               <X size={14} />
             </button>
           </div>

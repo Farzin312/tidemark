@@ -25,7 +25,7 @@ export default function TrainingPage() {
   const data = overview.data;
   // A session this tab just started, shown immediately while the overview catches up.
   const [startedId, setStartedId] = useState<string | null>(null);
-  const [finishedId, setFinishedId] = useState<string | null>(null);
+  const [finish, setFinish] = useState<{ id: string; overview: typeof data } | null>(null);
   const [muscle, setMuscle] = useState<Muscle | null>(null);
   const [tab, setTab] = useState<TrainingTab>('recent');
   const [showHistoryWhileLive, setShowHistoryWhileLive] = useState(false);
@@ -35,9 +35,11 @@ export default function TrainingPage() {
   const autoStarted = useRef(false);
 
   const serverActive = data?.active_session?.id ?? null;
+  const finishedId = finish?.overview === data ? finish.id : null;
   const activeId = [startedId, serverActive].find((id) => id && id !== finishedId) ?? null;
 
   const handleStarted = (id: string) => {
+    setFinish(null);
     setStartedId(id);
     setShowHistoryWhileLive(false);
   };
@@ -61,7 +63,7 @@ export default function TrainingPage() {
         setStartedId(res.session.id);
         setShowHistoryWhileLive(false);
         notifyDataChanged();
-        toast.push({ title: `${res.session.title ?? 'Session'} started`, detail: 'Rest timer and plate loader are ready', tone: 'ok' });
+        toast.push({ title: `${res.session.title ?? 'Session'} started`, detail: 'Your plan is loaded. Log the first set when you are ready.', tone: 'ok' });
       })
       .catch((error: unknown) => toast.fail("Couldn't start the session", error));
   }, [data, router, toast]);
@@ -71,43 +73,50 @@ export default function TrainingPage() {
 
   return (
     <div>
-      <PageHeader
-        eyebrow="Training"
-        title={
-          <>
-            Lift, <span className="display-italic">logged</span>.
-          </>
-        }
-        lede="Live session console, programs, muscle volume, and records."
-        actions={
-          data ? (
-            <p className="text-[12.5px] text-ink-2">
-              <AnimatedNumber value={data.sessions_last_7d} className="text-[22px] font-semibold text-ink" />
-              <span className="mx-1 text-ink-3">/</span>
-              <Num value={data.sessions_target_per_week} unknownTip="No weekly session target set" /> <span className="text-ink-3">sessions · 7d</span>
-            </p>
-          ) : null
-        }
-      />
+      {/* A live session owns the screen: the page title and the quick-log bar step aside until it ends. */}
+      {activeId ? (
+        <h1 className="sr-only">Training: live session</h1>
+      ) : (
+        <>
+          <PageHeader
+            eyebrow="Strength"
+            title="Training"
+            lede="Live session console, programs, muscle volume, and records."
+            actions={
+              data ? (
+                <p className="text-[12.5px] text-ink-2">
+                  <AnimatedNumber value={data.sessions_last_7d} className="text-[22px] font-semibold text-ink" />
+                  <span className="mx-1 text-ink-3">/</span>
+                  <Num value={data.sessions_target_per_week} unknownTip="No weekly session target set" /> <span className="text-ink-3">sessions · 7d</span>
+                </p>
+              ) : null
+            }
+          />
 
-      <QuickLogBar context="training" className="-mt-1 mb-6" />
+          <QuickLogBar context="training" className="-mt-1 mb-6" />
+        </>
+      )}
 
       {overview.initial ? (
         <div className="space-y-6">
-          <Skeleton className="h-[300px] w-full rounded-lg" />
+          <Skeleton className="h-[300px] w-full rounded-2xl" />
           <SkeletonRows rows={5} />
         </div>
       ) : !data ? (
         <LoadError error={overview.error} what="your training" onRetry={overview.reload} />
       ) : (
         <div className="space-y-8">
-          <div ref={hudRef} className="scroll-mt-24">
+          <div ref={hudRef} className="scroll-mt-20">
             {activeId ? (
               <LiveSession
                 key={activeId}
                 sessionId={activeId}
+                onReopened={(id) => {
+                  setRecap(null);
+                  handleStarted(id);
+                }}
                 onFinished={(result, action) => {
-                  setFinishedId(activeId);
+                  setFinish({ id: activeId, overview: data });
                   setStartedId(null);
                   setShowHistoryWhileLive(false);
                   if (action === 'finish') setRecap(result);

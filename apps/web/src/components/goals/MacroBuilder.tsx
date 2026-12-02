@@ -4,6 +4,7 @@ import { ENERGY_FLOOR_KCAL, type GoalDto } from '@cadence/contracts';
 import { Loader2 } from 'lucide-react';
 import { useState, type CSSProperties, type ReactNode } from 'react';
 import { api, notifyDataChanged } from '../../lib/client/api';
+import { useUnits, kcalToDisplay, displayToKcal, formatEnergy, kgToDisplay, weightDeltaUnit } from '../../lib/client/units';
 import { fmt, fmtTrim, signed, toNumber } from '../../lib/client/format';
 import { arcPath } from '../../lib/client/geometry';
 import { macroSplit } from '../../lib/client/goal-math';
@@ -38,6 +39,10 @@ export function draftFromGoal(goal: GoalDto | null, weightKg: number | null): Ma
  * `stroke-width` layout transitions.
  */
 export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: MacroDraft; onDraft: (next: MacroDraft) => void; weightKg: number | null; current: GoalDto | null }) {
+  const units = useUnits();
+  const energy = (kcal: number) => kcalToDisplay(kcal, units.energy_unit);
+  const proteinUnit = weightDeltaUnit(units);
+  const massFactor = kgToDisplay(1, proteinUnit);
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -68,7 +73,7 @@ export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: Mac
       });
       notifyDataChanged();
       toast.push({
-        title: `Daily targets set · ${fmt(Math.round(draft.kcal))} kcal`,
+        title: `Daily targets set · ${formatEnergy(draft.kcal, units)}`,
         detail: [`P ${split.proteinG} · C ${split.carbG} · F ${split.fatG} g`, ...res.safety_notes].join(' · '),
         tone: res.safety_notes.length > 0 ? 'attn' : 'ok',
       });
@@ -119,7 +124,7 @@ export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: Mac
             viewBox="0 0 220 220"
             className="block h-auto w-full"
             role="img"
-            aria-label={`Macro split: protein ${split.proteinG} g, carbs ${split.carbG} g, fat ${split.fatG} g of ${fmt(Math.round(draft.kcal))} kcal`}
+            aria-label={`Macro split: protein ${split.proteinG} g, carbs ${split.carbG} g, fat ${split.fatG} g of ${formatEnergy(draft.kcal, units)}`}
           >
             <circle cx={C} cy={C} r={R} fill="none" stroke="var(--line)" strokeWidth={22} />
             {arcs.map((a) => {
@@ -142,10 +147,10 @@ export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: Mac
               );
             })}
             <text x={C} y={C - 6} textAnchor="middle" fontSize={hover ? 30 : 34} fontWeight={600} fontFamily="var(--font-mono)" fill="var(--ink)" style={{ letterSpacing: '-0.03em' }}>
-              {hover ? `${grams[hover]} g` : fmt(Math.round(draft.kcal))}
+              {hover ? `${grams[hover]} g` : fmt(energy(draft.kcal))}
             </text>
             <text x={C} y={C + 16} textAnchor="middle" fontSize={11} fontWeight={700} letterSpacing="0.12em" fill="var(--ink-3)">
-              {hover ? `${PARTS.find((p) => p.key === hover)?.label.toUpperCase()} · ${Math.round((kcals[hover] / total) * 100)}%` : 'KCAL / DAY'}
+              {hover ? `${PARTS.find((p) => p.key === hover)?.label.toUpperCase()} · ${Math.round((kcals[hover] / total) * 100)}%` : `${units.energy_unit.toUpperCase()} / DAY`}
             </text>
           </svg>
         </div>
@@ -173,7 +178,7 @@ export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: Mac
           <p className="mt-4 w-full border-t border-line pt-3 text-[11.5px] leading-snug text-ink-3">
             vs current:{' '}
             <span className="num text-ink-2">
-              {signed(Math.round(draft.kcal - (current.energy_kcal ?? draft.kcal)))} kcal · P {signed(split.proteinG - (current.protein_g ?? split.proteinG))} · C {signed(split.carbG - (current.carbohydrate_g ?? split.carbG))} · F{' '}
+              {signed(energy(draft.kcal - (current.energy_kcal ?? draft.kcal)))} {units.energy_unit} · P {signed(split.proteinG - (current.protein_g ?? split.proteinG))} · C {signed(split.carbG - (current.carbohydrate_g ?? split.carbG))} · F{' '}
               {signed(split.fatG - (current.fat_g ?? split.fatG))} g
             </span>
           </p>
@@ -182,7 +187,7 @@ export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: Mac
 
       <div className="min-w-0 border-t border-line pt-6 lg:col-span-7 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
         <div className="mb-4">
-          <AiPrefill example="Target 2350 kcal & 180g protein" onPlan={prefill} />
+          <AiPrefill example={`Target ${Math.round(energy(2350))} ${units.energy_unit} & 180g protein`} onPlan={prefill} />
         </div>
 
         <Slider
@@ -192,32 +197,32 @@ export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: Mac
               <input
                 className="input input-sm input-num !w-[88px]"
                 inputMode="numeric"
-                aria-label="Total energy in kcal"
+                aria-label={`Total energy in ${units.energy_unit}`}
                 aria-invalid={belowFloor}
-                value={kcalText ?? String(Math.round(draft.kcal))}
+                value={kcalText ?? String(Math.round(energy(draft.kcal)))}
                 onChange={(e) => {
                   setKcalText(e.target.value);
                   const n = toNumber(e.target.value);
-                  if (n !== null && n >= 0 && n <= 10000) set({ kcal: n });
+                  if (n !== null && n >= 0 && n <= energy(10000)) set({ kcal: displayToKcal(n, units.energy_unit) });
                 }}
                 onBlur={() => setKcalText(null)}
               />
-              <span className="text-[11.5px] text-ink-3">kcal</span>
+              <span className="text-[11.5px] text-ink-3">{units.energy_unit}</span>
             </span>
           }
-          min={600}
-          max={5000}
-          step={25}
-          value={Math.min(5000, Math.max(600, draft.kcal))}
+          min={energy(600)}
+          max={energy(5000)}
+          step={energy(25)}
+          value={energy(Math.min(5000, Math.max(600, draft.kcal)))}
           onChange={(v) => {
             setKcalText(null);
-            set({ kcal: v });
+            set({ kcal: displayToKcal(v, units.energy_unit) });
           }}
-          foot={['600', `min ${ENERGY_FLOOR_KCAL}`, '5000']}
+          foot={[fmt(energy(600)), `min ${formatEnergy(ENERGY_FLOOR_KCAL, units)}`, fmt(energy(5000))]}
         />
         {belowFloor ? (
           <p className="mt-1.5 rounded-lg border border-err/50 px-3 py-2 text-[12.5px] leading-snug text-err" role="alert">
-            Minimum energy target is {ENERGY_FLOOR_KCAL} kcal.
+            Minimum energy target is {formatEnergy(ENERGY_FLOOR_KCAL, units)}.
           </p>
         ) : veryLow ? (
           <p className="mt-1.5 text-[12px] text-attn">Very low daily energy target.</p>
@@ -228,16 +233,16 @@ export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: Mac
           label="Protein"
           readout={
             <span className="num text-[13px] text-ink">
-              {perKg !== null ? `${fmtTrim(perKg, 2)} g/kg · ` : ''}
+              {perKg !== null ? `${fmtTrim(perKg / massFactor, 2)} g/${proteinUnit} · ` : ''}
               {split.proteinG} g
             </span>
           }
-          min={weightKg ? 0.8 : 40}
-          max={weightKg ? 3 : 300}
-          step={weightKg ? 0.05 : 5}
-          value={weightKg ? Math.min(3, Math.max(0.8, perKg ?? 1.8)) : Math.min(300, Math.max(40, draft.proteinG))}
-          onChange={(v) => set({ proteinG: weightKg ? Math.round(v * weightKg) : v })}
-          foot={weightKg ? ['0.8', `g/kg (${fmtTrim(weightKg, 1)} kg)`, '3.0'] : ['40 g', 'grams/day', '300 g']}
+          min={weightKg ? 0.8 / massFactor : 40}
+          max={weightKg ? 3 / massFactor : 300}
+          step={weightKg ? 0.05 / massFactor : 5}
+          value={weightKg ? Math.min(3, Math.max(0.8, perKg ?? 1.8)) / massFactor : Math.min(300, Math.max(40, draft.proteinG))}
+          onChange={(v) => set({ proteinG: weightKg ? Math.round(v * weightKg * massFactor) : v })}
+          foot={weightKg ? [fmtTrim(0.8 / massFactor, 2), `g/${proteinUnit} (${fmtTrim(weightKg * massFactor, 1)} ${proteinUnit})`, fmtTrim(3 / massFactor, 2)] : ['40 g', 'grams/day', '300 g']}
         />
 
         <Slider
@@ -273,7 +278,7 @@ export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: Mac
         </div>
         {split.over ? (
           <p className="mt-2 text-[12.5px] leading-snug text-err" role="alert">
-            Protein + fat ({fmt(Math.round(split.proteinKcal + split.fatKcal))} kcal) exceeds total energy.
+            Protein + fat ({formatEnergy(split.proteinKcal + split.fatKcal, units)}) exceeds total energy.
           </p>
         ) : null}
 

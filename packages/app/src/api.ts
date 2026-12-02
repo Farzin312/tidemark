@@ -102,6 +102,7 @@ import {
   getSession,
   getTemplate,
   getTrainingOverview,
+  getWorkoutAdherence,
   listTemplates,
   logSets,
   LogSetsInput,
@@ -522,7 +523,7 @@ export class CadenceApi {
   }
   workout(userId: string, id: string) {
     const sid = parseId(id, 'session_id');
-    return this.tx(userId, (tx) => getSession(tx, sid), true);
+    return this.tx(userId, async (tx) => ({ ...(await getSession(tx, sid)), adherence: await getWorkoutAdherence(tx, sid) }), true);
   }
   logSets(userId: string, id: string, raw: RawInput) {
     const sid = parseId(id, 'session_id');
@@ -571,7 +572,7 @@ export class CadenceApi {
   updateTemplate(userId: string, id: string | null, raw: RawInput) {
     const tid = parseId(id ?? (isRecord(raw) && typeof raw.id === 'string' ? raw.id : null), 'template_id');
     const input = parseInput(TemplatePatchInput, raw);
-    return this.tx(userId, (tx, ctx) => updateTemplate(tx, ctx, tid, input));
+    return this.tx(userId, (tx, ctx, now) => updateTemplate(tx, ctx, tid, input, now));
   }
   archiveTemplate(userId: string, id: string) {
     const tid = parseId(id, 'template_id');

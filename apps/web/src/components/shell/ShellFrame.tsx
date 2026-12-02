@@ -8,6 +8,7 @@ import { api, ApiError, installOutbox, UNAUTH_EVENT, type AuthStatusDto, type Se
 import { useApi, useMounted, useOnline, useOutbox } from '../../lib/client/hooks';
 import { outbox } from '../../lib/client/outbox';
 import { setPrefs, usePrefs } from '../../lib/client/prefs';
+import { clearCachedUnits, UnitsProvider } from '../../lib/client/units';
 import { CoachDrawer, CoachOrb } from '../coach/CoachDrawer';
 import { CoachProvider, useCoach } from '../coach/CoachProvider';
 import { CadenceMark, IconCardio, IconCoach, IconFuel, IconGoals, IconProgress, IconReceipts, IconSettings, IconSpark, IconToday, IconTrain, type CadenceIcon } from '../ui/CadenceIcons';
@@ -20,23 +21,23 @@ import '../settings/install';
 
 interface NavItem {
   href: string;
+  /** One name per destination: the sidebar and the phone tab bar both print this. */
   label: string;
-  short: string;
   icon: CadenceIcon;
 }
 
 const NAV: NavItem[] = [
-  { href: '/', label: 'Today', short: 'Today', icon: IconToday },
-  { href: '/coach', label: 'Coach', short: 'Coach', icon: IconCoach },
-  { href: '/nutrition', label: 'Nutrition', short: 'Fuel', icon: IconFuel },
-  { href: '/training', label: 'Training', short: 'Train', icon: IconTrain },
-  { href: '/cardio', label: 'Cardio', short: 'Cardio', icon: IconCardio },
-  { href: '/progress', label: 'Progress', short: 'Progress', icon: IconProgress },
-  { href: '/goals', label: 'Goals', short: 'Goals', icon: IconGoals },
-  { href: '/activity', label: 'Activity', short: 'Activity', icon: IconReceipts },
+  { href: '/', label: 'Today', icon: IconToday },
+  { href: '/coach', label: 'Coach', icon: IconCoach },
+  { href: '/nutrition', label: 'Nutrition', icon: IconFuel },
+  { href: '/training', label: 'Training', icon: IconTrain },
+  { href: '/cardio', label: 'Cardio', icon: IconCardio },
+  { href: '/progress', label: 'Progress', icon: IconProgress },
+  { href: '/goals', label: 'Goals', icon: IconGoals },
+  { href: '/activity', label: 'Activity', icon: IconReceipts },
 ];
 const navItem = (href: string): NavItem => NAV.find((n) => n.href === href)!;
-/** Five balanced phone tabs; everything else lives behind the top-bar menu. */
+/** Five balanced phone tabs (`Today | Nutrition | Training | Coach | Progress`); everything else lives behind the top-bar menu. */
 const TABS = [navItem('/'), navItem('/nutrition'), navItem('/training'), navItem('/coach'), navItem('/progress')];
 const APP_PATHS = ['/coach', '/nutrition', '/training', '/cardio', '/progress', '/goals', '/activity', '/settings'];
 
@@ -90,6 +91,10 @@ export function useSession(): SessionState {
  * Root frame. Auth and OAuth pages render bare; every app route gets the persistent chrome —
  * navigation, the command pill, the sync badge and the Coach. The chrome is deliberately quiet: a tinted
  * sidebar and soft hairlines, so each route's content reads as one open canvas (max 1080px) rather than a box.
+ *
+ * One entry for "ask or log" per screen: Today carries its own Quick-Log bar, so the top-bar command pill
+ * steps aside there (⌘K still opens the Coach); every other route keeps the pill. On phones the Coach is a tab,
+ * so there is no floating orb: the tab carries a dot when the Coach has something new or needs an answer.
  */
 export function ShellFrame({ children }: { children: ReactNode }) {
   const pathname = usePathname() ?? '/';
@@ -113,9 +118,10 @@ function AppChrome({ pathname, children }: { pathname: string; children: ReactNo
         ? 'unavailable'
         : 'error';
 
-  // 401 anywhere → sign in, then come back.
+  // 401 anywhere → sign in, then come back to the same place (query included, e.g. `?date=`).
+  // `middleware.ts` already turns away a visit with no session cookie; this covers an expired or revoked one.
   useEffect(() => {
-    const onUnauth = () => router.replace(`/login?next=${encodeURIComponent(pathname)}`);
+    const onUnauth = () => router.replace(`/login?next=${encodeURIComponent(pathname + window.location.search)}`);
     window.addEventListener(UNAUTH_EVENT, onUnauth);
     return () => window.removeEventListener(UNAUTH_EVENT, onUnauth);
   }, [router, pathname]);
@@ -141,11 +147,14 @@ function AppChrome({ pathname, children }: { pathname: string; children: ReactNo
 
   return (
     <SessionContext.Provider value={{ user: me.data, status, reload: me.reload, env }}>
-      <CoachProvider enabled={status === 'authed'}>
-        <Chrome pathname={pathname} status={status}>
-          {children}
-        </Chrome>
-      </CoachProvider>
+      {/* One settings read for the whole app: every route formats with `useUnits()` from here. */}
+      <UnitsProvider>
+        <CoachProvider enabled={status === 'authed'}>
+          <Chrome pathname={pathname} status={status}>
+            {children}
+          </Chrome>
+        </CoachProvider>
+      </UnitsProvider>
     </SessionContext.Provider>
   );
 }
@@ -157,9 +166,12 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
   const isActive = (href: string) => (href === '/' ? pathname === '/' : pathname === href || pathname.startsWith(`${href}/`));
   // The full-canvas Coach page replaces the floating orb and drawer.
   const onCoach = pathname === '/coach';
+  // Today has its own Quick-Log bar; a second "ask or log" field stacked above it would be a duplicate.
+  const hideCommandPill = onCoach || pathname === '/';
+  const coachWaiting = coach.needsYou || coach.unread > 0;
 
   return (
-    <div className={cx('min-h-dvh md:pl-[208px] lg:pl-[228px]', !onCoach && coach.open && coach.docked && 'xl:pr-[440px] 2xl:pr-[500px]')}>
+    <div data-app-shell className={cx('min-h-dvh md:pl-[208px] lg:pl-[228px]', !onCoach && coach.open && coach.docked && 'xl:pr-[440px] 2xl:pr-[500px]')}>
       {/* ── Desktop sidebar */}
       <aside className="fixed inset-y-0 left-0 z-40 hidden w-[208px] flex-col border-r border-line/70 bg-surface/40 md:flex lg:w-[228px]">
         <div className="flex items-center gap-2.5 px-5 pb-6 pt-6 lg:px-6">
@@ -214,7 +226,7 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
             </Link>
             <EnvPill env={env} />
           </div>
-          {onCoach ? (
+          {hideCommandPill ? (
             <span className="flex-1" />
           ) : (
             <button
@@ -271,11 +283,17 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
         <ul className="mx-auto grid h-[60px] max-w-[520px] grid-cols-5">
           {TABS.map((item) => {
             const on = isActive(item.href);
+            // The Coach has no floating orb on phones: its tab carries the "something is waiting" dot.
+            const dot = item.href === '/coach' && !on && coachWaiting;
             return (
-              <li key={item.href}>
-                <Link href={item.href} aria-current={on ? 'page' : undefined} className={cx('flex h-full min-h-[48px] flex-col items-center justify-center gap-0.5 transition-colors duration-150', on ? 'text-ink' : 'text-ink-3')}>
-                  <item.icon size={22} tone={on ? 'terracotta' : 'ink'} active={on} />
-                  <span className="text-[10.5px] font-semibold leading-none">{item.short}</span>
+              <li key={item.href} className="min-w-0">
+                <Link href={item.href} aria-current={on ? 'page' : undefined} className={cx('flex h-full min-h-[48px] min-w-0 flex-col items-center justify-center gap-1 px-0.5 transition-colors duration-150', on ? 'text-ink' : 'text-ink-3')}>
+                  <span className="relative">
+                    <item.icon size={22} tone={on ? 'terracotta' : 'ink'} active={on} />
+                    {dot ? <span className="absolute -right-1 -top-0.5 h-2.5 w-2.5 rounded-full border-2 border-bg bg-accent" aria-hidden /> : null}
+                  </span>
+                  <span className="max-w-full truncate text-[10px] font-semibold leading-none tracking-[0.01em]">{item.label}</span>
+                  {dot ? <span className="sr-only">{coach.needsYou ? ', needs your confirmation' : `, ${coach.unread} new`}</span> : null}
                 </Link>
               </li>
             );
@@ -285,7 +303,7 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
 
       <Sheet open={moreOpen} onClose={() => setMoreOpen(false)} title="More" side="center" width={460}>
         <ul className="-my-2 divide-y divide-line">
-          {[...NAV.filter((n) => !TABS.includes(n)), { href: '/settings', label: 'Settings', short: 'Settings', icon: IconSettings }].map((item) => (
+          {[...NAV.filter((n) => !TABS.includes(n)), { href: '/settings', label: 'Settings', icon: IconSettings }].map((item) => (
             <li key={item.href}>
               <Link href={item.href} onClick={() => setMoreOpen(false)} aria-current={isActive(item.href) ? 'page' : undefined} className="flex h-14 items-center gap-3.5 text-[15.5px] font-medium text-ink">
                 <item.icon size={21} tone={isActive(item.href) ? 'terracotta' : 'ink'} active={isActive(item.href)} />
@@ -304,7 +322,10 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
 
       {onCoach ? null : (
         <>
-          <CoachOrb />
+          {/* Desktop only. On phones the Coach tab (with its dot) is the way in, so nothing floats over the page. */}
+          <div className="hidden md:contents">
+            <CoachOrb />
+          </div>
           <CoachDrawer />
         </>
       )}
@@ -330,8 +351,12 @@ function UserFoot() {
   const signOut = () => {
     api.auth
       .logout()
-      .catch((error: unknown) => toast.fail("Couldn't sign out", error))
-      .finally(() => router.replace('/login'));
+      .then(() => {
+        // The next person to sign in on this device must not inherit this account's units.
+        clearCachedUnits();
+        router.replace('/login');
+      })
+      .catch((error: unknown) => toast.fail("Couldn't sign out", error));
   };
   const handle = user?.username ? `@${user.username}` : null;
   const primary = user?.display_name ?? handle ?? user?.email ?? (status === 'loading' ? 'Loading…' : 'Not signed in');

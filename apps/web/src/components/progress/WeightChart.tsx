@@ -3,6 +3,7 @@
 import { Plus } from 'lucide-react';
 import { useId, useMemo, useState, type CSSProperties } from 'react';
 import type { ProgressOverviewDto } from '../../lib/client/api';
+import { useUnits, displayToKg, kgToDisplay, weightDeltaUnit } from '../../lib/client/units';
 import { daysBetween, fmtDate, fmtTrim } from '../../lib/client/format';
 import { bandPath, extent, linear, linePath, niceTicks } from '../../lib/client/geometry';
 import { pathLength, ScrubChart, useContainerWidth } from '../charts/Scrub';
@@ -12,7 +13,7 @@ import { EmptyState } from '../ui/kit';
 type Layer = 'band' | 'ewma' | 'raw';
 
 const LAYERS: { key: Layer; label: string; tip: string }[] = [
-  { key: 'band', label: '95% band', tip: 'Kalman 95% confidence interval' },
+  { key: 'band', label: '95% CI', tip: 'Kalman 95% confidence interval' },
   { key: 'ewma', label: 'EWMA', tip: 'Exponentially-weighted average' },
   { key: 'raw', label: 'Weigh-ins', tip: 'Raw scale readings' },
 ];
@@ -25,7 +26,11 @@ export function WeightChart({ weight, onOpenLog }: { weight: ProgressOverviewDto
   const gradId = useId();
   const [wrapRef, measuredW] = useContainerWidth<HTMLDivElement>(880);
   const [on, setOn] = useState<Record<Layer, boolean>>({ band: true, ewma: true, raw: true });
-  const unit = weight.unit;
+  const units = useUnits();
+  const unit = units.body_weight_unit;
+  const display = (value: number) => kgToDisplay(displayToKg(value, weight.unit), unit);
+  const rateUnit = weightDeltaUnit(units);
+  const displayRate = (value: number) => kgToDisplay(displayToKg(value, weight.unit), rateUnit);
 
   const W = Math.max(280, measuredW);
   const compact = W < 440;
@@ -77,7 +82,8 @@ export function WeightChart({ weight, onOpenLog }: { weight: ProgressOverviewDto
     const v = ewmaBy.get(t.date);
     return v === undefined ? [] : [{ x: x(t.date), y: y(v) }];
   });
-  const ticks = niceTicks(model.lo, model.hi, compact ? 3 : 4);
+  const ticks = niceTicks(display(model.lo), display(model.hi), compact ? 3 : 4);
+  const tickY = linear([display(model.lo), display(model.hi)], [H - pad.b, pad.t]);
   const maxXTicks = W < 400 ? 4 : W < 640 ? 5 : 7;
   const xTickEvery = Math.max(1, Math.ceil(trend.length / maxXTicks));
   const excluded = inRange.filter((o) => o.excluded_from_trend).length;
@@ -86,29 +92,29 @@ export function WeightChart({ weight, onOpenLog }: { weight: ProgressOverviewDto
 
   return (
     <div>
-      <div className="mb-5 flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-        <dl className="grid grid-cols-2 gap-x-6 gap-y-3 sm:flex sm:flex-wrap sm:items-end sm:gap-x-8">
+      <div className="mb-3 space-y-4">
+        <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
           <div>
             <dt className="eyebrow !text-[10px]">Trend now</dt>
-            <dd className="mt-1 text-[32px] font-semibold leading-none text-ink sm:text-[38px]">
-              <Num value={last.value} decimals={1} unit={unit} estimated why={`Kalman (${weight.engine_version}) smoothed estimate`} />
+            <dd className="mt-1 text-[20px] font-semibold leading-none text-ink sm:text-[22px]">
+              <Num value={display(last.value)} decimals={1} unit={unit} estimated why={`Kalman (${weight.engine_version}) smoothed estimate`} />
             </dd>
           </div>
           <div>
             <dt className="eyebrow !text-[10px]">Rate</dt>
             <dd className="mt-1 text-[20px] font-semibold leading-none text-ink sm:text-[22px]">
-              {rate ? <Delta value={rate.value} decimals={2} unit={rate.unit || `${unit}/wk`} /> : <Num value={null} unknownTip="Needs more weigh-ins" />}
+              {rate ? <Delta value={displayRate(rate.value)} decimals={2} unit={`${rateUnit}/wk`} /> : <Num value={null} unknownTip="Needs more weigh-ins" />}
             </dd>
             {rate && rate.ci95_low !== null && rate.ci95_high !== null ? (
               <dd className="num mt-1 text-[11px] text-ink-3">
-                95% {fmtTrim(rate.ci95_low, 2)} to {fmtTrim(rate.ci95_high, 2)}
+                95% CI · {fmtTrim(displayRate(rate.ci95_low), 2)} to {fmtTrim(displayRate(rate.ci95_high), 2)} {rateUnit}/wk
               </dd>
             ) : null}
           </div>
           <div>
             <dt className="eyebrow !text-[10px]">Latest scale</dt>
             <dd className="mt-1 text-[20px] font-semibold leading-none text-ink sm:text-[22px]">
-              <Num value={latestObs?.value ?? null} decimals={1} unit={unit} unknownTip="No weigh-in in range" />
+              <Num value={latestObs ? display(latestObs.value) : null} decimals={1} unit={unit} unknownTip="No weigh-in in range" />
             </dd>
             {latestObs ? <dd className="mt-1 text-[11px] text-ink-3">{fmtDate(latestObs.local_date)}</dd> : null}
           </div>
@@ -119,12 +125,13 @@ export function WeightChart({ weight, onOpenLog }: { weight: ProgressOverviewDto
           </div>
         </dl>
 
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Chart layers">
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-line pt-3" role="group" aria-label="Chart layers">
           {LAYERS.map((l) => (
             <button
               key={l.key}
               type="button"
-              className="pill !min-h-[34px] !px-3 !text-[12px]"
+              className="pill !min-h-11 sm:!min-h-[34px] !px-3 !text-[12px]"
+              data-tone="quiet"
               data-on={on[l.key]}
               aria-pressed={on[l.key]}
               title={l.tip}
@@ -142,7 +149,7 @@ export function WeightChart({ weight, onOpenLog }: { weight: ProgressOverviewDto
           height={H}
           xs={xs}
           tipY={8}
-          label={`Body weight from ${fmtDate(first.date)} to ${fmtDate(last.date)}: trend ${fmtTrim(first.value, 1)} to ${fmtTrim(last.value, 1)} ${unit}`}
+          label={`Body weight from ${fmtDate(first.date)} to ${fmtDate(last.date)}: trend ${fmtTrim(display(first.value), 1)} to ${fmtTrim(display(last.value), 1)} ${unit}`}
           tip={(i) => {
             const t = trend[i];
             if (!t) return null;
@@ -150,22 +157,22 @@ export function WeightChart({ weight, onOpenLog }: { weight: ProgressOverviewDto
             const ew = ewmaBy.get(t.date);
             return (
               <>
-                <span className="block text-[10.5px] font-bold uppercase tracking-[0.1em] opacity-70">{fmtDate(t.date)}</span>
+                <span className="block text-[10.5px] font-bold uppercase tracking-[0.1em]">{fmtDate(t.date)}</span>
                 <span className="num block">
-                  <span className="opacity-70">Scale </span>
-                  {obs.length > 0 ? `${obs.map((o) => `${fmtTrim(o.value, 1)}${o.excluded_from_trend ? ' ✕' : ''}`).join(' · ')} ${unit}` : '—'}
+                  Scale{' '}
+                  {obs.length > 0 ? `${obs.map((o) => `${fmtTrim(display(o.value), 1)}${o.excluded_from_trend ? ' ✕' : ''}`).join(' · ')} ${unit}` : '—'}
                 </span>
                 <span className="num block text-[13px] font-semibold">
-                  <span className="font-normal opacity-70">Trend </span>~{fmtTrim(t.value, 1)} {unit}
+                  <span className="font-normal">Trend </span>~{fmtTrim(display(t.value), 1)} {unit}
                 </span>
                 {t.ci95_low !== null && t.ci95_high !== null ? (
-                  <span className="num block opacity-80">
-                    95% {fmtTrim(t.ci95_low, 1)}–{fmtTrim(t.ci95_high, 1)}
+                  <span className="num block">
+                    95% CI · {fmtTrim(display(t.ci95_low), 1)}–{fmtTrim(display(t.ci95_high), 1)} {unit}
                   </span>
                 ) : null}
                 {ew !== undefined ? (
-                  <span className="num block opacity-80">
-                    EWMA {fmtTrim(ew, 1)} {unit}
+                  <span className="num block">
+                    EWMA {fmtTrim(display(ew), 1)} {unit}
                   </span>
                 ) : null}
                 {obs.some((o) => o.excluded_from_trend) ? <span className="mt-0.5 block font-semibold">Spike — excluded from trend</span> : null}
@@ -186,9 +193,9 @@ export function WeightChart({ weight, onOpenLog }: { weight: ProgressOverviewDto
                 </defs>
                 {ticks.map((t) => (
                   <g key={t}>
-                    <line x1={pad.l} x2={W - pad.r} y1={y(t)} y2={y(t)} stroke="var(--line)" strokeWidth={1} strokeDasharray="2 6" />
-                    <text x={pad.l - 7} y={y(t)} textAnchor="end" dominantBaseline="central" fontSize={11} fontFamily="var(--font-mono)" fill="var(--ink-3)">
-                      {fmtTrim(t, 1)}
+                    <line x1={pad.l} x2={W - pad.r} y1={tickY(t)} y2={tickY(t)} stroke="var(--line)" strokeWidth={1} strokeDasharray="2 6" />
+                    <text x={pad.l - 7} y={tickY(t)} textAnchor="end" dominantBaseline="central" fontSize={11} fontFamily="var(--font-sans)" className="tabular-nums" fill="var(--ink-3)">
+                      {fmtTrim(t, 2)}
                     </text>
                   </g>
                 ))}
@@ -196,7 +203,7 @@ export function WeightChart({ weight, onOpenLog }: { weight: ProgressOverviewDto
                   const isLast = i === trend.length - 1;
                   const show = isLast || (i % xTickEvery === 0 && trend.length - 1 - i >= xTickEvery * 0.6);
                   return show ? (
-                    <text key={t.date} x={x(t.date)} y={H - 8} textAnchor={isLast ? 'end' : i === 0 ? 'start' : 'middle'} fontSize={11} fontFamily="var(--font-mono)" fill="var(--ink-3)">
+                    <text key={t.date} x={x(t.date)} y={H - 8} textAnchor={isLast ? 'end' : i === 0 ? 'start' : 'middle'} fontSize={11} fontFamily="var(--font-sans)" className="tabular-nums" fill="var(--ink-3)">
                       {fmtDate(t.date, { weekday: false })}
                     </text>
                   ) : null;

@@ -7,6 +7,7 @@ import type { MealSlot, PrepState, RecipeDto } from '@cadence/contracts';
 import { api, isQueued, notifyDataChanged, type FoodSearchResult, type RecipeInput } from '../../lib/client/api';
 import { clamp, fmt, fmtDate, SLOT_LABEL, slotForHour, toNumber, uuid } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
+import { energyValue, kcalToDisplay, useUnits } from '../../lib/client/units';
 import { Num, TotalNum, totalsState } from '../ui/Num';
 import { cx, EmptyState, Field, InlineError, LoadError, SectionHead, Sheet, SkeletonRows } from '../ui/kit';
 import { useToast } from '../ui/Toast';
@@ -75,6 +76,7 @@ export function RecipeBuilder({ open, onClose, recipe = null }: { open: boolean;
 
 function RecipeForm({ recipe, onClose }: { recipe: RecipeDto | null; onClose: () => void }) {
   const toast = useToast();
+  const units = useUnits();
   const editing = recipe !== null;
   const library = useApi('recipes', (signal) => api.recipes.list(signal));
   const [alias, setAlias] = useState('');
@@ -313,7 +315,7 @@ function RecipeForm({ recipe, onClose }: { recipe: RecipeDto | null; onClose: ()
             </span>
             {rawKcal100 !== null && per100?.energy_kcal != null ? (
               <span>
-                <span className="num">{fmt(rawKcal100)}</span> → <span className="num font-semibold text-ink">{fmt(per100.energy_kcal)}</span> kcal/100 g
+                <span className="num">{fmt(kcalToDisplay(rawKcal100, units.energy_unit))}</span> → <span className="num font-semibold text-ink">{fmt(kcalToDisplay(per100.energy_kcal, units.energy_unit))}</span> {units.energy_unit}/100 g
               </span>
             ) : null}
           </p>
@@ -445,6 +447,7 @@ export function RecipeLibrary({ date, slot }: { date: string; slot?: MealSlot })
 /** Log N servings of a recipe to one meal slot on the day the page is showing. */
 function LogRecipe({ recipe, date, slot: defaultSlot, onDone }: { recipe: RecipeDto; date: string; slot?: MealSlot; onDone: () => void }) {
   const toast = useToast();
+  const units = useUnits();
   const [servingsText, setServingsText] = useState('1');
   const [slot, setSlot] = useState<MealSlot>(() => defaultSlot ?? slotForHour(new Date().getHours() + new Date().getMinutes() / 60));
   const [busy, setBusy] = useState(false);
@@ -500,7 +503,7 @@ function LogRecipe({ recipe, date, slot: defaultSlot, onDone }: { recipe: Recipe
         </select>
       </label>
       <p className="min-w-0 flex-1 pb-1.5 text-[12.5px] text-ink-2">
-        <Num value={kcal} unit="kcal" unknownTip="Energy not reported for this recipe" />
+        <Num value={energyValue(kcal, units)} unit={units.energy_unit} unknownTip="Energy not reported for this recipe" />
         {grams !== null ? (
           <span className="text-ink-3">
             {' '}
@@ -534,7 +537,8 @@ function WeightBar({ label, grams, max, lost = 0, assumed = false }: { label: st
 }
 
 function YieldCard({ title, values }: { title: string; values: Record<string, number | null> | null }) {
-  const label: Record<(typeof KEYS)[number], string> = { energy_kcal: 'kcal', protein_g: 'Protein', carbohydrate_g: 'Carbs', fat_g: 'Fat' };
+  const units = useUnits();
+  const label: Record<(typeof KEYS)[number], string> = { energy_kcal: units.energy_unit, protein_g: 'Protein', carbohydrate_g: 'Carbs', fat_g: 'Fat' };
   return (
     <div className="min-w-0">
       <p className="eyebrow !text-[10px]">{title}</p>
@@ -543,7 +547,7 @@ function YieldCard({ title, values }: { title: string; values: Record<string, nu
           <div key={k} className="flex items-baseline justify-between gap-2 text-[13px]">
             <dt className="text-ink-2">{label[k]}</dt>
             <dd className={k === 'energy_kcal' ? 'text-[18px] font-medium text-ink' : 'text-ink'}>
-              <Num value={values ? (values[k] ?? null) : null} decimals={k === 'energy_kcal' ? 0 : 1} unit={k === 'energy_kcal' ? undefined : 'g'} unknownTip={values ? undefined : 'Add ingredients first'} />
+              <Num value={values ? (k === 'energy_kcal' ? energyValue(values[k] ?? null, units) : (values[k] ?? null)) : null} decimals={k === 'energy_kcal' ? 0 : 1} unit={k === 'energy_kcal' ? undefined : 'g'} unknownTip={values ? undefined : 'Add ingredients first'} />
             </dd>
           </div>
         ))}

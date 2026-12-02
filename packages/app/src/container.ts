@@ -13,8 +13,8 @@
 import { CircuitBreakerRegistry } from '@cadence/agent';
 import { createKeyring, loadMasterKey, type Keyring } from '@cadence/crypto';
 import { createPool, pgErrorInfo, ScopedDb, type IsolationLevel, type Pool, type UserTx } from '@cadence/db';
-import { OpenFoodFactsClient } from '@cadence/food-sources';
-import { createMcpHttpHandler, createOAuthRoutes, DEFAULT_MCP_INSTRUCTIONS, OAuthService, type McpHttpHandler, type OAuthRoutes } from '@cadence/mcp';
+import { OpenFoodFactsClient, UsdaFdcClient } from '@cadence/food-sources';
+import { buildMcpInstructions, createMcpHttpHandler, createOAuthRoutes, mcpResourceDocumentationUrl, OAuthService, type McpHttpHandler, type OAuthRoutes } from '@cadence/mcp';
 import { AuthService } from './auth';
 import { AppError } from './errors';
 import { GoogleAuthService, type GoogleIdTokenVerifier } from './google-auth';
@@ -178,6 +178,16 @@ function buildOff(config: AppConfig): OpenFoodFactsClient | null {
   }
 }
 
+/** USDA FDC text search for runtime read-only candidates; only when an API key is configured (never logged). */
+function buildUsda(config: AppConfig): UsdaFdcClient | null {
+  if (!config.usdaApiKey) return null;
+  try {
+    return new UsdaFdcClient({ apiKey: config.usdaApiKey, timeoutMs: 4_000 });
+  } catch {
+    return null;
+  }
+}
+
 function buildDb(pool: Pool, config: AppConfig, mode: boolean | 'auto'): ScopedDb {
   if (mode === true || mode === false) return new ScopedDb(pool, { enforceRls: mode });
   if (config.mode !== 'multi_user') return new ScopedDb(pool, { enforceRls: false });
@@ -225,10 +235,15 @@ export function createAppContainer(options: AppContainerOptions = {}): AppContai
   const now = options.now ?? (() => new Date());
   const rateLimiter = new PgRateLimiter(db, { now, ...(config.sessionSecret ? { ipHashSecret: config.sessionSecret } : {}) });
   const breakers = new CircuitBreakerRegistry();
-  const base: AppDeps = { db, config, keyring: buildKeyring(config), off: buildOff(config), now };
+  const base: AppDeps = { db, config, keyring: buildKeyring(config), off: buildOff(config), usda: buildUsda(config), now };
   const deps: CommandDeps = { ...base, breakers };
   const oauthStore = new PgOAuthStore(db);
-  const oauth = new OAuthService({ publicUrl: config.publicUrl, resourcePath: '/api/mcp', resourceName: 'Tidemark', dcrMode: 'open', now, newId: () => uuidv7(now().getTime()) }, { store: oauthStore, rateLimiter });
+  // RFC 9728 `resource_documentation` points at the canonical in-app connected-apps page (derived from CADENCE_PUBLIC_URL only).
+  const resourceDocumentation = mcpResourceDocumentationUrl(config.publicUrl);
+  const oauth = new OAuthService({
+    publicUrl: config.publicUrl, resourcePath: '/api/mcp', resourceName: 'Tidemark', dcrMode: 'open', now, newId: () => uuidv7(now().getTime()),
+    ...(resourceDocumentation ? { resourceDocumentation } : {}),
+  }, { store: oauthStore, rateLimiter });
   const allowedOrigins = [
     new URL(config.publicUrl).origin, 'https://chatgpt.com', 'https://chat.openai.com', 'https://claude.ai',
     ...(process.env.CADENCE_MCP_ALLOWED_ORIGINS ?? '').split(',').map((origin) => origin.trim()).filter(Boolean),
@@ -236,7 +251,7 @@ export function createAppContainer(options: AppContainerOptions = {}): AppContai
   const mcp = createMcpHttpHandler({
     oauth,
     executor: new McpToolExecutor(base),
-    instructions: DEFAULT_MCP_INSTRUCTIONS,
+    instructions: buildMcpInstructions(config.publicUrl),
     rateLimiter,
     allowedOrigins,
     enableJsonResponse: Boolean(process.env.VERCEL) || options.mcpJsonResponse === true,

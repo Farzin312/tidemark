@@ -1,10 +1,13 @@
+'use client';
+
 import type { NutrientTotals } from '@cadence/contracts';
 import { ESTIMATE_TIP, fmt, partialTip, UNKNOWN_TIP } from '../../lib/client/format';
+import { energyValue, useUnits } from '../../lib/client/units';
 
 /**
  * The honest-number grammar (05 §5.4), used for every quantity in the product:
  *   null       → dim "—" with a dotted hairline + tooltip. Never 0.
- *   0          → an ordinary monospace 0.
+ *   0          → an ordinary tabular 0.
  *   estimated  → terracotta "~" prefix + a dotted underline.
  *   partial    → "≥" prefix + a known/total micro-indicator (the value is a lower bound).
  * Three independent channels (glyph, line style, weight) — none relies on hue.
@@ -32,7 +35,7 @@ export function Num({ value, decimals = 0, unit, estimated = false, partial = nu
     );
   }
   const body = fmt(value, decimals);
-  const unitEl = unit ? <span className="ml-[0.28em] text-[0.62em] font-medium tracking-normal text-ink-3">{unit}</span> : null;
+  const unitEl = unit ? <span className="ml-[0.22em] text-[max(11px,0.74em)] font-medium tracking-normal text-ink-3">{unit}</span> : null;
   const isPartial = partial !== null && partial.total > 0 && partial.known < partial.total;
 
   if (estimated) {
@@ -128,21 +131,32 @@ export function TotalNum({
   unit?: string;
   className?: string;
 }) {
+  const units = useUnits();
   const state = totalsState(totals, code);
   const d = decimals ?? (code === 'energy_kcal' ? 0 : 1);
-  if (state.partial && state.partial.total === 0 && state.value !== null && !state.estimated) {
+  const isEnergy = code === 'energy_kcal';
+  const displayValue = isEnergy ? energyValue(state.value, units) : state.value;
+  const displayUnit = isEnergy && unit === 'kcal' ? units.energy_unit : unit;
+  const estRaw = totals?.estimated_totals?.energy_kcal;
+  const estDisplay = isEnergy && typeof estRaw === 'number' && Number.isFinite(estRaw) && estRaw > 0 ? energyValue(estRaw, units) : null;
+  const knownDisplay = isEnergy ? energyValue(state.known, units) : state.known;
+  const why =
+    isEnergy && units.energy_unit === 'kJ' && state.estimated && knownDisplay !== null && knownDisplay > 0 && estDisplay !== null
+      ? `${fmt(knownDisplay, d)} verified + ~${fmt(estDisplay, d)} estimated`
+      : state.why;
+  if (state.partial && state.partial.total === 0 && displayValue !== null && !state.estimated) {
     return (
       <span className={`num ${className ?? ''}`}>
         <span className="num-gte" data-tip={partialTip(0, 0)} tabIndex={0}>
           ≥
         </span>
-        {fmt(state.value, d)}
-        {unit ? <span className="ml-[0.28em] text-[0.62em] font-medium tracking-normal text-ink-3">{unit}</span> : null}
+        {fmt(displayValue, d)}
+        {displayUnit ? <span className="ml-[0.22em] text-[max(11px,0.74em)] font-medium tracking-normal text-ink-3">{displayUnit}</span> : null}
       </span>
     );
   }
   const partial = state.partial && state.partial.total > 0 ? state.partial : null;
-  return <Num value={state.value} decimals={d} unit={unit} partial={partial} estimated={state.estimated} why={state.why} className={className} />;
+  return <Num value={displayValue} decimals={d} unit={displayUnit} partial={partial} estimated={state.estimated} why={why} className={className} />;
 }
 
 /** Signed delta with a real minus sign; null renders the unknown glyph. */
@@ -153,7 +167,7 @@ export function Delta({ value, decimals = 0, unit, className = '' }: { value: nu
     <span className={`num ${className}`}>
       {sign}
       {fmt(Math.abs(value), decimals)}
-      {unit ? <span className="ml-[0.28em] text-[0.62em] font-medium text-ink-3">{unit}</span> : null}
+      {unit ? <span className="ml-[0.22em] text-[max(11px,0.74em)] font-medium text-ink-3">{unit}</span> : null}
     </span>
   );
 }

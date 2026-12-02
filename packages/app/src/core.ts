@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import type { UndoRef } from '@cadence/contracts';
 import { canonicalJson, generateOpaqueToken, hashToken, requestHash, type Keyring } from '@cadence/crypto';
 import type { ScopedDb, UserTx } from '@cadence/db';
-import type { OpenFoodFactsClient } from '@cadence/food-sources';
+import type { OpenFoodFactsClient, UsdaFdcClient } from '@cadence/food-sources';
 import type { AppConfig } from './config';
 import { AppError, Errors } from './errors';
 import { localDate } from './util/time';
@@ -32,6 +32,8 @@ export interface AppDeps {
   readonly config: AppConfig;
   readonly keyring: Keyring | null;
   readonly off: OpenFoodFactsClient | null;
+  /** USDA FoodData Central text search (read-only runtime candidates); present only when `USDA_FDC_API_KEY` is set. */
+  readonly usda?: UsdaFdcClient | null;
   readonly now: () => Date;
 }
 
@@ -188,8 +190,35 @@ export function idemChannel(ctx: ActorContext): IdemChannel {
 }
 
 /**
+ * Runs `fn` inside a SAVEPOINT: on any error the partial writes made by `fn` are rolled back (even when an outer
+ * caller catches the error and keeps using the transaction), then the error is rethrown. All-or-nothing per call.
+ */
+export async function withSavepoint<T>(tx: UserTx, fn: () => Promise<T>): Promise<T> {
+  const name = `sp_${randomBytes(6).toString('hex')}`;
+  await tx.query(`SAVEPOINT ${name}`);
+  try {
+    const out = await fn();
+    await tx.query(`RELEASE SAVEPOINT ${name}`);
+    return out;
+  } catch (err) {
+    await tx.query(`ROLLBACK TO SAVEPOINT ${name}`);
+    await tx.query(`RELEASE SAVEPOINT ${name}`);
+    throw err;
+  }
+}
+
+/** Keys whose `withIdempotency` body is currently executing, per transaction (nested calls reuse the outer claim). */
+const activeIdemKeys = new WeakMap<UserTx, Set<string>>();
+
+/**
  * Runs `fn` at most once per (user, idempotency_key). Same key + same payload returns the stored response;
  * same key + different payload → 422 IDEMPOTENCY_KEY_REUSED.
+ *
+ * Concurrency: a transaction-scoped advisory lock on (user, key) serialises concurrent requests carrying the same key,
+ * so the second one waits for the first to commit and then replays its stored response instead of executing twice.
+ * Atomicity: the key claim + `fn` run in one savepoint — if `fn` fails, neither the claim nor `fn`'s partial rows
+ * survive, so a retry can execute cleanly. A nested call with a key already being executed in the same transaction
+ * (e.g. a tool wrapper around a service that is itself idempotent) simply runs `fn`.
  */
 export async function withIdempotency<T>(
   tx: UserTx,
@@ -200,7 +229,10 @@ export async function withIdempotency<T>(
   fn: () => Promise<T>,
 ): Promise<T> {
   if (!key) return fn();
+  const active = activeIdemKeys.get(tx) ?? new Set<string>();
+  if (active.has(key)) return fn();
   const hash = requestHash({ scope, payload });
+  await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [`idem:${tx.userId}:${key}`]);
   const existing = await tx.query<{ request_hash: Buffer; status: string; response_body: T | null; scope: string }>(
     `SELECT request_hash, status, response_body, scope FROM sync_idempotency_keys WHERE user_id = $1 AND idempotency_key = $2 FOR UPDATE`,
     [tx.userId, key],
@@ -213,20 +245,28 @@ export async function withIdempotency<T>(
     if (row.status === 'completed' && row.response_body !== null) return row.response_body;
     if (row.status === 'in_progress') throw new AppError('IDEMPOTENCY_IN_PROGRESS', 'The same request is still executing', 409);
   }
-  await tx.query(
-    `INSERT INTO sync_idempotency_keys (user_id, idempotency_key, scope, request_hash, channel, status)
-     VALUES ($1, $2, $3, $4, $5, 'in_progress')
-     ON CONFLICT (user_id, idempotency_key) DO NOTHING`,
-    [tx.userId, key, scope, hash, idemChannel(ctx)],
-  );
-  const result = await fn();
-  const body = JSON.stringify(result ?? null);
-  await tx.query(
-    `UPDATE sync_idempotency_keys SET status = 'completed', response_status = 200, response_body = $3::jsonb, completed_at = now()
-      WHERE user_id = $1 AND idempotency_key = $2`,
-    [tx.userId, key, body.length > 60_000 ? JSON.stringify({ truncated: true }) : body],
-  );
-  return result;
+  active.add(key);
+  activeIdemKeys.set(tx, active);
+  try {
+    return await withSavepoint(tx, async () => {
+      await tx.query(
+        `INSERT INTO sync_idempotency_keys (user_id, idempotency_key, scope, request_hash, channel, status)
+         VALUES ($1, $2, $3, $4, $5, 'in_progress')
+         ON CONFLICT (user_id, idempotency_key) DO NOTHING`,
+        [tx.userId, key, scope, hash, idemChannel(ctx)],
+      );
+      const result = await fn();
+      const body = JSON.stringify(result ?? null);
+      await tx.query(
+        `UPDATE sync_idempotency_keys SET status = 'completed', response_status = 200, response_body = $3::jsonb, completed_at = now()
+          WHERE user_id = $1 AND idempotency_key = $2`,
+        [tx.userId, key, body.length > 60_000 ? JSON.stringify({ truncated: true }) : body],
+      );
+      return result;
+    });
+  } finally {
+    active.delete(key);
+  }
 }
 
 // ─────────────────────────────────────────── tool invocations / confirm tokens

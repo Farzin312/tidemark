@@ -6,6 +6,7 @@ import type { MealSlot, RecipeDto } from '@cadence/contracts';
 import { api, notifyDataChanged, type MealInput } from '../../lib/client/api';
 import { addDays, fmtDate, SLOT_LABEL, toNumber, weekdayShort } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
+import { useUnits } from '../../lib/client/units';
 import { TotalNum, Num } from '../ui/Num';
 import { cx, EmptyState, InlineError, LoadError, Segmented, Skeleton } from '../ui/kit';
 
@@ -16,6 +17,7 @@ const SLOTS: MealSlot[] = ['breakfast', 'lunch', 'dinner', 'snack'];
  * recipe itself: one portion = cooked batch ÷ servings.
  */
 export function PrepSplit({ startDate, onCommitted }: { startDate: string; onCommitted?: (count: number) => void }) {
+  const units = useUnits();
   const recipes = useApi('recipes', (signal) => api.recipes.list(signal));
   const [recipeId, setRecipeId] = useState<string | null>(null);
   const [slot, setSlot] = useState<MealSlot>('lunch');
@@ -99,7 +101,7 @@ export function PrepSplit({ startDate, onCommitted }: { startDate: string; onCom
         <Stat label="Cooked" value={<Num value={recipe.total_cooked_weight_g} unit="g" unknownTip="No cooked weight measured" />} />
         <Stat label="Loss" value={<Num value={recipe.moisture_loss_pct} decimals={1} unit="%" unknownTip="Needs a cooked weight" />} />
         <Stat label="Serving" value={<Num value={recipe.serving_grams} unit="g" unknownTip="No gram weight per serving" />} />
-        <Stat label="kcal" value={<TotalNum totals={recipe.per_serving} code="energy_kcal" />} />
+        <Stat label={units.energy_unit} value={<TotalNum totals={recipe.per_serving} code="energy_kcal" />} />
         <Stat label="Protein" value={<TotalNum totals={recipe.per_serving} code="protein_g" unit="g" />} />
         <Stat label="Carbs" value={<TotalNum totals={recipe.per_serving} code="carbohydrate_g" unit="g" />} />
         <Stat label="Fat" value={<TotalNum totals={recipe.per_serving} code="fat_g" unit="g" />} />
@@ -127,7 +129,7 @@ export function PrepSplit({ startDate, onCommitted }: { startDate: string; onCom
                   on ? 'border-accent bg-accent text-on-accent' : 'border-line text-ink-2 hover:border-ink-3',
                 )}
               >
-                <span className="block text-[10px] font-semibold uppercase tracking-[0.08em] opacity-80">{weekdayShort(d)}</span>
+                <span className={cx('block text-[10px] font-semibold uppercase tracking-[0.08em]', on ? 'text-on-accent' : 'text-ink-3')}>{weekdayShort(d)}</span>
                 <span className="num block text-[16px] font-semibold leading-tight">{Number(d.slice(8))}</span>
               </button>
             );

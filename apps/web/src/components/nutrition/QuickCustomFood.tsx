@@ -242,7 +242,7 @@ export function QuickCustomFood({
             return (
               <label key={f.code} className="block" htmlFor={id(f.code)}>
                 <span className="mb-1 block text-[11.5px] text-ink-3">
-                  {f.label} <span className="opacity-70">{f.unit}</span>
+                  {f.label} <span className="font-normal">{f.unit}</span>
                 </span>
                 <input
                   id={id(f.code)}

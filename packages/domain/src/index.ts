@@ -6,5 +6,6 @@ export * from './body/trends';
 export * from './body/tdee';
 export * from './training/load';
 export * from './training/scheduler';
+export * from './training/adherence';
 export * from './training/cardio';
 export * from './parser/offline-grammar';

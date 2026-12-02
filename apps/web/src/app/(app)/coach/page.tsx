@@ -40,8 +40,12 @@ export default function CoachPage() {
   return (
     <div className="mx-auto flex min-h-[calc(100dvh_-_4.25rem_-_env(safe-area-inset-top))] w-full max-w-[740px] flex-col pb-[calc(3.75rem+env(safe-area-inset-bottom))] md:min-h-[calc(100dvh_-_4.75rem)] md:pb-0">
       <header className="flex min-h-10 items-center gap-2.5 pb-2">
-        <h1 className="sr-only">Coach</h1>
-        <EngineBadge engine={engine} />
+        <h1 className="text-[16px] font-semibold text-ink">Coach</h1>
+        <span aria-hidden className="text-ink-3">{' · '}</span>
+        {!engine.loading && <>
+          <EngineBadge engine={engine} />
+          <span aria-hidden className="text-ink-3">{' · '}</span>
+        </>}
         <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-ink-3">
           <ModeIcon size={14} tone="terracotta" className="shrink-0" />
           <span className="truncate">{current.label}</span>
@@ -54,7 +58,7 @@ export default function CoachPage() {
       </header>
 
       <div className="flex flex-1 flex-col">
-        {empty ? <CoachEmptyState className="my-auto py-8" /> : <CoachThread className="pb-6 pt-4" />}
+        {empty ? <CoachEmptyState className="pb-8 pt-6 sm:pt-8" /> : <CoachThread className="pb-6 pt-4" />}
       </div>
 
       <div className="sticky bottom-[calc(3.75rem+env(safe-area-inset-bottom))] z-20 bg-bg pb-3 pt-1 md:bottom-0 md:pb-5">

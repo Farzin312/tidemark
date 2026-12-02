@@ -5,11 +5,11 @@
  */
 import { z } from 'zod/v4';
 import {
-  CustomExerciseInput, CustomExercisePatchInput, ExerciseVariantInput, LOAD_MODES, SET_TYPES, PlannedExercise, ProgramDriftPolicy, ProgramScheduleMode, TemplateDayInput,
+  CustomExerciseInput, CustomExercisePatchInput, ExerciseVariantInput, LOAD_MODES, SET_TYPES, PlannedExercise, ProgramDefer, ProgramDriftPolicy, ProgramScheduleMode, TemplateDayInput, TemplateDayMetadata, WorkoutPlanDayMetadata, WorkoutPlanSnapshot,
   type ExerciseSetDto, type LoadMode, type NextPlannedSessionDto, type PlannedExerciseDto,
   type TrainingOverviewDto, type UndoRef, type WorkoutSessionDto, type WorkoutTemplateDto,
 } from '@cadence/contracts';
-import { distanceMeters, estimatedOneRepMax, nextCyclePosition } from '@cadence/domain';
+import { compareTrainingAdherence, distanceMeters, estimatedOneRepMax, nextCyclePosition, nextScheduledSession } from '@cadence/domain';
 import type { UserTx } from '@cadence/db';
 import type { ActorContext } from '../core';
 import { audit, getProfileInfo, makeUndo, todayFor, undoExpiry, uuidv7, type ProfileInfo } from '../core';
@@ -117,8 +117,11 @@ export const TemplatePatchInput = z.object({
   is_active: z.boolean().optional(),
   /** Manually move the cursor (skip / repeat a day). */
   advance: z.enum(['next', 'previous']).optional(),
+  defer: ProgramDefer.optional(),
   set_next_cycle_position: z.number().int().min(1).max(28).optional(),
   days: z.array(TemplateDayInput).min(1).max(28).optional(),
+}).refine((p) => !p.defer || (!p.advance && p.set_next_cycle_position === undefined), {
+  path: ['defer'], message: 'Defer and advance must be requested separately',
 });
 export type TemplatePatchInput = z.infer<typeof TemplatePatchInput>;
 
@@ -136,9 +139,11 @@ export interface ExerciseRecord {
   primary_muscles: string[];
   secondary_muscles: string[];
   equipment: string[];
+  is_unilateral: boolean;
+  source: string;
 }
 
-const EX_COLS = `e.id, e.slug, e.name, e.aliases, e.tracking_type, e.default_load_mode, e.bodyweight_fraction, e.movement_pattern, e.primary_muscles, e.secondary_muscles, e.equipment`;
+const EX_COLS = `e.id, e.slug, e.name, e.aliases, e.tracking_type, e.default_load_mode, e.bodyweight_fraction, e.movement_pattern, e.primary_muscles, e.secondary_muscles, e.equipment, e.is_unilateral, e.source`;
 
 const EXERCISE_SYNONYMS: readonly [RegExp, string][] = [
   [/\bdb\b/g, 'dumbbell'],
@@ -147,10 +152,15 @@ const EXERCISE_SYNONYMS: readonly [RegExp, string][] = [
   [/\bohp\b/g, 'overhead press'],
   [/\brdl\b/g, 'romanian deadlift'],
   [/\bsldl\b/g, 'stiff legged deadlift'],
-  [/\bpullups?\b/g, 'pull up'],
-  [/\bchinups?\b/g, 'chin up'],
-  [/\bpushups?\b/g, 'push up'],
-  [/\bdips\b/g, 'dip'],
+  [/\b(pull|chin|push)\s*ups?\b/g, '$1 up'],
+  [/\bpull\s*downs?\b/g, 'pulldown'],
+  [/\b(curl|dip|row|squat|lunge|raise|extension|nordic)s\b/g, '$1'],
+  [/\bhamstring curl\b/g, 'leg curl'],
+  [/\b(stiff|straight) legs?(?:ged)?\b/g, 'stiff legged'],
+  [/\bsingle (arm|leg)\b/g, 'one $1'],
+  [/\b(?:underhand|supinated)\b/g, 'supinated'],
+  [/\b(?:overhand|pronated|standard)\b/g, 'standard'],
+  [/\bnarrow\b/g, 'close'],
 ];
 
 export function normalizeExerciseText(text: string): string {
@@ -159,22 +169,46 @@ export function normalizeExerciseText(text: string): string {
   return t.replace(/\s+/g, ' ').trim();
 }
 
+const IDENTITY_MODIFIERS = [
+  /\b(?:nordic|reverse|bulgarian|sumo|stiff legged|romanian)\b/g,
+  /\b(?:wide|neutral|close|supinated|standard)\b/g,
+  /\b(?:one arm|one leg|unilateral|bilateral)\b/g,
+  /\b(?:weighted|assisted|bodyweight)\b/g,
+];
+const EQUIPMENT = /\b(?:dumbbell|barbell|cable|machine|smith|kettlebell|band|ez bar|trap bar|landmine)\b/g;
+const ANGLE = /\b(?:incline|decline|flat)\b/g;
+const POSTURE = /\b(?:seated|standing|lying|preacher)\b/g;
+
 const EXERCISE_MODIFIER_CONFLICTS: readonly [RegExp, RegExp][] = [
-  [/\b(?:stiff|straight leg(?:ged)?)\b/, /\b(?:romanian|conventional|sumo)\b/],
-  [/\bsumo\b/, /\b(?:conventional|romanian)\b/],
   [/\bfront\b/, /\b(?:back|hack|goblet|sissy)\b/],
   [/\bsissy\b/, /\b(?:back|goblet|hack|split)\b/],
-  [/\bincline\b/, /\bdecline\b/],
-  [/\bseated\b/, /\b(?:lying|standing)\b/],
 ];
+
+function modifierSignature(text: string, pattern: RegExp) {
+  return [...new Set(text.match(pattern) ?? [])].sort().join(',');
+}
 
 export function hasExerciseModifierConflict(queryNorm: string, candidateText: string): boolean {
   const candidate = normalizeExerciseText(candidateText);
-  const reverse = /\breverse\b/;
-  if (reverse.test(queryNorm) !== reverse.test(candidate)) return true;
+  for (const pattern of IDENTITY_MODIFIERS) {
+    if (modifierSignature(queryNorm, pattern) !== modifierSignature(candidate, pattern)) return true;
+  }
+  for (const pattern of [EQUIPMENT, ANGLE, POSTURE]) {
+    const a = modifierSignature(queryNorm, pattern);
+    const b = modifierSignature(candidate, pattern);
+    if (a && b && a !== b) return true;
+  }
   return EXERCISE_MODIFIER_CONFLICTS.some(([a, b]) =>
     (a.test(queryNorm) && b.test(candidate)) || (b.test(queryNorm) && a.test(candidate)),
   );
+}
+
+function acceptsExerciseFuzzyMatch(query: string, name: string) {
+  const candidate = normalizeExerciseText(name);
+  return !hasExerciseModifierConflict(query, candidate)
+    && [EQUIPMENT, ANGLE, POSTURE].every((pattern) =>
+      !modifierSignature(query, pattern) || modifierSignature(query, pattern) === modifierSignature(candidate, pattern),
+    );
 }
 
 type ExerciseMatch = { match_type: 'exact' | 'alias' | 'partial'; match_reason: string };
@@ -184,6 +218,7 @@ function exerciseMatch(row: ScoredExercise, q: string): ExerciseMatch {
   if (row.exact) return { match_type: 'exact', match_reason: 'Exercise name matches the query' };
   const alias = row.aliases.find((value) => normalizeExerciseText(value) === q);
   if (alias !== undefined) return { match_type: 'alias', match_reason: `Matched alias "${alias}"` };
+  if (normalizeExerciseText(row.name) === q) return { match_type: 'exact', match_reason: 'Normalized exercise name matches the query' };
   return { match_type: 'partial', match_reason: q ? 'Similar exercise name or alias' : 'Matches catalog filters' };
 }
 
@@ -212,17 +247,17 @@ export async function resolveExercise(tx: UserTx, text: string): Promise<Exercis
   const q = normalizeExerciseText(text);
   if (!q) return null;
   const candidates = await exerciseCandidates(tx, q, text);
-  return candidates.find(({ row, match_type }) =>
-    match_type !== 'partial' ||
-    (row.score >= 0.72 && !hasExerciseModifierConflict(q, `${row.name} ${row.aliases.join(' ')}`)),
-  )?.row ?? null;
+  const direct = candidates.filter(({ match_type }) => match_type !== 'partial');
+  if (direct.length) return direct[1]?.match_type === direct[0]!.match_type ? null : direct[0]!.row;
+  const [best, second] = candidates.filter(({ row }) => row.score >= 0.72 && acceptsExerciseFuzzyMatch(q, row.name));
+  return best && (!second || best.row.score - second.row.score >= 0.08) ? best.row : null;
 }
 
-export async function loadExercises(tx: UserTx, ids: readonly string[]): Promise<Map<string, ExerciseRecord>> {
+export async function loadExercises(tx: UserTx, ids: readonly string[], includeArchived = true): Promise<Map<string, ExerciseRecord>> {
   if (!ids.length) return new Map();
-  const { rows } = await tx.query<ExerciseRecord>(`SELECT ${EX_COLS} FROM exercises e WHERE e.id = ANY($1::uuid[]) AND (e.user_id IS NULL OR e.user_id = $2)`, [
+  const { rows } = await tx.query<ExerciseRecord>(`SELECT ${EX_COLS} FROM exercises e WHERE e.id = ANY($1::uuid[]) AND (e.user_id IS NULL OR e.user_id = $2) AND ($3::boolean OR e.archived_at IS NULL)`, [
     [...new Set(ids)],
-    tx.userId,
+    tx.userId, includeArchived,
   ]);
   return new Map(rows.map((r) => [r.id, r]));
 }
@@ -286,8 +321,8 @@ function variantDto(row: VariantRow) {
 }
 
 export async function getExercise(tx: UserTx, exerciseId: string) {
-  const { rows } = await tx.query<ExerciseRecord & { user_id: string | null; instructions: string | null; is_unilateral: boolean }>(
-    `SELECT ${EX_COLS}, e.user_id, e.instructions, e.is_unilateral FROM exercises e
+  const { rows } = await tx.query<ExerciseRecord & { user_id: string | null; instructions: string | null }>(
+    `SELECT ${EX_COLS}, e.user_id, e.instructions FROM exercises e
       WHERE e.id = $1 AND (e.user_id IS NULL OR e.user_id = $2) AND e.archived_at IS NULL`,
     [exerciseId, tx.userId],
   );
@@ -297,7 +332,7 @@ export async function getExercise(tx: UserTx, exerciseId: string) {
     `SELECT ${VARIANT_COLS} FROM exercise_variants WHERE exercise_id = $1 AND (user_id IS NULL OR user_id = $2)
       AND archived_at IS NULL ORDER BY name, id`, [exerciseId, tx.userId],
   );
-  const { user_id, ...exercise } = row;
+  const { user_id, source: _source, ...exercise } = row;
   return {
     ...exercise, exercise_id: row.id, is_owned_by_user: user_id === tx.userId,
     bodyweight_fraction: toNum(row.bodyweight_fraction), variants: variants.rows.map(variantDto),
@@ -349,10 +384,20 @@ export async function createExerciseVariant(tx: UserTx, ctx: ActorContext, exerc
 export async function searchExercises(tx: UserTx, query: z.infer<typeof ExerciseSearchQuery>) {
   const q = normalizeExerciseText(query.q ?? '');
   const candidates = await exerciseCandidates(tx, q, query.q ?? '', query.movement_pattern, query.equipment);
-  const rows = candidates.filter(({ row, match_type }) =>
-    !q || (match_type !== 'partial' || row.score > 0.35) &&
-      !hasExerciseModifierConflict(q, `${row.name} ${row.aliases.join(' ')}`),
-  ).slice(0, query.limit);
+  const allVariants = q.includes(' ') ? await catalogVariants(tx) : [];
+  const variantsByExercise = new Map<string, PlanVariant[]>();
+  for (const variant of allVariants) {
+    const existing = variantsByExercise.get(variant.exercise_id);
+    if (existing) existing.push(variant);
+    else variantsByExercise.set(variant.exercise_id, [variant]);
+  }
+  const rows = candidates.flatMap((candidate) => {
+    const { row, match_type } = candidate;
+    if (!q || match_type !== 'partial') return [candidate];
+    const variant = variantsByExercise.get(row.id)?.find((v) => variantLabels(row, v).includes(q));
+    if (variant) return [{ row, match_type: 'alias' as const, match_reason: `Matched variant "${variant.name}"` }];
+    return row.score > 0.35 && acceptsExerciseFuzzyMatch(q, row.name) ? [candidate] : [];
+  }).sort((a, b) => MATCH_PRIORITY[a.match_type] - MATCH_PRIORITY[b.match_type]).slice(0, query.limit);
   const ids = rows.map(({ row }) => row.id);
   const variants = ids.length
     ? await tx.query<{ id: string; exercise_id: string; name: string; load_mode_override: LoadMode | null }>(
@@ -511,6 +556,7 @@ export async function getSession(tx: UserTx, id: string): Promise<WorkoutSession
   for (const r of sets.rows) blocks.set(r.block_index, [...(blocks.get(r.block_index) ?? []), r]);
   const completed = sets.rows.filter((r) => r.is_completed);
   const duration = s.started_at && s.ended_at ? Math.round((s.ended_at.getTime() - s.started_at.getTime()) / 1000) : null;
+  const snapshot = readWorkoutSnapshot(s.plan_snapshot_json);
   return {
     id: s.id,
     title: s.title,
@@ -518,8 +564,8 @@ export async function getSession(tx: UserTx, id: string): Promise<WorkoutSession
     local_date: s.local_date,
     started_at: s.started_at ? s.started_at.toISOString() : null,
     ended_at: s.ended_at ? s.ended_at.toISOString() : null,
-    cycle: s.template_id || s.cycle_position ? { template_id: s.template_id, cycle_number: s.cycle_number, cycle_position: s.cycle_position, day_name: s.day_name } : null,
-    plan: Array.isArray(s.plan_snapshot_json) ? (s.plan_snapshot_json as unknown[]) : s.plan_snapshot_json ? [s.plan_snapshot_json] : null,
+    cycle: s.template_id || s.cycle_position ? { template_id: s.template_id, cycle_number: s.cycle_number, cycle_position: s.cycle_position, day_name: snapshot?.day_name ?? s.day_name } : null,
+    plan: snapshot ? [...snapshot.planned_exercises, ...dayMetadata(snapshot)] : Array.isArray(s.plan_snapshot_json) ? s.plan_snapshot_json : s.plan_snapshot_json ? [s.plan_snapshot_json] : null,
     bodyweight_ref_kg: toNum(s.bodyweight_ref_kg),
     bodyweight_ref_source: s.bodyweight_ref_source,
     session_rpe: toNum(s.session_rpe),
@@ -548,6 +594,40 @@ export async function getSession(tx: UserTx, id: string): Promise<WorkoutSession
       pr_count: completed.filter((r) => r.pr_flags.length > 0).length,
     },
   };
+}
+
+/** Evaluate logged sets against the plan captured when the workout started. */
+export async function getWorkoutAdherence(tx: UserTx, id: string) {
+  const session = await loadSessionRow(tx, id);
+  const raw = session.plan_snapshot_json;
+  const plan = readWorkoutSnapshot(raw) ?? readPlanDay(raw);
+  if (!plan.planned_exercises.some((item) => item.exercise_id || item.exercise_name || item.exercise_slug)) return null;
+  const { rows } = await tx.query<SetRow & { exercise_name: string; exercise_slug: string; exercise_aliases: string[]; variant_name: string | null }>(
+    `SELECT s.*, e.name AS exercise_name, e.slug AS exercise_slug, e.aliases AS exercise_aliases, v.name AS variant_name
+       FROM exercise_sets s JOIN exercises e ON e.id = s.exercise_id
+       LEFT JOIN exercise_variants v ON v.id = s.variant_id
+       WHERE s.session_id = $1 AND s.user_id = $2 ORDER BY s.block_index, s.set_index`,
+    [id, tx.userId],
+  );
+  return compareTrainingAdherence(plan, rows.map((set) => {
+    const side = setSideFromNotes(set.notes);
+    return {
+      ...set, rir: toNum(set.rir), bodyweight_ref_kg: toNum(set.bodyweight_ref_kg), bodyweight_fraction: toNum(set.bodyweight_fraction),
+      load: set.input_load != null && set.input_unit ? { value: Number(set.input_load), unit: set.input_unit } : null,
+      ...(side ? { side } : {}),
+    };
+  }));
+}
+
+/**
+ * The set API has no side column: the live logger tags unilateral sets with a "Left side" / "Right side" note.
+ * A note naming both sides (or neither) leaves the set untagged, which adherence counts as covering both sides.
+ */
+export function setSideFromNotes(notes: string | null | undefined): 'left' | 'right' | null {
+  if (!notes) return null;
+  const left = /\bleft[\s-]+side\b/i.test(notes);
+  const right = /\bright[\s-]+side\b/i.test(notes);
+  return left === right ? null : left ? 'left' : 'right';
 }
 
 export async function exerciseHistory(tx: UserTx, query: { exercise_id?: string; exercise_name?: string; limit?: number }) {
@@ -624,6 +704,7 @@ export interface StartResult {
 }
 
 export async function startWorkout(tx: UserTx, ctx: ActorContext, now: Date, input: WorkoutStartInput): Promise<StartResult> {
+  if (input.template_day_id || input.next_planned || input.clone_session_id) await lockWorkoutTemplates(tx);
   const profile = await getProfileInfo(tx);
   const active = await tx.query<{ id: string }>(`SELECT id FROM workout_sessions WHERE user_id = $1 AND status = 'in_progress' LIMIT 1`, [tx.userId]);
   if (active.rows[0]) {
@@ -642,23 +723,40 @@ export async function startWorkout(tx: UserTx, ctx: ActorContext, now: Date, inp
   let title: string | null = input.title ?? null;
   let plan: unknown = null;
   if (input.next_planned && !dayId) {
-    const next = await nextPlanned(tx, profile, now);
-    if (!next) throw Errors.validation('No active template with a next planned session', 'next_planned');
-    dayId = next.template_day_id;
+    const active = await activeTemplate(tx);
+    const days = active ? await templateDays(tx, active.id) : [];
+    if (!active || !days.length) throw Errors.validation('No active template with a next planned session', 'next_planned');
+    dayId = scheduleSelection(active, days, todayFor(profile, startedAt)).day.id;
   }
   if (dayId) {
-    const d = await tx.query<{ template_id: string; cycle_position: number; name: string; planned_exercises: unknown[]; cycle_number: number; next_cycle_position: number }>(
-      `SELECT d.template_id, d.cycle_position, d.name, d.planned_exercises, t.cycle_number, t.next_cycle_position
-         FROM workout_template_days d JOIN workout_templates t ON t.id = d.template_id WHERE d.id = $1 AND d.user_id = $2 AND t.archived_at IS NULL`,
-      [dayId, tx.userId],
+    const { rows } = await tx.query<TemplateRow>(
+      `SELECT ${TEMPLATE_COLUMNS} FROM workout_templates
+        WHERE id = (SELECT template_id FROM workout_template_days WHERE id = $1 AND user_id = $2)
+          AND user_id = $2 AND archived_at IS NULL FOR SHARE`, [dayId, tx.userId],
     );
-    const day = d.rows[0];
+    const template = rows[0];
+    if (!template) throw Errors.notFound('Template day');
+    const days = await templateDays(tx, template.id);
+    const day = days.find((d) => d.id === dayId);
     if (!day) throw Errors.notFound('Template day');
-    templateId = day.template_id;
+    const selected = scheduleSelection(template, days, todayFor(profile, startedAt));
+    const advances = selected.day.id === dayId;
+    if (input.next_planned && !input.template_day_id && !advances) {
+      throw Errors.conflict('STATE_MISMATCH', 'The planned workout changed before it could be started');
+    }
+    templateId = template.id;
+    cycleNumber = selected.cycleNumber;
     cyclePosition = day.cycle_position;
-    cycleNumber = day.cycle_number;
     title = title ?? day.name;
-    plan = day.planned_exercises;
+    const prescription = readPlanDay(day.planned_exercises);
+    const [hydrated] = await hydratePlannedExercises(tx, [prescription.planned_exercises]);
+    plan = {
+      ...prescription, planned_exercises: hydrated!, kind: 'template_day',
+      day_name: day.name, day_offset: day.day_offset,
+      scheduled_date: advances ? selected.scheduledDate : null,
+      template_version: template.version,
+      cursor: advances ? { cycle_number: template.cycle_number, position: template.next_cycle_position } : null,
+    } satisfies z.infer<typeof WorkoutPlanSnapshot>;
   }
   let cloneSets: SetRow[] = [];
   if (input.clone_session_id) {
@@ -667,7 +765,10 @@ export async function startWorkout(tx: UserTx, ctx: ActorContext, now: Date, inp
       await tx.query<SetRow>(`SELECT ${SET_COLS} FROM exercise_sets WHERE session_id = $1 AND user_id = $2 AND is_completed ORDER BY block_index, set_index`, [src.id, tx.userId])
     ).rows;
     title = title ?? (src.title ? `${src.title} (repeat)` : 'Repeat workout');
-    plan = plan ?? { cloned_from: src.id, overload_kg: input.overload_kg };
+    const snapshot = readWorkoutSnapshot(src.plan_snapshot_json);
+    plan = plan ?? (snapshot
+      ? { ...snapshot, cursor: null }
+      : { cloned_from: src.id, overload_kg: input.overload_kg });
     if (!dayId && src.template_day_id) {
       templateId = src.template_id;
       dayId = src.template_day_id;
@@ -1084,6 +1185,7 @@ export interface FinishResult {
 }
 
 export async function finishWorkout(tx: UserTx, ctx: ActorContext, now: Date, sessionId: string, input: FinishInput): Promise<FinishResult> {
+  await lockWorkoutTemplates(tx);
   const s = await loadSessionRow(tx, sessionId, true);
   const profile = await getProfileInfo(tx);
   let advanced = false;
@@ -1098,27 +1200,30 @@ export async function finishWorkout(tx: UserTx, ctx: ActorContext, now: Date, se
       [sessionId, tx.userId, endedAt, input.session_rpe ?? null, input.notes ?? null],
     );
     let cursorBefore: { position: number; cycle_number: number } | null = null;
-    if (s.template_id && s.cycle_position) {
-      const t = await tx.query<{ cycle_length: number; next_cycle_position: number; cycle_number: number }>(
-        `SELECT cycle_length, next_cycle_position, cycle_number FROM workout_templates WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+    let cursorAfter: { position: number; cycle_number: number; version: number } | null = null;
+    if (s.template_id && s.template_day_id && s.cycle_position && s.cycle_number) {
+      const { rows } = await tx.query<TemplateRow>(
+        `SELECT ${TEMPLATE_COLUMNS} FROM workout_templates WHERE id = $1 AND user_id = $2 AND archived_at IS NULL FOR UPDATE`,
         [s.template_id, tx.userId],
       );
-      const tpl = t.rows[0];
-      if (tpl && tpl.next_cycle_position === s.cycle_position) {
+      const tpl = rows[0];
+      const snapshot = readWorkoutSnapshot(s.plan_snapshot_json);
+      const expected = snapshot ? snapshot.cursor : { position: s.cycle_position, cycle_number: s.cycle_number };
+      if (tpl && expected && (!snapshot || snapshot.template_version === tpl.version)
+        && tpl.next_cycle_position === expected.position && tpl.cycle_number === expected.cycle_number
+        && s.cycle_position <= tpl.cycle_length) {
         const next = nextCyclePosition(s.cycle_position, tpl.cycle_length);
-        const wraps = next <= s.cycle_position;
+        const cycle = s.cycle_number + (next <= s.cycle_position ? 1 : 0);
         cursorBefore = { position: tpl.next_cycle_position, cycle_number: tpl.cycle_number };
-        await tx.query(`UPDATE workout_templates SET next_cycle_position = $3, cycle_number = cycle_number + $4 WHERE id = $1 AND user_id = $2`, [
-          s.template_id,
-          tx.userId,
-          next,
-          wraps ? 1 : 0,
+        cursorAfter = { position: next, cycle_number: cycle, version: tpl.version };
+        await tx.query(`UPDATE workout_templates SET next_cycle_position = $3, cycle_number = $4 WHERE id = $1 AND user_id = $2`, [
+          s.template_id, tx.userId, next, cycle,
         ]);
         advanced = true;
       }
     }
     undo = makeUndo('workout_finish', { session_id: sessionId, action: 'reopen' }, now);
-    await audit(tx, ctx, { action: 'workout_session.finish', entityType: 'workout_session', entityId: sessionId, metadata: { advanced, cursor_before: cursorBefore, undo } });
+    await audit(tx, ctx, { action: 'workout_session.finish', entityType: 'workout_session', entityId: sessionId, metadata: { advanced, cursor_before: cursorBefore, cursor_after: cursorAfter, undo } });
   } else if (input.action === 'abandon') {
     if (s.status !== 'in_progress') throw new AppError('SESSION_NOT_OPEN', `Session is ${s.status}`, 409);
     const n = await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM exercise_sets WHERE session_id = $1 AND user_id = $2 AND is_completed`, [sessionId, tx.userId]);
@@ -1131,18 +1236,24 @@ export async function finishWorkout(tx: UserTx, ctx: ActorContext, now: Date, se
     if (s.ended_at && now.getTime() - s.ended_at.getTime() > 24 * 3600_000) throw new AppError('UNDO_NOT_AVAILABLE', 'Sessions can be reopened within 24 hours', 409);
     const other = await tx.query<{ id: string }>(`SELECT id FROM workout_sessions WHERE user_id = $1 AND status = 'in_progress' AND id <> $2`, [tx.userId, sessionId]);
     if (other.rows[0]) throw new AppError('CONFLICT_ACTIVE_WORKOUT', 'Another workout is in progress', 409);
-    const fin = await tx.query<{ metadata_json: { advanced?: boolean; cursor_before?: { position: number; cycle_number: number } | null } }>(
+    const fin = await tx.query<{ metadata_json: {
+      advanced?: boolean;
+      cursor_before?: { position: number; cycle_number: number } | null;
+      cursor_after?: { position: number; cycle_number: number; version: number } | null;
+    } }>(
       `SELECT metadata_json FROM audit_events WHERE user_id = $1 AND entity_id = $2 AND action = 'workout_session.finish' ORDER BY created_at DESC LIMIT 1`,
       [tx.userId, sessionId],
     );
     const meta = fin.rows[0]?.metadata_json;
     if (s.status === 'completed' && meta?.advanced && meta.cursor_before && s.template_id) {
-      await tx.query(`UPDATE workout_templates SET next_cycle_position = $3, cycle_number = $4 WHERE id = $1 AND user_id = $2`, [
-        s.template_id,
-        tx.userId,
-        meta.cursor_before.position,
-        meta.cursor_before.cycle_number,
-      ]);
+      const after = meta.cursor_after;
+      await tx.query(
+        `UPDATE workout_templates SET next_cycle_position = $3, cycle_number = $4
+          WHERE id = $1 AND user_id = $2 AND archived_at IS NULL
+            AND ($5::int IS NULL OR (version = $5 AND next_cycle_position = $6 AND cycle_number = $7))`,
+        [s.template_id, tx.userId, meta.cursor_before.position, meta.cursor_before.cycle_number,
+          after?.version ?? null, after?.position ?? null, after?.cycle_number ?? null],
+      );
     }
     await tx.query(`UPDATE workout_sessions SET status = 'in_progress', ended_at = NULL WHERE id = $1 AND user_id = $2`, [sessionId, tx.userId]);
     await audit(tx, ctx, { action: 'workout_session.reopen', entityType: 'workout_session', entityId: sessionId });
@@ -1187,7 +1298,7 @@ interface DayRow {
   name: string;
   focus: string | null;
   estimated_duration_min: number | null;
-  planned_exercises: PlannedExerciseDto[];
+  planned_exercises: (PlannedExerciseDto | z.infer<typeof WorkoutPlanDayMetadata>)[];
 }
 
 const TEMPLATE_DAY_COLUMNS = 'id, cycle_position, day_offset, name, focus, estimated_duration_min, planned_exercises';
@@ -1200,35 +1311,87 @@ async function templateDays(tx: UserTx, templateId: string): Promise<DayRow[]> {
   return rows;
 }
 
+function readWorkoutSnapshot(raw: unknown) {
+  if (!raw || typeof raw !== 'object' || !('kind' in raw) || raw.kind !== 'template_day') return null;
+  const snapshot = WorkoutPlanSnapshot.safeParse(raw);
+  return snapshot.success ? snapshot.data : null;
+}
+
+function readPlanDay(raw: unknown) {
+  const items = Array.isArray(raw) ? raw : [];
+  const planned_exercises: PlannedExerciseDto[] = [];
+  let metadata: z.infer<typeof TemplateDayMetadata> = {};
+  for (const item of items) {
+    if (item?.kind === 'day_metadata') {
+      const parsed = WorkoutPlanDayMetadata.safeParse(item);
+      if (parsed.success) {
+        const { kind: _kind, ...fields } = parsed.data;
+        metadata = fields;
+      }
+    } else if (item && typeof item === 'object') {
+      planned_exercises.push(item);
+    }
+  }
+  return { planned_exercises, ...metadata };
+}
+
+function scheduleSelection(t: TemplateRow, days: readonly DayRow[], today: string) {
+  // Legacy templates can lack offsets. Keep their cursor usable until the schedule is edited.
+  const policy = t.schedule_mode === 'unscheduled' || days.some((day) => day.day_offset == null)
+    ? 'sequence_preserving' : t.drift_policy;
+  const selection = nextScheduledSession({
+    policy, dayIds: days.map((day) => day.id), lastCompleted: null,
+    cursor: { cycleNumber: t.cycle_number, position: t.next_cycle_position },
+    ...(t.schedule_mode !== 'unscheduled' ? { calendar: {
+      today, anchorDate: t.anchor_date, spanDays: t.cycle_span_days,
+      dayOffsets: days.map((day) => day.day_offset), catchUpWindowDays: t.catch_up_window_days ?? undefined,
+    } } : {}),
+  });
+  return { ...selection, day: days[selection.position - 1]!, policy };
+}
+
+async function suggestedSchedule(tx: UserTx, t: TemplateRow, days: readonly DayRow[], today: string) {
+  const selection = scheduleSelection(t, days, today);
+  let suggested = selection.scheduledDate;
+  if (suggested !== null) {
+    suggested = suggested < today ? today : suggested;
+    if (selection.policy === 'sequence_preserving') {
+      const { rows } = await tx.query<{ local_date: string; cycle_number: number; cycle_position: number }>(
+        `SELECT local_date, cycle_number, cycle_position FROM workout_sessions
+          WHERE user_id = $1 AND template_id = $2 AND status = 'completed' AND cycle_number IS NOT NULL
+            AND cycle_position IS NOT NULL AND (cycle_number, cycle_position) < ($3::int, $4::int)
+          ORDER BY cycle_number DESC, cycle_position DESC, local_date DESC LIMIT 1`,
+        [tx.userId, t.id, selection.cycleNumber, selection.position],
+      );
+      const last = rows[0];
+      const lastOffset = last ? days[last.cycle_position - 1]?.day_offset : null;
+      if (last && lastOffset != null && selection.day.day_offset != null) {
+        const gap = (selection.cycleNumber - last.cycle_number) * t.cycle_span_days + selection.day.day_offset - lastOffset;
+        const afterLast = addDays(last.local_date, Math.max(gap, 1));
+        if (afterLast > suggested) suggested = afterLast;
+      }
+    }
+  }
+  return { ...selection, suggested };
+}
+
 export async function nextPlanned(tx: UserTx, profile: ProfileInfo, now: Date): Promise<NextPlannedSessionDto | null> {
   const t = await activeTemplate(tx);
   if (!t) return null;
   const days = await templateDays(tx, t.id);
-  const day = days.find((d) => d.cycle_position === t.next_cycle_position);
-  if (!day) return null;
-  const today = todayFor(profile, now);
-  let suggested: string | null = null;
-  if (t.schedule_mode !== 'unscheduled' && day.day_offset !== null) {
-    const calendar = addDays(t.anchor_date, (t.cycle_number - 1) * t.cycle_span_days + day.day_offset);
-    if (t.drift_policy === 'calendar_locked') suggested = calendar;
-    else {
-      const last = await tx.query<{ d: string | null }>(`SELECT max(local_date)::text AS d FROM workout_sessions WHERE user_id = $1 AND status = 'completed'`, [tx.userId]);
-      const lastDate = last.rows[0]?.d ?? null;
-      const earliest = lastDate && lastDate >= today ? addDays(today, 1) : today;
-      suggested = calendar > earliest ? calendar : earliest;
-    }
-  }
+  if (!days.length) return null;
+  const next = await suggestedSchedule(tx, t, days, todayFor(profile, now));
   return {
     template_id: t.id,
-    template_day_id: day.id,
-    day_name: day.name,
-    focus: day.focus,
-    cycle_number: t.cycle_number,
-    cycle_position: t.next_cycle_position,
+    template_day_id: next.day.id,
+    day_name: next.day.name,
+    focus: next.day.focus,
+    cycle_number: next.cycleNumber,
+    cycle_position: next.position,
     cycle_length: t.cycle_length,
-    suggested_date: suggested,
-    estimated_duration_min: day.estimated_duration_min,
-    planned_exercise_count: Array.isArray(day.planned_exercises) ? day.planned_exercises.length : 0,
+    suggested_date: next.suggested,
+    estimated_duration_min: next.day.estimated_duration_min,
+    planned_exercise_count: readPlanDay(next.day.planned_exercises).planned_exercises.length,
   };
 }
 
@@ -1246,92 +1409,232 @@ async function loadPlanExercisesBySlug(tx: UserTx, slugs: readonly string[], inc
   return new Map(rows.map((e) => [e.slug, e]));
 }
 
-export async function resolveOrCreateExerciseForPlan(tx: UserTx, ctx: ActorContext, spec: PlanExerciseInput): Promise<ExerciseRecord> {
-  const byId = spec.exercise_id ? (await loadExercises(tx, [spec.exercise_id])).get(spec.exercise_id) : undefined;
-  if (byId) return byId;
+type PlanVariant = Pick<VariantRow, 'id' | 'exercise_id' | 'name' | 'slug' | 'load_mode_override'>;
+type ExerciseIssue = NonNullable<PlannedExerciseDto['resolution_issue']>;
+type PlanResolution =
+  | { exercise: ExerciseRecord; variant?: PlanVariant }
+  | { issue: ExerciseIssue; exercise?: ExerciseRecord }
+  | { custom: NonNullable<PlanExerciseInput['custom_exercise']> };
 
-  const bySlug = spec.exercise_slug ? (await loadPlanExercisesBySlug(tx, [spec.exercise_slug])).get(spec.exercise_slug) : undefined;
-  if (bySlug) return bySlug;
-
-  const byName = await resolveExercise(tx, spec.exercise_name ?? spec.exercise_slug?.replace(/-/g, ' ') ?? '');
-  if (byName) return byName;
-
-  if (spec.exercise_name) {
-    const { exercise } = await createCustomExercise(tx, ctx, {
-      name: spec.exercise_name,
-      primary_muscle: 'full_body',
-      movement_pattern: 'other',
-      equipment: [],
-      load_mode: spec.load_mode ?? 'external',
-    });
-    const created = (await loadExercises(tx, [exercise.id])).get(exercise.id);
-    if (created) return created;
-    throw Errors.internal('Could not load the exercise created for the workout plan');
-  }
-
-  throw Errors.validation(`Unknown exercise ${spec.exercise_id ?? spec.exercise_slug ?? ''}`, 'planned_exercises');
+function resolutionCandidate(exercise: ExerciseRecord, variant?: PlanVariant): ExerciseIssue['candidates'][number] {
+  return {
+    exercise_id: exercise.id, exercise_name: exercise.name,
+    ...(variant ? { variant_id: variant.id, variant_name: variant.name } : {}),
+  };
 }
 
-async function resolvePlanVariant(tx: UserTx, exerciseId: string, plan: PlanExerciseInput) {
-  type PlanVariant = Pick<VariantRow, 'id' | 'name' | 'load_mode_override'>;
-  const visible = 'exercise_id = $1 AND (user_id IS NULL OR user_id = $2) AND archived_at IS NULL';
-  if (plan.variant_id) {
-    const { rows } = await tx.query<PlanVariant>(
-      `SELECT id, name, load_mode_override FROM exercise_variants WHERE ${visible} AND id = $3`,
-      [exerciseId, tx.userId, plan.variant_id],
-    );
-    return rows[0];
-  }
-  if (plan.variant_name) {
-    const { rows } = await tx.query<PlanVariant>(
-      `SELECT id, name, load_mode_override
-         FROM (SELECT id, name, load_mode_override, user_id,
-                      CASE WHEN lower(name) = lower($3) THEN 3
-                           WHEN lower(slug) = lower($4) THEN 2
-                           ELSE GREATEST(similarity(name, $3), similarity(slug, $4)) END AS score
-                 FROM exercise_variants WHERE ${visible}) candidates
-        WHERE score >= 0.55
-        ORDER BY score DESC, user_id NULLS LAST, id LIMIT 1`,
-      [exerciseId, tx.userId, plan.variant_name, normalizeExerciseText(plan.variant_name).replaceAll(' ', '-')],
-    );
-    return rows[0];
-  }
-  return undefined;
+async function catalogVariants(tx: UserTx, exercise?: ExerciseRecord) {
+  const { rows } = await tx.query<PlanVariant>(
+    `SELECT v.id, v.exercise_id, v.name, v.slug, v.load_mode_override
+       FROM exercise_variants v JOIN exercises e ON e.id = v.exercise_id
+       WHERE (v.user_id IS NULL OR v.user_id = $1) AND v.archived_at IS NULL
+         AND (e.user_id IS NULL OR e.user_id = $1) AND e.archived_at IS NULL
+         AND ($2::uuid IS NULL OR v.exercise_id = $2)
+       ORDER BY v.name, v.id`, [tx.userId, exercise?.id ?? null],
+  );
+  return rows;
 }
 
-async function resolvePlanned(tx: UserTx, ctx: ActorContext, list: PlanExerciseInput[]): Promise<PlannedExerciseDto[]> {
-  const out: PlannedExerciseDto[] = [];
-  for (const [index, p] of list.entries()) {
-    const ex = await resolveOrCreateExerciseForPlan(tx, ctx, p);
-    const variant = await resolvePlanVariant(tx, ex.id, p);
-    if (p.variant_id && !variant) {
-      throw Errors.validation('variant_id does not belong to the exercise or is unavailable', `planned_exercises.${index}.variant_id`);
+function variantLabels(exercise: ExerciseRecord, variant: PlanVariant) {
+  const name = normalizeExerciseText(variant.name);
+  const slug = normalizeExerciseText(variant.slug);
+  const base = normalizeExerciseText(exercise.name);
+  return [name, slug, ...[base, ...exercise.aliases.map(normalizeExerciseText)].flatMap((label) => [
+    `${name} ${label}`, `${slug} ${label}`, `${label} ${name}`, `${label} ${slug}`,
+  ])];
+}
+
+async function resolvePlanVariant(tx: UserTx, exercise: ExerciseRecord, plan: PlanExerciseInput): Promise<PlanResolution> {
+  if (!plan.variant_id && !plan.variant_name) return { exercise };
+  const variants = await catalogVariants(tx, exercise);
+  const q = normalizeExerciseText(plan.variant_name ?? '');
+  const matches = variants.filter((variant) => plan.variant_id ? variant.id === plan.variant_id : variantLabels(exercise, variant).includes(q));
+  if (matches.length === 1) return { exercise, variant: matches[0] };
+  return { exercise, issue: {
+    reason: matches.length ? 'ambiguous_variant' : 'unknown_variant',
+    candidates: (matches.length ? matches : variants).slice(0, 5).map((variant) => resolutionCandidate(exercise, variant)),
+  } };
+}
+
+async function resolveExerciseForPlan(tx: UserTx, spec: PlanExerciseInput): Promise<PlanResolution> {
+  // Explicit references take precedence and fail closed when missing or inaccessible.
+  const byId = spec.exercise_id ? (await loadExercises(tx, [spec.exercise_id], false)).get(spec.exercise_id) : undefined;
+  const bySlug = !spec.exercise_id && spec.exercise_slug ? (await loadPlanExercisesBySlug(tx, [spec.exercise_slug])).get(spec.exercise_slug) : undefined;
+  const explicit = byId ?? bySlug;
+  if (explicit) return resolvePlanVariant(tx, explicit, spec);
+
+  const text = spec.exercise_name ?? spec.exercise_slug?.replaceAll('-', ' ') ?? '';
+  const q = normalizeExerciseText(text);
+  const candidates = q ? await exerciseCandidates(tx, q, text) : [];
+  const close = candidates.filter((candidate) => candidate.match_type !== 'partial' || candidate.row.score >= 0.35);
+  if (spec.exercise_id || spec.exercise_slug) {
+    return { issue: { reason: 'unknown_exercise', candidates: close.slice(0, 5).map(({ row }) => resolutionCandidate(row)) } };
+  }
+
+  const named = candidates.filter(({ match_type }) => match_type !== 'partial');
+  if (spec.custom_exercise && !named.length) return { custom: spec.custom_exercise };
+  const exact = named.filter(({ match_type }) => match_type === 'exact');
+  const direct = exact.length ? exact : named;
+  if (direct.length === 1) return resolvePlanVariant(tx, direct[0]!.row, spec);
+  if (direct.length > 1) {
+    return { issue: { reason: 'ambiguous_exercise', candidates: direct.slice(0, 5).map(({ row }) => resolutionCandidate(row)) } };
+  }
+
+  const byExercise = new Map(candidates.map(({ row }) => [row.id, row]));
+  const variants = await catalogVariants(tx);
+  const variationMatches = variants.flatMap((variant) => {
+    const exercise = byExercise.get(variant.exercise_id);
+    // A bare variant label such as "Seated" requires an explicit base exercise.
+    return exercise && q.includes(' ') && variantLabels(exercise, variant).includes(q) ? [{ exercise, variant }] : [];
+  });
+  if (variationMatches.length === 1) {
+    const embedded = variationMatches[0]!;
+    if (!spec.variant_id && !spec.variant_name) return embedded;
+    const explicitVariant = await resolvePlanVariant(tx, embedded.exercise, spec);
+    if ('issue' in explicitVariant || !('variant' in explicitVariant) || explicitVariant.variant?.id === embedded.variant.id) return explicitVariant;
+    return { exercise: embedded.exercise, issue: {
+      reason: 'ambiguous_variant',
+      candidates: [resolutionCandidate(embedded.exercise, embedded.variant), resolutionCandidate(embedded.exercise, explicitVariant.variant)],
+    } };
+  }
+  if (variationMatches.length > 1) {
+    return { issue: { reason: 'ambiguous_exercise', candidates: variationMatches.slice(0, 5).map(({ exercise, variant }) => resolutionCandidate(exercise, variant)) } };
+  }
+
+  const similar = close.filter(({ row }) => {
+    const name = normalizeExerciseText(row.name);
+    return !(row.source === 'user' && row.movement_pattern === 'other' && row.primary_muscles.includes('full_body'))
+      && acceptsExerciseFuzzyMatch(q, name) && acceptsExerciseFuzzyMatch(name, q);
+  });
+  const [best, second] = similar;
+  if (best && best.row.score >= 0.82 && (!second || best.row.score - second.row.score >= 0.12)) {
+    return resolvePlanVariant(tx, best.row, spec);
+  }
+  const plausible = close.filter(({ row }) => row.score >= 0.72 && acceptsExerciseFuzzyMatch(q, row.name));
+  const [firstPlausible, secondPlausible] = plausible;
+  const queryWords = new Set(q.split(' '));
+  const closeVariants = variants.flatMap((variant) => {
+    const exercise = byExercise.get(variant.exercise_id);
+    if (!exercise) return [];
+    const words = new Set(normalizeExerciseText(variant.name).split(' '));
+    const shared = [...words].filter((word) => queryWords.has(word)).length;
+    const score = shared / (words.size + queryWords.size - shared);
+    return score >= 0.5 ? [{ score, candidate: resolutionCandidate(exercise, variant) }] : [];
+  }).sort((a, b) => b.score - a.score);
+  return { issue: {
+    reason: firstPlausible && secondPlausible && firstPlausible.row.score - secondPlausible.row.score < 0.12
+      ? 'ambiguous_exercise' : 'unknown_exercise',
+    candidates: [...closeVariants.map(({ candidate }) => candidate), ...close.map(({ row }) => resolutionCandidate(row))].slice(0, 5),
+  } };
+}
+
+function plannedExerciseDto(plan: PlanExerciseInput, resolution: Exclude<PlanResolution, { custom: unknown }>): PlannedExerciseDto {
+  const exercise = resolution.exercise;
+  const variant = 'variant' in resolution ? resolution.variant : undefined;
+  const issue = 'issue' in resolution ? resolution.issue : undefined;
+  const { custom_exercise: _custom, resolution_mode: _mode, variant_id: planVariantId, ...prescription } = plan;
+  return {
+    ...prescription,
+    ...(exercise ? {
+      exercise_id: exercise.id, exercise_slug: exercise.slug, exercise_name: exercise.name,
+      primary_muscles: exercise.primary_muscles,
+      load_mode: plan.load_mode ?? variant?.load_mode_override ?? exercise.default_load_mode,
+      ...(plan.is_unilateral === undefined && exercise.is_unilateral ? { is_unilateral: true } : {}),
+    } : {}),
+    ...(variant ? { variant_id: variant.id } : (planVariantId === null || issue) ? { variant_id: null } : {}),
+    variant_name: variant?.name ?? (issue ? plan.variant_name ?? null : null),
+    reps: plan.reps ?? null,
+    reps_min: plan.reps_min ?? null,
+    reps_max: plan.reps_max ?? null,
+    duration_s: plan.duration_s ?? null,
+    target_rir: plan.target_rir ?? null,
+    rest_s: plan.rest_s ?? null,
+    superset_group: plan.superset_group ?? null,
+    notes: plan.notes ?? null,
+    resolution_status: issue ? 'unresolved' : exercise?.source === 'user' ? 'custom' : 'resolved',
+    ...(issue ? { resolution_issue: issue } : {}),
+  };
+}
+
+type DayInput = z.infer<typeof TemplateDayInput>;
+
+async function resolvePlanDays(tx: UserTx, ctx: ActorContext, days: readonly DayInput[]) {
+  const customSpecs = new Map<string, NonNullable<PlanExerciseInput['custom_exercise']>>();
+  const customSpecJson = new Map<string, string>();
+  for (const day of days) {
+    for (const plan of day.planned_exercises) {
+      if (!plan.custom_exercise || !plan.exercise_name) continue;
+      const key = normalizeExerciseText(plan.exercise_name);
+      const specJson = JSON.stringify(plan.custom_exercise);
+      const prior = customSpecJson.get(key);
+      if (prior && prior !== specJson) throw Errors.ambiguous('Conflicting custom exercise definitions', { exercise_name: plan.exercise_name });
+      customSpecs.set(key, plan.custom_exercise);
+      customSpecJson.set(key, specJson);
     }
-    out.push({
-      exercise_id: ex.id,
-      exercise_slug: ex.slug,
-      exercise_name: ex.name,
-      primary_muscles: ex.primary_muscles,
-      variant_id: variant?.id ?? null,
-      variant_name: variant?.name ?? p.variant_name ?? null,
-      sets: p.sets,
-      reps: p.reps ?? null,
-      reps_min: p.reps_min ?? null,
-      reps_max: p.reps_max ?? null,
-      duration_s: p.duration_s ?? null,
-      target_rir: p.target_rir ?? null,
-      rest_s: p.rest_s ?? null,
-      superset_group: p.superset_group ?? null,
-      notes: p.notes ?? null,
-      ...(p.tempo !== undefined ? { tempo: p.tempo } : {}),
-      ...(p.alternatives !== undefined ? { alternatives: p.alternatives } : {}),
-      load_mode: p.load_mode ?? variant?.load_mode_override ?? ex.default_load_mode,
-    });
   }
-  return out;
+  const unresolved = [];
+  const pending: { plan: PlanExerciseInput; resolution: PlanResolution }[][] = [];
+  for (const [dayIndex, day] of days.entries()) {
+    const list = [];
+    for (const [index, plan] of day.planned_exercises.entries()) {
+      const key = plan.exercise_name ? normalizeExerciseText(plan.exercise_name) : '';
+      const reusedCustom = !plan.custom_exercise && !plan.exercise_id && !plan.exercise_slug && plan.resolution_mode !== 'preserve_unresolved' && key
+        ? customSpecs.get(key)
+        : undefined;
+      const resolution = reusedCustom
+        ? { custom: reusedCustom }
+        : await resolveExerciseForPlan(tx, plan);
+      if ('issue' in resolution && plan.resolution_mode !== 'preserve_unresolved') {
+        const field = plan.variant_id ? '.variant_id' : plan.variant_name ? '.variant_name' : '';
+        unresolved.push({
+          day: day.name, path: `days.${dayIndex}.planned_exercises.${index}${field}`,
+          exercise_name: plan.exercise_name ?? resolution.exercise?.name ?? plan.exercise_slug ?? plan.exercise_id,
+          ...resolution.issue,
+        });
+      }
+      list.push({ plan, resolution });
+    }
+    pending.push(list);
+  }
+  if (unresolved.length) throw Errors.ambiguous('Choose catalog entries or provide custom exercise anatomy', { unresolved });
+
+  // Resolve every day before writing any custom movements. They cannot affect a later name lookup in this import.
+  const customByName = new Map<string, { id: string; anatomy: string }>();
+  const result: PlannedExerciseDto[][] = [];
+  for (const list of pending) {
+    const items = [];
+    for (const { plan, resolution } of list) {
+      if (!('custom' in resolution)) {
+        items.push(plannedExerciseDto(plan, resolution));
+        continue;
+      }
+      const name = plan.exercise_name!;
+      const key = normalizeExerciseText(name);
+      const anatomy = JSON.stringify(resolution.custom);
+      let existing = customByName.get(key);
+      if (existing && existing.anatomy !== anatomy) throw Errors.ambiguous('Conflicting custom exercise definitions', { exercise_name: name });
+      if (!existing) {
+        const input = CustomExerciseInput.parse({ name, load_mode: plan.load_mode, is_unilateral: plan.is_unilateral, ...resolution.custom });
+        const { exercise } = await createCustomExercise(tx, ctx, input);
+        existing = { id: exercise.id, anatomy };
+        customByName.set(key, existing);
+      }
+      const exercise = (await loadExercises(tx, [existing.id])).get(existing.id);
+      if (!exercise) throw Errors.internal('Could not load the exercise created for the workout plan');
+      items.push(plannedExerciseDto(plan, { exercise }));
+    }
+    result.push(items);
+  }
+  return result;
 }
 
-async function writeDays(tx: UserTx, ctx: ActorContext, templateId: string, days: z.infer<typeof TemplateDayInput>[]): Promise<void> {
+function dayMetadata(day: z.infer<typeof TemplateDayMetadata>) {
+  return day.is_deload !== undefined || day.deload !== undefined
+    ? [{ kind: 'day_metadata' as const, ...(day.is_deload !== undefined ? { is_deload: day.is_deload } : {}), ...(day.deload ? { deload: day.deload } : {}) }]
+    : [];
+}
+
+async function writeDays(tx: UserTx, templateId: string, days: readonly DayInput[], plans: readonly PlannedExerciseDto[][]): Promise<void> {
   await tx.query(`DELETE FROM workout_template_days WHERE template_id = $1 AND user_id = $2 AND cycle_position > $3`, [templateId, tx.userId, days.length]);
   // Offsets are unique within a template. Clear them before reassigning, keeping existing day IDs.
   await tx.query(`UPDATE workout_template_days SET day_offset = NULL WHERE template_id = $1 AND user_id = $2 AND day_offset IS NOT NULL`, [templateId, tx.userId]);
@@ -1341,17 +1644,22 @@ async function writeDays(tx: UserTx, ctx: ActorContext, templateId: string, days
        VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
        ON CONFLICT (template_id, cycle_position) DO UPDATE SET day_offset = EXCLUDED.day_offset, name = EXCLUDED.name,
          focus = EXCLUDED.focus, planned_exercises = EXCLUDED.planned_exercises, estimated_duration_min = EXCLUDED.estimated_duration_min`,
-      [templateId, tx.userId, i + 1, d.day_offset ?? null, d.name, d.focus ?? null, JSON.stringify(await resolvePlanned(tx, ctx, d.planned_exercises)), d.estimated_duration_min ?? null],
+      [templateId, tx.userId, i + 1, d.day_offset ?? null, d.name, d.focus ?? null, JSON.stringify([...plans[i]!, ...dayMetadata(d)]), d.estimated_duration_min ?? null],
     );
   }
 }
 
-function validateTemplateSchedule(mode: TemplateRow['schedule_mode'], span: number, days: readonly { day_offset?: number | null }[]) {
+function validateTemplateSchedule(mode: TemplateRow['schedule_mode'], drift: TemplateRow['drift_policy'], span: number, days: readonly { day_offset?: number | null }[]) {
   if (span < days.length) throw Errors.validation('cycle_span_days must be ≥ the number of days', 'cycle_span_days');
   if (mode === 'weekly_fixed' && span !== 7) throw Errors.validation('weekly_fixed templates span 7 days', 'cycle_span_days');
   let lastOffset = -1;
   for (const day of days) {
-    if (day.day_offset == null) continue;
+    if (day.day_offset == null) {
+      if (mode !== 'unscheduled' && drift !== 'sequence_preserving') {
+        throw Errors.validation('Calendar schedules require an offset for every workout day', 'days');
+      }
+      continue;
+    }
     if (day.day_offset >= span) throw Errors.validation('day_offset must be < cycle_span_days', 'days');
     if (day.day_offset <= lastOffset) throw Errors.validation('day_offset must increase with cycle position', 'days');
     lastOffset = day.day_offset;
@@ -1363,8 +1671,9 @@ export async function lockWorkoutTemplates(tx: UserTx): Promise<void> {
 }
 
 export async function createTemplate(tx: UserTx, ctx: ActorContext, now: Date, input: TemplateInput) {
-  validateTemplateSchedule(input.schedule_mode, input.cycle_span_days, input.days);
+  validateTemplateSchedule(input.schedule_mode, input.drift_policy, input.cycle_span_days, input.days);
   await lockWorkoutTemplates(tx);
+  const plans = await resolvePlanDays(tx, ctx, input.days);
   const profile = await getProfileInfo(tx);
   if (input.activate) await tx.query(`UPDATE workout_templates SET is_active = false, version = version + 1 WHERE user_id = $1 AND is_active`, [tx.userId]);
   const { rows } = await tx.query<{ id: string }>(
@@ -1384,7 +1693,7 @@ export async function createTemplate(tx: UserTx, ctx: ActorContext, now: Date, i
     ],
   );
   const id = rows[0]!.id;
-  await writeDays(tx, ctx, id, input.days);
+  await writeDays(tx, id, input.days, plans);
   await audit(tx, ctx, { action: 'workout_template.create', entityType: 'workout_template', entityId: id, metadata: { name: input.name, days: input.days.length } });
   return getTemplate(tx, id);
 }
@@ -1399,11 +1708,18 @@ export async function duplicateTemplate(tx: UserTx, ctx: ActorContext, now: Date
     drift_policy: template.drift_policy,
     catch_up_window_days: template.catch_up_window_days,
     activate: input.activate ?? false,
-    days: template.days,
+    days: template.days.map((day) => ({
+      ...day, planned_exercises: day.planned_exercises.map((item) => ({
+        ...item,
+        ...(item.resolution_status === 'unresolved' || (item.variant_name && !item.variant_id && !item.resolution_status)
+          ? { resolution_mode: 'preserve_unresolved' } : {}),
+      })),
+    })),
   }));
 }
 
 export async function saveWorkoutTemplate(tx: UserTx, ctx: ActorContext, now: Date, sessionId: string, input: z.infer<typeof SaveWorkoutTemplateInput>) {
+  await lockWorkoutTemplates(tx);
   await loadSessionRow(tx, sessionId, true);
   const session = await getSession(tx, sessionId);
   const planned = session.blocks.flatMap((block) => {
@@ -1424,7 +1740,7 @@ export async function saveWorkoutTemplate(tx: UserTx, ctx: ActorContext, now: Da
   return { template };
 }
 
-export async function updateTemplate(tx: UserTx, ctx: ActorContext, templateId: string, patch: TemplatePatchInput) {
+export async function updateTemplate(tx: UserTx, ctx: ActorContext, templateId: string, patch: TemplatePatchInput, now = new Date()) {
   await lockWorkoutTemplates(tx);
   const { rows } = await tx.query<TemplateRow>(
     `SELECT ${TEMPLATE_COLUMNS}
@@ -1434,37 +1750,81 @@ export async function updateTemplate(tx: UserTx, ctx: ActorContext, templateId: 
   const t = rows[0];
   if (!t) throw Errors.notFound('Template');
   const scheduleMode = patch.schedule_mode ?? t.schedule_mode;
+  const drift = patch.drift_policy ?? t.drift_policy;
   const span = patch.cycle_span_days ?? t.cycle_span_days;
   const cycleLength = patch.days?.length ?? t.cycle_length;
-  if (patch.days || patch.schedule_mode !== undefined || patch.cycle_span_days !== undefined) {
-    validateTemplateSchedule(scheduleMode, span, patch.days ?? await templateDays(tx, templateId));
+  const window = drift === 'catch_up_window' ? (patch.catch_up_window_days === undefined ? t.catch_up_window_days ?? 2 : patch.catch_up_window_days ?? 2) : null;
+  if (patch.days || patch.schedule_mode !== undefined || patch.cycle_span_days !== undefined || patch.drift_policy !== undefined) {
+    validateTemplateSchedule(scheduleMode, drift, span, patch.days ?? await templateDays(tx, templateId));
   }
-  if (patch.days) await writeDays(tx, ctx, templateId, patch.days);
-  let pos = t.next_cycle_position;
+  if (patch.set_next_cycle_position !== undefined && patch.set_next_cycle_position > cycleLength) {
+    throw Errors.validation('Position exceeds cycle length', 'set_next_cycle_position');
+  }
+  if (patch.defer && (patch.advance || patch.set_next_cycle_position !== undefined)) {
+    throw Errors.validation('Defer and advance must be requested separately', 'defer');
+  }
+  let pos = Math.min(t.next_cycle_position, cycleLength);
   let cycle = t.cycle_number;
-  if (patch.advance === 'next') {
-    const n = nextCyclePosition(Math.min(pos, cycleLength), cycleLength);
-    if (n <= pos) cycle += 1;
-    pos = n;
-  } else if (patch.advance === 'previous') {
-    if (pos === 1) {
-      if (cycle > 1) {
-        cycle -= 1;
+  let anchor = t.anchor_date;
+  if (patch.days) {
+    const plans = await resolvePlanDays(tx, ctx, patch.days);
+    await writeDays(tx, templateId, patch.days, plans);
+  }
+  if (patch.advance || patch.defer || patch.set_next_cycle_position !== undefined) {
+    const days = await templateDays(tx, templateId);
+    const today = todayFor(await getProfileInfo(tx), now);
+    const schedule = {
+      ...t, schedule_mode: scheduleMode, drift_policy: drift, catch_up_window_days: window,
+      cycle_span_days: span, cycle_length: cycleLength, next_cycle_position: pos,
+    };
+    const selected = await suggestedSchedule(tx, schedule, days, today);
+    pos = selected.position;
+    cycle = selected.cycleNumber;
+    if (patch.defer) {
+      if (scheduleMode === 'weekly_fixed') {
+        const shift = 'defer_days' in patch.defer
+          ? patch.defer.defer_days
+          : daysBetween(t.anchor_date ?? today, patch.defer.anchor_date);
+        if (shift % 7 !== 0) {
+          throw Errors.validation('Deferring a weekly_fixed schedule must stay aligned in whole weeks (multiples of 7 days)', 'defer');
+        }
+      }
+      const offset = selected.day.day_offset;
+      if (offset == null || selected.suggested == null) throw Errors.validation('Deferring requires a scheduled workout day', 'defer');
+      const daysFromAnchor = (cycle - 1) * span + offset;
+      anchor = 'anchor_date' in patch.defer
+        ? patch.defer.anchor_date : addDays(selected.suggested, patch.defer.defer_days - daysFromAnchor);
+      if (addDays(anchor, daysFromAnchor) <= selected.suggested) {
+        throw Errors.validation('Defer must move the selected workout to a later date', 'defer.anchor_date');
+      }
+    } else if (patch.advance === 'next') {
+      const next = nextCyclePosition(pos, cycleLength);
+      if (next <= pos) cycle++;
+      pos = next;
+    } else if (patch.advance === 'previous') {
+      if (pos > 1) pos--;
+      else if (cycle > 1) {
+        cycle--;
         pos = cycleLength;
       }
-    } else pos -= 1;
+    }
+    pos = patch.set_next_cycle_position ?? pos;
   }
-  if (patch.set_next_cycle_position !== undefined) {
-    if (patch.set_next_cycle_position > cycleLength) throw Errors.validation('Position exceeds cycle length', 'set_next_cycle_position');
-    pos = patch.set_next_cycle_position;
-  }
-  pos = Math.min(pos, cycleLength);
+  const scheduleChanged = Boolean(
+    patch.days
+    || patch.advance
+    || patch.defer
+    || patch.set_next_cycle_position !== undefined
+    || patch.drift_policy !== undefined
+    || patch.catch_up_window_days !== undefined
+    || patch.cycle_span_days !== undefined
+    || patch.schedule_mode !== undefined,
+  );
   if (patch.is_active === true) await tx.query(`UPDATE workout_templates SET is_active = false, version = version + 1 WHERE user_id = $1 AND is_active AND id <> $2`, [tx.userId, templateId]);
-  const drift = patch.drift_policy ?? t.drift_policy;
   await tx.query(
     `UPDATE workout_templates SET name = COALESCE($3, name), description = CASE WHEN $4::boolean THEN $5 ELSE description END, drift_policy = $6,
             catch_up_window_days = $7, is_active = COALESCE($8, is_active), cycle_length = $9, next_cycle_position = $10, cycle_number = $11,
-            schedule_mode = $12, cycle_span_days = $13, version = version + 1
+            schedule_mode = $12, cycle_span_days = $13, anchor_date = $14, version = CASE WHEN $15::boolean THEN version + 1 ELSE version END
       WHERE id = $1 AND user_id = $2`,
     [
       templateId,
@@ -1473,16 +1833,18 @@ export async function updateTemplate(tx: UserTx, ctx: ActorContext, templateId: 
       patch.description !== undefined,
       patch.description ?? null,
       drift,
-      drift === 'catch_up_window' ? (patch.catch_up_window_days === undefined ? t.catch_up_window_days ?? 2 : patch.catch_up_window_days ?? 2) : null,
+      window,
       patch.is_active ?? null,
       cycleLength,
       pos,
       cycle,
       scheduleMode,
       span,
+      anchor,
+      scheduleChanged,
     ],
   );
-  await audit(tx, ctx, { action: 'workout_template.update', entityType: 'workout_template', entityId: templateId, metadata: { advance: patch.advance ?? null, next_cycle_position: pos, cycle_number: cycle } });
+  await audit(tx, ctx, { action: 'workout_template.update', entityType: 'workout_template', entityId: templateId, metadata: { advance: patch.advance ?? null, defer: patch.defer ?? null, anchor_date: anchor, next_cycle_position: pos, cycle_number: cycle } });
   return getTemplate(tx, templateId);
 }
 
@@ -1504,6 +1866,7 @@ const TemplateUndoState = z.object({
   version: z.number().int(),
   next_cycle_position: z.number().int(),
   cycle_number: z.number().int(),
+  anchor_date: z.iso.date().optional(),
 });
 type TemplateUndoState = z.infer<typeof TemplateUndoState>;
 
@@ -1516,7 +1879,7 @@ const TemplateUndoSnapshot = z.object({
 
 async function templateUndoState(tx: UserTx, templateId: string): Promise<TemplateUndoState> {
   const { rows } = await tx.query<TemplateUndoState>(
-    `SELECT id, is_active, archived_at IS NOT NULL AS archived, version, next_cycle_position, cycle_number
+    `SELECT id, is_active, archived_at IS NOT NULL AS archived, version, next_cycle_position, cycle_number, anchor_date
        FROM workout_templates WHERE id = $1 AND user_id = $2 FOR UPDATE`,
     [templateId, tx.userId],
   );
@@ -1563,9 +1926,9 @@ export async function undoTemplateChange(tx: UserTx, ctx: ActorContext, now: Dat
     }
   }
   await tx.query(
-    `UPDATE workout_templates SET archived_at = NULL, is_active = $3, next_cycle_position = $4, cycle_number = $5, version = version + 1
+    `UPDATE workout_templates SET archived_at = NULL, is_active = $3, next_cycle_position = $4, cycle_number = $5, anchor_date = COALESCE($6, anchor_date), version = version + 1
       WHERE id = $1 AND user_id = $2`,
-    [before.id, tx.userId, before.is_active, before.next_cycle_position, before.cycle_number],
+    [before.id, tx.userId, before.is_active, before.next_cycle_position, before.cycle_number, before.anchor_date ?? null],
   );
   if (replacedActive) {
     await tx.query(`UPDATE workout_templates SET is_active = true, version = version + 1 WHERE id = $1 AND user_id = $2`, [replacedActive.id, tx.userId]);
@@ -1576,7 +1939,7 @@ export async function undoTemplateChange(tx: UserTx, ctx: ActorContext, now: Dat
 
 async function hydratePlannedExercises(tx: UserTx, plans: PlannedExerciseDto[][]): Promise<PlannedExerciseDto[][]> {
   const exercises = plans.flat();
-  const legacy = exercises.filter((p) => p && !p.exercise_name);
+  const legacy = exercises.filter((p) => p && !p.exercise_name && p.resolution_status !== 'unresolved');
   const variantIds = [...new Set(exercises.flatMap((p) =>
     p?.variant_id && !p.variant_name && Uuid.safeParse(p.variant_id).success ? [p.variant_id] : [],
   ))];
@@ -1593,7 +1956,7 @@ async function hydratePlannedExercises(tx: UserTx, plans: PlannedExerciseDto[][]
     for (const row of rows) variants.set(row.id, row);
   }
   return plans.map((plan) => plan.map((p) => {
-    if (!p) return p;
+    if (!p || p.resolution_status === 'unresolved') return p;
     const ex = (p.exercise_id ? byId.get(p.exercise_id) : undefined) ?? (p.exercise_slug ? bySlug.get(p.exercise_slug) : undefined);
     const exerciseId = ex?.id ?? p.exercise_id;
     const variant = p.variant_id && !p.variant_name ? variants.get(p.variant_id) : undefined;
@@ -1615,11 +1978,12 @@ async function loadTemplateDetails(tx: UserTx, templateId?: string): Promise<Wor
     [tx.userId, templateId ?? null],
   );
   const days = rows.flatMap((template) => template.days);
-  const plans = await hydratePlannedExercises(tx, days.map((d) => Array.isArray(d.planned_exercises) ? d.planned_exercises : []));
-  const plansByDay = new Map(days.map((day, i) => [day.id, plans[i]!]));
+  const readDays = days.map((day) => readPlanDay(day.planned_exercises));
+  const plans = await hydratePlannedExercises(tx, readDays.map((day) => day.planned_exercises));
+  const plansByDay = new Map(days.map((day, i) => [day.id, { ...readDays[i]!, planned_exercises: plans[i]! }]));
   return rows.map(({ version: _version, ...t }) => ({
     ...t,
-    days: t.days.map((day) => ({ ...day, planned_exercises: plansByDay.get(day.id)! })),
+    days: t.days.map(({ planned_exercises: _raw, ...day }) => ({ ...day, ...plansByDay.get(day.id)! })),
   }));
 }
 

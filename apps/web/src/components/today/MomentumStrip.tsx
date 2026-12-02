@@ -1,6 +1,6 @@
 import { addDays, fmtDate, weekdayShort } from '../../lib/client/format';
 import { IconShield, IconTrain } from '../ui/CadenceIcons';
-import { cx } from '../ui/kit';
+import { cx, Skeleton } from '../ui/kit';
 
 export interface MomentumDay {
   date: string;
@@ -13,33 +13,65 @@ export interface MomentumDay {
 /**
  * Seven days at a glance. Terracotta ring = something was logged, gold core = a workout, shield = a recovery
  * day. There is no streak counter and nothing ever "breaks". Frameless: it sits directly on the canvas.
+ *
+ * `loading` (history not answered yet) draws placeholders. It never prints `0/7 logged` for a week it has not
+ * read: a count appears only once at least one day is actually known.
  */
 export function MomentumStrip({
   days,
   today,
   onPick,
   selected,
+  loading = false,
   className,
 }: {
   days: readonly MomentumDay[];
   today: string;
   selected: string;
   onPick: (date: string) => void;
+  /** The week's history is still being read. */
+  loading?: boolean;
   className?: string;
 }) {
   const past = days.filter((d) => !d.future);
-  const logged = past.filter((d) => d.logged).length;
+  const known = past.filter((d) => d.logged !== null);
+  const logged = known.filter((d) => d.logged).length;
   const workouts = past.filter((d) => d.workout).length;
+
+  if (loading || days.length === 0) {
+    return (
+      <div className={className} role="status" aria-label="Loading the last 7 days">
+        <div className="flex items-center justify-between gap-3">
+          <p className="eyebrow">Momentum · 7 days</p>
+          <Skeleton className="h-3.5 w-32" />
+        </div>
+        <div className="mt-3.5 grid grid-cols-7 gap-1 sm:gap-2">
+          {Array.from({ length: 7 }, (_, i) => (
+            <div key={i} className="flex min-w-0 flex-col items-center">
+              <Skeleton className="aspect-square w-full max-w-[44px] !rounded-full sm:max-w-[48px]" />
+              <Skeleton className="mt-2 h-2 w-6" />
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={className}>
       <div className="flex items-baseline justify-between gap-3">
         <p className="eyebrow">Momentum · 7 days</p>
         <p className="text-[12.5px] text-ink-3">
-          <span className="num font-semibold text-ink">{logged}</span>
-          <span className="num">/{past.length}</span> logged
-          <span className="mx-1.5">·</span>
-          <span className="num font-semibold text-ink">{workouts}</span> workout{workouts === 1 ? '' : 's'}
+          {known.length === 0 ? (
+            'History unavailable'
+          ) : (
+            <>
+              <span className="num font-semibold text-ink">{logged}</span>
+              <span className="num">/{known.length}</span> logged
+              <span className="mx-1.5">·</span>
+              <span className="num font-semibold text-ink">{workouts}</span> workout{workouts === 1 ? '' : 's'}
+            </>
+          )}
         </p>
       </div>
 

@@ -318,14 +318,31 @@ it('runs program tool reads and writes with idempotency, confirmation previews a
   expect(data(await tool({ action: 'list' }))).toMatchObject({ active_id: installedId, templates: [{ id: installedId }] });
 
   const name = 'Zyphlox';
-  const create = await tool({
+  // Strict identity: an unknown name is never silently auto-created as a custom exercise.
+  const silent = await tool({
     action: 'create', name: 'Coach routine', activate: false,
     days: [
       { name: 'Alpha', planned_exercises: [{ exercise_name: name, sets: 2, load_mode: 'bodyweight_only' }] },
       { name: 'Beta', planned_exercises: [{ exercise_name: 'Plank', duration_s: 40 }] },
     ],
   });
+  expect(silent).toMatchObject({ ok: false, error: { code: 'AMBIGUOUS_INPUT', details: { unresolved: [
+    { day: 'Alpha', path: 'days.0.planned_exercises.0', exercise_name: name, reason: 'unknown_exercise', candidates: [] },
+  ] } } });
+  expect((await pool.query('SELECT id FROM exercises WHERE user_id = $1', [user])).rowCount).toBe(0);
+  const create = await tool({
+    action: 'create', name: 'Coach routine', activate: false,
+    days: [
+      { name: 'Alpha', day_offset: 0, planned_exercises: [{
+        exercise_name: name, sets: 2, load_mode: 'bodyweight_only',
+        custom_exercise: { primary_muscle: 'full_body', movement_pattern: 'other', equipment: [], load_mode: 'bodyweight_only' },
+      }] },
+      { name: 'Beta', day_offset: 2, planned_exercises: [{ exercise_name: 'Plank', duration_s: 40 }] },
+    ],
+  });
   const id = data(create).template_id as string;
+  expect(data(create)).toMatchObject({ web_url: expect.stringMatching(/\/training$/) });
+  expect(data(create)).not.toHaveProperty('unresolved_exercises');
   const custom = await pool.query('SELECT id, name, primary_muscles, default_load_mode FROM exercises WHERE user_id = $1', [user]);
   expect(custom.rows).toMatchObject([{ name, primary_muscles: ['full_body'], default_load_mode: 'bodyweight_only' }]);
   const exerciseId = custom.rows[0].id;
@@ -336,8 +353,8 @@ it('runs program tool reads and writes with idempotency, confirmation previews a
   const patch = {
     action: 'update', template_id: id,
     days: [
-      { name: 'Alpha', planned_exercises: [{ exercise_name: name, sets: 5, reps_min: 6, reps_max: 10, target_rir: 2.5, rest_s: 110 }] },
-      { name: 'Beta', planned_exercises: [{ exercise_name: 'Plank', duration_s: 45 }] },
+      { name: 'Alpha', day_offset: 0, planned_exercises: [{ exercise_name: name, sets: 5, reps_min: 6, reps_max: 10, target_rir: 2.5, rest_s: 110 }] },
+      { name: 'Beta', day_offset: 2, planned_exercises: [{ exercise_name: 'Plank', duration_s: 45 }] },
     ],
   };
   const agent = await runTool(app.deps, { userId: user, actor: 'agent', channel: 'agent' }, 'training_program_manage', patch, { channel: 'agent' });
@@ -365,6 +382,19 @@ it('runs program tool reads and writes with idempotency, confirmation previews a
   expect(advanced).toMatchObject({ template: { next_cycle_position: 2, cycle_number: 1 } });
   await api.undo(user, advanced.undo);
   expect(await api.getTemplate(user, id)).toMatchObject({ next_cycle_position: 1, cycle_number: 1 });
+
+  // Top-level defer (MCP parity with the web Defer action): shifts the anchor, keeps the cursor, and is undoable.
+  const beforeDefer = await api.getTemplate(user, id);
+  expect((await tool({ action: 'defer', template_id: id })).ok).toBe(false);
+  expect((await tool({ action: 'advance', template_id: id, defer_days: 2 })).ok).toBe(false);
+  const deferred = data(await tool({ action: 'defer', template_id: id, defer_days: 2, idempotency_key: randomUUID() }));
+  expect(deferred).toMatchObject({
+    action: 'defer', template: { next_cycle_position: beforeDefer.next_cycle_position, cycle_number: beforeDefer.cycle_number },
+    undo: expect.anything(), web_url: expect.stringMatching(/\/training$/),
+  });
+  expect((deferred.template as { anchor_date: string }).anchor_date > beforeDefer.anchor_date).toBe(true);
+  await api.undo(user, deferred.undo);
+  expect(await api.getTemplate(user, id)).toMatchObject({ anchor_date: beforeDefer.anchor_date, next_cycle_position: beforeDefer.next_cycle_position });
 
   const archive = { action: 'archive', template_id: id };
   const preview = await tool(archive);
@@ -434,14 +464,47 @@ it('preserves exercise precision with and without seed entries and duplicates pl
     expect(await resolve('reverse nordic curl')).toBeNull();
     expect(await resolve('stiff legged deadlift')).toBeNull();
     expect(await api.exercises(user, { q: 'reverse nordic curl' })).toEqual([]);
+    // With the seed entries archived, the distinct lifts are never swapped for their look-alikes (Nordic Hamstring Curl,
+    // Romanian Deadlift) and never silently auto-created: the tool reports them as unresolved with close matches.
+    await expect(catalogTool(user, 'training_program_manage', {
+      action: 'create', name: 'Legs', days: [{ name: 'Day 1', planned_exercises: [
+        { exercise_name: 'Reverse Nordic Curl', sets: 2 }, { exercise_name: 'Stiff-Legged Deadlift', sets: 3 },
+      ] }],
+    })).rejects.toThrow(/AMBIGUOUS_INPUT/);
+    const strict = await runTool(app.deps, { userId: user, actor: 'mcp_client', channel: 'mcp', mcpClientRowId: catalogClientId }, 'training_program_manage', {
+      action: 'create', name: 'Legs', days: [{ name: 'Day 1', planned_exercises: [{ exercise_name: 'Reverse Nordic Curl', sets: 2 }] }],
+    }, { channel: 'mcp', scopes: ['training:read', 'training:write'] });
+    expect(strict).toMatchObject({ ok: false, error: { code: 'AMBIGUOUS_INPUT', details: { unresolved: [{
+      exercise_name: 'Reverse Nordic Curl', reason: 'unknown_exercise',
+    }] } } });
+    if (strict.ok) throw new Error('expected a strict identity failure');
+    const offered = (strict.error.details!.unresolved as { candidates: { exercise_name: string }[] }[])[0]!.candidates.map((c) => c.exercise_name);
+    expect(offered).not.toContain('Reverse Nordic Curl');
+    expect((await pool.query('SELECT id FROM exercises WHERE user_id = $1', [user])).rowCount).toBe(0);
+    expect(await api.listTemplates(user)).toMatchObject({ templates: [] });
+
+    // preserve_unresolved keeps the name as typed (no exercise_id, no substitute) and reports it in the receipt.
+    const kept = await catalogTool(user, 'training_program_manage', {
+      action: 'create', name: 'Kept as typed', activate: false, days: [{ name: 'Day 1', planned_exercises: [{
+        exercise_name: 'Stiff-Legged Deadlift', sets: 3, resolution_mode: 'preserve_unresolved',
+      }] }],
+    });
+    expect(kept.data).toMatchObject({ unresolved_exercises: [{ day_name: 'Day 1', exercise_name: 'Stiff-Legged Deadlift', reason: 'unknown_exercise' }] });
+    expect(WorkoutTemplateDto.parse(kept.data.template).days[0]!.planned_exercises[0]).toMatchObject({
+      exercise_name: 'Stiff-Legged Deadlift', resolution_status: 'unresolved',
+    });
+    expect(WorkoutTemplateDto.parse(kept.data.template).days[0]!.planned_exercises[0]!.exercise_id).toBeUndefined();
+
+    // An explicit custom lift (confirmed anatomy) is created as the user's own exercise, with the plan details intact.
     const plan = await catalogTool(user, 'training_program_manage', {
       action: 'create', name: 'Legs', days: [{ name: 'Day 1', planned_exercises: [{
         exercise_name: 'Reverse Nordic Curl', sets: 2, tempo: ' 3-1-1 ', alternatives: [' Sissy Squat '],
+        custom_exercise: { primary_muscle: 'quads', movement_pattern: 'isolation', equipment: [], load_mode: 'bodyweight_only' },
       }] }],
     });
     const template = WorkoutTemplateDto.parse(plan.data.template);
     const exercise = template.days[0]!.planned_exercises[0]!;
-    expect(exercise).toMatchObject({ exercise_name: 'Reverse Nordic Curl', tempo: '3-1-1', alternatives: ['Sissy Squat'] });
+    expect(exercise).toMatchObject({ exercise_name: 'Reverse Nordic Curl', tempo: '3-1-1', alternatives: ['Sissy Squat'], resolution_status: 'custom' });
     expect(await api.getExercise(user, exercise.exercise_id!)).toMatchObject({ is_owned_by_user: true });
     const duplicate = await catalogTool(user, 'training_program_manage', { action: 'duplicate', template_id: template.id });
     expect(duplicate.data.template_id).not.toBe(template.id);
@@ -464,9 +527,18 @@ it('resolves named workout variants, validates explicit IDs and hydrates saved p
       { name: 'Lower B', planned_exercises: [{ exercise_name: 'Stiff-Legged Deadlift' }] },
       { name: 'Pull B', planned_exercises: [{ exercise_name: 'Pull-Up', variant_name: 'weighted', load_mode: 'bodyweight_only' }] },
       { name: 'Pull C', planned_exercises: [{ exercise_name: 'Pull-Up', variant_name: 'Weighted Pull Ups' }] },
-      { name: 'Pull D', planned_exercises: [{ exercise_name: 'Pull-Up', variant_name: 'Uncatalogued variation' }] },
+      { name: 'Pull D', planned_exercises: [{ exercise_name: 'Pull-Up', variant_name: 'Uncatalogued variation', resolution_mode: 'preserve_unresolved' }] },
     ],
   });
+  // Without preserve_unresolved, an unknown variant is reported with the exercise's real variants — never a silent fallback.
+  await expect(api.createTemplate(user, {
+    name: 'Strict variant', cycle_span_days: 1,
+    days: [{ name: 'Pull D', planned_exercises: [{ exercise_name: 'Pull-Up', variant_name: 'Uncatalogued variation' }] }],
+  })).rejects.toMatchObject({ code: 'AMBIGUOUS_INPUT', details: { unresolved: [{
+    path: 'days.0.planned_exercises.0.variant_name', exercise_name: 'Pull-Up', reason: 'unknown_variant',
+    candidates: expect.arrayContaining([expect.objectContaining({ exercise_name: 'Pull-Up', variant_name: 'Weighted Pull-Up' })]),
+  }] } });
+  expect(result.data).toMatchObject({ unresolved_exercises: [{ day_name: 'Pull D', exercise_name: 'Pull-Up', variant_name: 'Uncatalogued variation', reason: 'unknown_variant' }] });
   const template = WorkoutTemplateDto.parse(result.data.template);
   expect(template.cycle_length).toBe(6);
   const [nordic, pull, deadlift, slug, fuzzy, unknown] = template.days.map((day) => day.planned_exercises[0]!);
@@ -478,7 +550,8 @@ it('resolves named workout variants, validates explicit IDs and hydrates saved p
   });
   expect(slug).toMatchObject({ variant_id: pull!.variant_id, variant_name: pull!.variant_name, load_mode: 'bodyweight_only' });
   expect(fuzzy).toMatchObject({ variant_id: pull!.variant_id, variant_name: pull!.variant_name, load_mode: 'weighted_bodyweight' });
-  expect(unknown).toMatchObject({ variant_id: null, variant_name: 'Uncatalogued variation', load_mode: 'bodyweight_only' });
+  expect(unknown).toMatchObject({ variant_name: 'Uncatalogued variation', resolution_status: 'unresolved', resolution_issue: { reason: 'unknown_variant' } });
+  expect(unknown!.variant_id ?? null).toBeNull();
 
   const privateVariant = await api.createExerciseVariant(other, pull!.exercise_id!, { name: 'Private Pull-Up' });
   const archivedVariant = await api.createExerciseVariant(user, pull!.exercise_id!, { name: 'Archived Pull-Up' });
@@ -488,9 +561,14 @@ it('resolves named workout variants, validates explicit IDs and hydrates saved p
     [pull!.exercise_id!, privateVariant.variant.id],
     [pull!.exercise_id!, archivedVariant.variant.id],
   ]) {
-    await expect(api.createTemplate(user, {
+    // Explicit variant IDs that are foreign, private to another user or archived fail with structured diagnostics.
+    const invalid = await api.createTemplate(user, {
       name: 'Invalid', cycle_span_days: 1, days: [{ name: 'Day 1', planned_exercises: [{ exercise_id: exerciseId, variant_id: variantId }] }],
-    })).rejects.toMatchObject({ status: 422, message: expect.stringContaining('variant_id') });
+    }).then(() => null, (err: unknown) => err as { status: number; code: string; details: { unresolved: { path: string; reason: string; candidates: { variant_id?: string }[] }[] } });
+    expect(invalid).toMatchObject({ status: 422, code: 'AMBIGUOUS_INPUT', details: { unresolved: [{ path: 'days.0.planned_exercises.0.variant_id', reason: 'unknown_variant' }] } });
+    const offered = invalid!.details.unresolved[0]!.candidates.map((c) => c.variant_id);
+    expect(offered).not.toContain(privateVariant.variant.id);
+    expect(offered).not.toContain(archivedVariant.variant.id);
   }
 
   const byId = await api.createTemplate(user, {
@@ -735,11 +813,36 @@ it('offers generic candidates for a missing branded food and requires a choice b
   expect(resolved).toMatchObject({
     ambiguous: true, candidates: expect.arrayContaining([expect.objectContaining({ food: expect.objectContaining({ name }) })]),
   });
-  const preview = await catalogTool(user, 'meals_preview_log', { items: [{ text: query, quantity: 1, unit: 'serving' }] });
+  // MCP parity: foods_search exposes per-hit match metadata and an honest overall quality.
+  const mcpSearch = (await catalogTool(user, 'foods_search', { query, sources: ['usda'] })).data as {
+    results: { food_id: string }[]; matches: { food_id: string; match_quality: string; missing_brand_or_product: boolean }[]; match_quality: string;
+  };
+  expect(mcpSearch.matches.map((m) => m.food_id)).toEqual(mcpSearch.results.map((r) => r.food_id));
+  expect(mcpSearch.matches.find((m) => m.food_id === greekYogurt?.food_id)).toMatchObject({ match_quality: 'generic_fallback', missing_brand_or_product: true });
+  expect(['generic_fallback', 'ambiguous']).toContain(mcpSearch.match_quality);
+  expect((await catalogTool(user, 'foods_search', { query: 'zzqx unobtainium crumble', sources: ['user'] })).data).toMatchObject({ results: [], match_quality: 'unresolved' });
+
+  const preview = await catalogTool(user, 'meals_preview_log', {
+    logged_date: today, items: [{ text: query, quantity: 1, unit: 'serving' }, { text: 'cooked white rice', quantity: 100, unit: 'g' }],
+  });
   expect(preview.data).toMatchObject({
     status: 'needs_disambiguation',
-    items: [{ resolution: 'ambiguous', candidates: expect.arrayContaining([expect.objectContaining({ name })]) }],
+    unresolved_count: 1,
+    commit_tier: 2,
+    web_url: expect.stringMatching(new RegExp(`/nutrition\\?date=${today}$`)),
+    items: [{
+      resolution: 'ambiguous', match_quality: 'generic_fallback', missing_brand_or_product: true, substitute_reason: expect.any(String),
+      candidates: expect.arrayContaining([expect.objectContaining({ name, match_quality: 'generic_fallback' })]),
+    }, { resolution: 'resolved', match_quality: expect.stringMatching(/^(exact|strong)$/) }],
+    warnings: expect.arrayContaining([expect.objectContaining({ code: 'NUTRIENT_DATA_INCOMPLETE' })]),
   });
+  // Partial previews are never "complete": the unresolved yogurt is an unknown contribution.
+  const coverage = (preview.data.totals as { coverage: Record<string, { completeness_status: string; unknown_count: number }> }).coverage;
+  expect(coverage.energy_kcal).toMatchObject({ completeness_status: 'partial', unknown_count: 1 });
+  const onlyUnresolved = await catalogTool(user, 'meals_preview_log', { items: [{ text: query, quantity: 1, unit: 'serving' }] });
+  expect((onlyUnresolved.data.totals as typeof preview.data.totals & { coverage: typeof coverage }).coverage.energy_kcal).toMatchObject({ completeness_status: 'unavailable' });
+  // No custom food is ever created behind the user's back.
+  expect((await pool.query('SELECT id FROM foods WHERE user_id = $1', [user])).rowCount).toBe(0);
   expect(await api.command(user, { text: 'I had a Dannon Light + Fit Greek yogurt for breakfast', offline_only: true }))
     .toMatchObject({ status: 'awaiting_clarification' });
   expect((await api.nutritionDay(user, { date: today })).entries).toEqual([]);
@@ -844,4 +947,87 @@ it('returns a zero-write offline response for hypothetical food, even with a par
   expect((await api.nutritionDay(user, { date: today })).entries).toEqual([]);
   expect(await pool.query('SELECT id FROM tool_invocations WHERE user_id = $1', [user])).toMatchObject({ rowCount: 0 });
   expect(await pool.query('SELECT logged_date FROM diary_days WHERE user_id = $1', [user])).toMatchObject({ rowCount: 0 });
+});
+
+it('syncs units.fluid_unit with unit-system switches unless the same patch sets it explicitly', async () => {
+  const user = await account();
+  const fluid = async () => (await api.settings(user)).preferences['units.fluid_unit'];
+  await api.updateSettings(user, { profile: { unit_system: 'imperial' } });
+  expect(await fluid()).toBe('fl oz');
+  await api.updateSettings(user, { ui: { units: 'metric' } });
+  expect((await api.settings(user)).profile.unit_system).toBe('metric');
+  expect(await fluid()).toBe('ml');
+  // An explicit fluid unit in the same patch wins.
+  await api.updateSettings(user, { profile: { unit_system: 'imperial' }, preferences: { 'units.fluid_unit': 'ml' } });
+  expect(await fluid()).toBe('ml');
+  // Re-sending the unchanged unit system keeps the explicit choice.
+  await api.updateSettings(user, { profile: { unit_system: 'imperial' } });
+  expect(await fluid()).toBe('ml');
+  await api.updateSettings(user, { preferences: { 'ui.units': 'metric' } });
+  expect(await fluid()).toBe('ml');
+  await api.updateSettings(user, { preferences: { 'ui.units': 'imperial' } });
+  expect(await fluid()).toBe('fl oz');
+  await expect(api.updateSettings(user, { preferences: { 'training.rest_timer_default_s': 5 } })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+});
+
+it('humanizes fallback receipt titles and omits an empty goal kind', async () => {
+  const { humanizeAction } = await import('../services/activity-settings-export');
+  expect(humanizeAction('hydration.log')).toBe('Hydration logged');
+  expect(humanizeAction('meal.created')).toBe('Meal logged');
+  expect(humanizeAction('hydration.set_target')).toBe('Hydration target set');
+  expect(humanizeAction('preference.update')).toBe('Preference updated');
+  expect(humanizeAction('custom_food.archive')).toBe('Custom food archived');
+
+  const user = await account();
+  await api.logHydration(user, { add_ml: 300 });
+  await pool.query(
+    `INSERT INTO audit_events (user_id, actor_type, action, outcome, metadata_json) VALUES ($1, 'user', 'goal.proposed', 'success', '{}'::jsonb),
+            ($1, 'user', 'goal.activated', 'success', '{"kind":"  "}'::jsonb)`, [user],
+  );
+  const titles = (await api.activity(user, {})).map((item) => item.title);
+  expect(titles).toContain('Hydration logged');
+  expect(titles).toContain('Goal proposed');
+  expect(titles).toContain('Goal activated');
+  expect(titles.some((t) => t.includes('()') || /^[a-z]/.test(t))).toBe(false);
+});
+
+it('gates water target and rest timer changes behind a Tier-2 before/after confirmation with an undo receipt', async () => {
+  const user = await account();
+  await api.updateSettings(user, { preferences: { 'hydration.target_ml': 2800 } });
+  const idem = () => `pref-${randomUUID().replace(/-/g, '')}`;
+  const staged = await runTool(app.deps, { userId: user, actor: 'agent', channel: 'agent' }, 'preferences_manage',
+    { action: 'set', key: 'hydration.target_ml', value: 3200, idempotency_key: idem() }, { channel: 'agent', autoExecuteTier1: true });
+  expect(staged).toMatchObject({
+    ok: true, status: 'awaiting_confirmation', tier: 2,
+    data: { status: 'confirmation_required', key: 'hydration.target_ml', label: 'Daily water target', before: 2800, after: 3200, unit: 'ml',
+      diff: [{ path: 'hydration.target_ml', before: 2800, after: 3200 }] },
+  });
+  expect((await api.hydration(user, {})).target_ml).toBe(2800);
+  const confirmed = await api.confirm(user, { tool_invocation_id: (staged as Extract<ToolResult, { ok: true }>).invocationId, decision: 'approve' });
+  expect(confirmed.tool_calls[0]).toMatchObject({ tool_name: 'preferences_manage', status: 'committed' });
+  expect((await api.hydration(user, {})).target_ml).toBe(3200);
+  const undo = confirmed.undo_all?.[0];
+  expect(undo).toMatchObject({ tool: 'preference_restore', args: { key: 'hydration.target_ml', value: 2800 } });
+  await api.undo(user, undo!);
+  expect((await api.hydration(user, {})).target_ml).toBe(2800);
+
+  // MCP: two-call protocol with bounds enforced; display keys stay Tier 1.
+  const mcpCtx = { userId: user, actor: 'mcp_client' as const, channel: 'mcp' as const, mcpClientRowId: catalogClientId };
+  const args = { action: 'set', key: 'training.rest_timer_default_s', value: 90 };
+  const first = await runTool(app.deps, mcpCtx, 'preferences_manage', { ...args, idempotency_key: idem() }, { channel: 'mcp', scopes: ['training:write'] });
+  expect(first).toMatchObject({ ok: true, status: 'awaiting_confirmation', data: { before: null, after: 90, unit: 's' } });
+  const token = (first as Extract<ToolResult, { ok: true }>).data.confirm_token as string;
+  expect(await runTool(app.deps, mcpCtx, 'preferences_manage', { ...args, idempotency_key: idem() }, { channel: 'mcp', scopes: ['nutrition:write'] }))
+    .toMatchObject({ ok: false, error: { code: 'INSUFFICIENT_SCOPE' } });
+  const second = await runTool(app.deps, mcpCtx, 'preferences_manage', { ...args, confirm_token: token, idempotency_key: idem() }, { channel: 'mcp', scopes: ['training:write'] });
+  expect(second).toMatchObject({ ok: true, status: 'committed', data: { status: 'committed', before: null, after: 90, undo: { tool: 'preference_restore', args: { value: null } } } });
+  expect((await api.settings(user)).preferences['training.rest_timer_default_s']).toBe(90);
+  for (const value of [10, 601, 90.5]) {
+    expect(await runTool(app.deps, mcpCtx, 'preferences_manage', { ...args, value, idempotency_key: idem() }, { channel: 'mcp', scopes: ['training:write'] }))
+      .toMatchObject({ ok: false, error: { code: 'VALIDATION_FAILED' } });
+  }
+  expect(await runTool(app.deps, mcpCtx, 'preferences_manage', { action: 'set', key: 'units.fluid_unit', value: 'ml', idempotency_key: idem() }, { channel: 'mcp' }))
+    .toMatchObject({ ok: false, error: { code: 'VALIDATION_FAILED' } });
+  expect(await runTool(app.deps, mcpCtx, 'preferences_manage', { action: 'set', key: 'nutrition.show_micronutrients', value: true, idempotency_key: idem() }, { channel: 'mcp', scopes: ['nutrition:write'] }))
+    .toMatchObject({ ok: true, status: 'committed', tier: 1 });
 });

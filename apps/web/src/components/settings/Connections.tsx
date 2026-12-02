@@ -1,11 +1,12 @@
 'use client';
 
 import type { McpClientDto } from '@cadence/contracts';
-import { Activity, Globe, HardDrive, KeyRound, Loader2, Pencil, Plus, Trash2, Users } from 'lucide-react';
-import { useId, useState, useSyncExternalStore } from 'react';
+import { Activity, Check, Globe, HardDrive, KeyRound, Loader2, Pencil, Plus, Trash2, Users } from 'lucide-react';
+import { useEffect, useId, useState, useSyncExternalStore } from 'react';
 import { api, notifyDataChanged, type ConsentStatusDto, type ConsentType, type ModelConnection, type ModelConnectionInput, type ModelPurpose, type ProbeResultDto } from '../../lib/client/api';
 import { fmt, fmtRelative } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
+import { useSharedSettings } from '../../lib/client/units';
 import { CONSENT_COPY } from '../../lib/client/vision';
 import { useSession } from '../shell/ShellFrame';
 import { useToast } from '../ui/Toast';
@@ -36,10 +37,30 @@ const TIER: Record<NonNullable<ModelConnection['compatibility_tier']>, { cls: st
 
 /** The four jobs a connection can do. One is listed at a time. */
 const PURPOSES: { value: ModelPurpose; label: string; blurb: string; empty: string }[] = [
-  { value: 'chat', label: 'Chat', blurb: 'Drives the Coach: conversation, planning and tool calls.', empty: 'No chat model connected. The built-in parser still logs typed lines; connect a model for conversation and planning.' },
-  { value: 'vision', label: 'Vision', blurb: 'Reads meal, label, scale and workout photos.', empty: 'No dedicated vision model.' },
-  { value: 'stt', label: 'Voice STT', blurb: 'Transcribes voice recordings.', empty: 'No speech-to-text model. Dictation falls back to this browser where it is supported.' },
-  { value: 'tts', label: 'TTS', blurb: 'Reads Coach replies aloud.', empty: 'No text-to-speech model connected.' },
+  {
+    value: 'chat',
+    label: 'Chat',
+    blurb: 'Optional. Drives conversational coaching, planning and tool calls.',
+    empty: 'No chat model connected — and none is required. Manual logging and all local calculators work without one; connect a model only if you want conversational coaching.',
+  },
+  {
+    value: 'vision',
+    label: 'Vision',
+    blurb: 'Optional. Drafts entries from meal, label, scale and workout photos.',
+    empty: 'No dedicated vision model connected. Manual food, scale and workout logging work without one.',
+  },
+  {
+    value: 'stt',
+    label: 'Voice STT',
+    blurb: 'Optional. Transcribes voice recordings.',
+    empty: 'No speech-to-text model connected. Typing works everywhere, and dictation falls back to this browser where supported.',
+  },
+  {
+    value: 'tts',
+    label: 'TTS',
+    blurb: 'Optional. Reads Coach replies aloud.',
+    empty: 'No text-to-speech model connected. Coach replies always render as text.',
+  },
 ];
 
 function canSee(model: ModelConnection): boolean {
@@ -56,7 +77,9 @@ export function ModelsPanel() {
   const toast = useToast();
   const canShare = useCanShareModels();
   const models = useApi('models', (signal) => api.models.list(signal));
-  const settings = useApi('settings', (signal) => api.settings.get(signal));
+  const sharedSettings = useSharedSettings();
+  const ownSettings = useApi(sharedSettings ? null : 'settings', (signal) => api.settings.get(signal));
+  const settings = sharedSettings ?? ownSettings;
   const [purpose, setPurpose] = useState<ModelPurpose>('chat');
   const [adding, setAdding] = useState(false);
   const [probing, setProbing] = useState<string | null>(null);
@@ -105,27 +128,29 @@ export function ModelsPanel() {
   const isDefault = (m: ModelConnection) => (m.purpose === 'vision' && visionDefaultId ? m.id === visionDefaultId : m.is_default);
 
   return (
-    <div>
+    <div className="min-w-0">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5">
-        <Segmented
-          label="Model purpose"
-          size="sm"
-          value={purpose}
-          onChange={setPurpose}
-          options={PURPOSES.map((p) => {
-            const count = all.filter((m) => m.purpose === p.value).length;
-            return {
-              value: p.value,
-              label: (
-                <>
-                  {p.label}
-                  {count > 0 ? <span className="num ml-1 opacity-60">{count}</span> : null}
-                </>
-              ),
-            };
-          })}
-        />
-        <button type="button" className="btn btn-sm tactile" onClick={() => setAdding(true)}>
+        <div className="min-w-0 max-w-full">
+          <Segmented
+            label="Model purpose"
+            size="sm"
+            value={purpose}
+            onChange={setPurpose}
+            options={PURPOSES.map((p) => {
+              const count = all.filter((m) => m.purpose === p.value).length;
+              return {
+                value: p.value,
+                label: (
+                  <>
+                    {p.label}
+                    {count > 0 ? <span className="num ml-1 text-ink-3">{count}</span> : null}
+                  </>
+                ),
+              };
+            })}
+          />
+        </div>
+        <button type="button" className="btn btn-sm tactile shrink-0" onClick={() => setAdding(true)}>
           <Plus size={14} /> Connect a model
         </button>
       </div>
@@ -326,8 +351,8 @@ export function ModelsPanel() {
   );
 }
 
-/** The app's one switch shape: 44×26, accent when on. */
-function Switch({ on, disabled, labelledBy, describedBy, onChange }: { on: boolean; disabled?: boolean; labelledBy: string; describedBy?: string; onChange: (next: boolean) => void }) {
+/** The app's one switch shape: visual 44×26 pill inside a WCAG 44×44 touch target on mobile. */
+export function Switch({ on, disabled, labelledBy, describedBy, onChange }: { on: boolean; disabled?: boolean; labelledBy: string; describedBy?: string; onChange: (next: boolean) => void }) {
   return (
     <button
       type="button"
@@ -337,9 +362,16 @@ function Switch({ on, disabled, labelledBy, describedBy, onChange }: { on: boole
       aria-describedby={describedBy}
       disabled={disabled}
       onClick={() => onChange(!on)}
-      className={cx('relative inline-flex h-[26px] w-[44px] shrink-0 items-center rounded-full border transition-colors duration-200 ease-out disabled:opacity-50', on ? 'border-accent bg-accent' : 'border-line-strong bg-sunken')}
+      className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full disabled:cursor-not-allowed sm:min-h-[32px]"
     >
-      <span className="pointer-events-none block h-[20px] w-[20px] rounded-full bg-elevated shadow-sm transition-transform duration-200 ease-out" style={{ transform: on ? 'translateX(20px)' : 'translateX(2px)' }} />
+      <span
+        className={cx(
+          'relative inline-flex h-[26px] w-[44px] items-center rounded-full border transition-colors duration-200 ease-out',
+          disabled ? 'border-line bg-surface' : on ? 'border-accent bg-accent' : 'border-line-strong bg-sunken',
+        )}
+      >
+        <span className="pointer-events-none block h-[20px] w-[20px] rounded-full bg-elevated shadow-sm transition-transform duration-200 ease-out" style={{ transform: on ? 'translateX(20px)' : 'translateX(2px)' }} />
+      </span>
     </button>
   );
 }
@@ -357,6 +389,13 @@ export function AiPermissionsPanel() {
   const consents = useApi('consents', (signal) => api.consents.list(signal));
   const models = useApi('models', (signal) => api.models.list(signal));
   const [saving, setSaving] = useState<string | null>(null);
+  const [savedKey, setSavedKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!savedKey) return;
+    const id = window.setTimeout(() => setSavedKey(null), 2600);
+    return () => window.clearTimeout(id);
+  }, [savedKey]);
 
   const set = async (key: string, type: ConsentType, granted: boolean, connectionId: string | null) => {
     setSaving(key);
@@ -368,6 +407,7 @@ export function AiPermissionsPanel() {
       });
       if (next) consents.setData(next);
       else consents.reload();
+      setSavedKey(key);
       toast.push({ title: granted ? `${CONSENT_COPY[type].title} allowed` : `${CONSENT_COPY[type].title} blocked`, tone: 'ok', ttlMs: 2200 });
     } catch (error) {
       toast.fail('That permission was not saved', error);
@@ -383,7 +423,7 @@ export function AiPermissionsPanel() {
   const nameOf = (id: string | null) => (models.data ?? []).find((m) => m.id === id)?.display_name ?? 'a removed connection';
 
   return (
-    <dl className="divide-y divide-line border-y border-line">
+    <dl className="min-w-0 divide-y divide-line border-y border-line">
       {PERMISSIONS.map((type) => {
         const global = rows.find((r) => r.consent_type === type && r.subject_type === 'none');
         const scoped = rows.filter((r) => r.consent_type === type && r.subject_type === 'model_connection');
@@ -393,8 +433,19 @@ export function AiPermissionsPanel() {
           <div key={type} className="py-3.5">
             <div className="flex items-center justify-between gap-4">
               <dt className="min-w-0">
-                <span id={`perm-${type}`} className="block text-[13.5px] font-medium text-ink">
-                  {copy.title}
+                <span className="flex flex-wrap items-center gap-2">
+                  <span id={`perm-${type}`} className="text-[13.5px] font-medium text-ink">
+                    {copy.title}
+                  </span>
+                  {saving === type ? (
+                    <span className="inline-flex items-center gap-1 text-[11.5px] text-ink-3">
+                      <Loader2 size={11} className="animate-spin" aria-hidden /> Saving…
+                    </span>
+                  ) : savedKey === type ? (
+                    <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-ok">
+                      <Check size={11} aria-hidden /> Saved
+                    </span>
+                  ) : null}
                 </span>
                 <span id={`perm-${type}-desc`} className="mt-0.5 block max-w-[58ch] text-[12px] leading-snug text-ink-3">
                   {copy.body}
@@ -665,28 +716,35 @@ const CHATGPT_STEPS: { title: string; body: string }[] = [
  */
 export function McpConnect({ publicUrl, multiUser }: { publicUrl: string; multiUser: boolean }) {
   const live = useLiveOrigin();
-  const origin = trimSlash(live || publicUrl);
-  const endpoint = `${origin}/api/mcp`;
   const configured = trimSlash(publicUrl);
-  const elsewhere = configured !== '' && live !== '' && configured !== origin;
+  const canonicalOrigin = configured && isPublicHttps(configured) ? configured : trimSlash(live || publicUrl);
+  const endpoint = `${canonicalOrigin}/api/mcp`;
+  const liveOrigin = trimSlash(live);
+  const elsewhere = configured !== '' && liveOrigin !== '' && configured !== liveOrigin;
+  const publicReady = isPublicHttps(canonicalOrigin);
 
   return (
-    <div>
-      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] font-medium text-ink-2">
-        <span className="h-2 w-2 shrink-0 rounded-full bg-ok" aria-hidden />
-        OAuth 2.1 · {multiUser ? 'Invite-only RLS isolated' : 'Single-user instance'}
-      </p>
+    <div className="min-w-0">
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[12.5px] font-medium text-ink-2">
+        <span className="inline-flex items-center gap-2">
+          <span className={cx('h-2 w-2 shrink-0 rounded-full', publicReady ? 'bg-ok' : 'bg-attn')} aria-hidden />
+          OAuth 2.1 · {multiUser ? 'Invite-only RLS isolated' : 'Single-user instance'}
+        </span>
+        <span className={cx('chip', publicReady ? 'chip-ok' : 'chip-attn')}>{publicReady ? 'Public HTTPS' : 'Local address'}</span>
+      </div>
 
-      <p className="eyebrow mt-4">Server URL</p>
+      <p className="eyebrow mt-4">Canonical MCP server URL</p>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <code className="num min-w-0 flex-1 break-all rounded-lg bg-surface px-3 py-2 text-[12.5px] text-ink">{endpoint}</code>
         <CopyButton text={endpoint} label="Copy URL" />
       </div>
-      {!isPublicHttps(origin) ? (
-        <p className="mt-2 border-l-2 border-line-strong pl-3 text-[12px] leading-snug text-ink-3">ChatGPT and Claude connect from the internet, so they need a public https address. This one only works for apps on your own network.</p>
+      {!publicReady ? (
+        <p className="mt-2 border-l-2 border-line-strong pl-3 text-[12px] leading-snug text-ink-3">
+          ChatGPT and Claude connect from the internet and require a public <code className="num text-ink-2">https://</code> address. This address only works for MCP clients on your own machine or network.
+        </p>
       ) : elsewhere ? (
         <p className="mt-2 border-l-2 border-line-strong pl-3 text-[12px] leading-snug text-ink-3">
-          This instance is configured as <span className="num break-all text-ink-2">{configured}</span>. If sign-in fails from here, use <span className="num break-all text-ink-2">{configured}/api/mcp</span> instead.
+          You are viewing this page on <span className="num break-all text-ink-2">{liveOrigin}</span>, while this instance&apos;s canonical public address is <span className="num break-all text-ink-2">{configured}</span>. Always paste the canonical URL above into ChatGPT or Claude so OAuth sign-in matches.
         </p>
       ) : null}
 
@@ -723,7 +781,9 @@ export function McpPanel({ publicUrl }: { publicUrl: string }) {
   const clients = useApi('mcp-clients', (signal) => api.mcp.clients(signal));
   const [revoking, setRevoking] = useState<string | null>(null);
   const live = useLiveOrigin();
-  const endpoint = `${trimSlash(live || publicUrl)}/api/mcp`;
+  const configured = trimSlash(publicUrl);
+  const canonicalOrigin = configured && isPublicHttps(configured) ? configured : trimSlash(live || publicUrl);
+  const endpoint = `${canonicalOrigin}/api/mcp`;
   const snippet = JSON.stringify({ mcpServers: { tidemark: { type: 'http', url: endpoint } } }, null, 2);
 
   const revoke = async (c: McpClientDto) => {
@@ -764,7 +824,7 @@ export function McpPanel({ publicUrl }: { publicUrl: string }) {
                   </button>
                 </div>
                 <p className="mt-1 text-[11.5px] text-ink-3">
-                  {c.redirect_hosts.length > 0 ? <span className="num">{c.redirect_hosts.join(', ')} · </span> : null}
+                  {c.redirect_hosts.length > 0 ? <span className="num break-all">{c.redirect_hosts.join(', ')} · </span> : null}
                   <span className="num">{c.active_token_count}</span> token{c.active_token_count === 1 ? '' : 's'} · {c.last_used_at ? `used ${fmtRelative(c.last_used_at)}` : 'never used'}
                 </p>
                 {c.granted_scopes.length > 0 ? (
@@ -783,13 +843,13 @@ export function McpPanel({ publicUrl }: { publicUrl: string }) {
       </div>
 
       <details className="mt-6 border-t border-line pt-4">
-        <summary className="eyebrow flex cursor-pointer list-none items-center justify-between">
+        <summary className="eyebrow link-target flex w-full cursor-pointer list-none items-center justify-between">
           <span>Config snippet for other MCP clients</span>
-          <span className="text-[11px] font-medium normal-case tracking-normal text-ink-3">Show</span>
+          <span className="text-[11.5px] font-medium normal-case tracking-normal text-ink-3">Show</span>
         </summary>
-        <div className="mt-3 flex items-start gap-2">
-          <pre className="num scroll-quiet min-w-0 flex-1 overflow-x-auto rounded-xl bg-surface px-3.5 py-3 text-[12px] leading-relaxed text-ink">{snippet}</pre>
-          <CopyButton text={snippet} />
+        <div className="mt-3 flex min-w-0 flex-col gap-2 sm:flex-row sm:items-start">
+          <pre className="num scroll-quiet w-full min-w-0 flex-1 overflow-x-auto rounded-xl bg-surface px-3.5 py-3 text-[12px] leading-relaxed text-ink">{snippet}</pre>
+          <CopyButton text={snippet} className="self-start shrink-0" />
         </div>
       </details>
     </div>

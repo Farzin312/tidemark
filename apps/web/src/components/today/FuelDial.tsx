@@ -7,10 +7,12 @@ import { api, isQueued, notifyDataChanged, type HydrationDay } from '../../lib/c
 import { fmt, SLOT_LABEL } from '../../lib/client/format';
 import { arcLength, arcPath, polar } from '../../lib/client/geometry';
 import type { ApiState } from '../../lib/client/hooks';
+import { energyValue, fluidLabel, fluidName, fluidPours, fluidValue, formatFluid, kcalToDisplay, useUnits } from '../../lib/client/units';
 import { AnimatedNumber } from '../ui/AnimatedNumber';
 import { IconDrop, IconElectrolyte, MealSlotIcon } from '../ui/CadenceIcons';
 import { Num, TotalNum, totalsState, type CoreCode } from '../ui/Num';
-import { cx, Meter, QueuedChip } from '../ui/kit';
+import { cx, Meter, QueuedChip, Skeleton } from '../ui/kit';
+import { useQueuedWater } from './HydrationStrip';
 import { useToast } from '../ui/Toast';
 
 type Nutrition = TodayDashboardDto['nutrition'];
@@ -22,10 +24,12 @@ const SLOT_TINT: Record<string, number> = { breakfast: 0.92, lunch: 0.66, dinner
 
 /**
  * The hero fuel dial: an energy arc with a glowing end-cap over a quiet protein ring, on a soft luminous
- * field. One hue (terracotta) plus ink; protein is told apart by position. The centre number rolls up.
+ * field. One hue (terracotta) plus ink; protein is told apart by position. The centre number rolls up in the
+ * condensed athletic face (`.kin`, Barlow Condensed): the one place Today uses it.
  */
 export function FuelDial({ nutrition, size = 260 }: { nutrition: Nutrition; size?: number }) {
   const gradId = useId();
+  const units = useUnits();
   const energy = totalsState(nutrition.totals, 'energy_kcal');
   const protein = totalsState(nutrition.totals, 'protein_g');
   const target = nutrition.targets?.energy_kcal ?? null;
@@ -35,6 +39,7 @@ export function FuelDial({ nutrition, size = 260 }: { nutrition: Nutrition; size
   const over = target !== null && eaten !== null && eaten > target;
   const pFrac = proteinTarget && protein.value !== null ? Math.min(1, Math.max(0, protein.value / proteinTarget)) : 0;
   const remaining = nutrition.remaining.energy_kcal;
+  const displayRemaining = energyValue(remaining, units);
 
   const c = 150;
   const rOuter = 128;
@@ -51,7 +56,7 @@ export function FuelDial({ nutrition, size = 260 }: { nutrition: Nutrition; size
         viewBox="0 0 300 300"
         className="block w-full overflow-visible"
         role="img"
-        aria-label={target !== null && eaten !== null ? `${fmt(eaten)} of ${fmt(target)} kilocalories eaten` : 'Energy today'}
+        aria-label={target !== null && eaten !== null ? `${fmt(kcalToDisplay(eaten, units.energy_unit))} of ${fmt(kcalToDisplay(target, units.energy_unit))} ${units.energy_unit === 'kJ' ? 'kilojoules' : 'kilocalories'} eaten` : 'Energy today'}
       >
         <defs>
           <linearGradient id={`${gradId}-arc`} gradientUnits="userSpaceOnUse" x1="40" y1="250" x2="260" y2="60">
@@ -109,22 +114,22 @@ export function FuelDial({ nutrition, size = 260 }: { nutrition: Nutrition; size
       </svg>
 
       <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center pb-2 text-center">
-        <p className="pointer-events-auto text-[44px] font-medium leading-none tracking-[-0.05em] text-ink sm:text-[48px]">
+        <p className="pointer-events-auto text-[58px] leading-[0.9] text-ink sm:text-[64px]">
           {target === null ? (
-            <TotalNum totals={nutrition.totals} code="energy_kcal" />
-          ) : remaining === null ? (
+            <TotalNum totals={nutrition.totals} code="energy_kcal" className="kin" />
+          ) : displayRemaining === null ? (
             <Num value={null} unknownTip="Energy not reported for logged items" />
           ) : (
-            <AnimatedNumber value={Math.abs(remaining)} />
+            <AnimatedNumber value={Math.abs(displayRemaining)} className="kin" />
           )}
         </p>
-        <p className="eyebrow mt-2">{target === null ? 'kcal eaten' : over ? 'kcal over' : 'kcal left'}</p>
+        <p className="eyebrow mt-2">{target === null ? `${units.energy_unit} eaten` : over ? `${units.energy_unit} over` : `${units.energy_unit} left`}</p>
         <p className="pointer-events-auto mt-1.5 text-[12px] text-ink-3">
           {target === null ? (
             'No target'
           ) : (
             <>
-              <TotalNum totals={nutrition.totals} code="energy_kcal" /> of <span className="num">{fmt(target)}</span>
+              <TotalNum totals={nutrition.totals} code="energy_kcal" /> of <span className="num">{fmt(kcalToDisplay(target, units.energy_unit))}</span>
             </>
           )}
         </p>
@@ -148,7 +153,7 @@ export function MacroColumns({ nutrition }: { nutrition: Nutrition }) {
           <div key={row.code} className="min-w-0">
             <p className="eyebrow">{row.label}</p>
             <p className="mt-1 text-[20px] font-medium leading-none tracking-[-0.03em] text-ink">
-              <TotalNum totals={nutrition.totals} code={row.code} decimals={0} />
+              <TotalNum totals={nutrition.totals} code={row.code} decimals={0} className="num-display" />
             </p>
             <p className="mb-1.5 mt-1 text-[11.5px] text-ink-3">
               of <Num value={row.target} unit="g" unknownTip="No target" />
@@ -163,6 +168,7 @@ export function MacroColumns({ nutrition }: { nutrition: Nutrition }) {
 
 /** Stacked Breakfast · Lunch · Dinner · Snack bar. A meal with unknown energy is drawn hatched, never as 0. */
 export function MealSlotBar({ meals, target }: { meals: readonly MealEntryDto[]; target: number | null }) {
+  const units = useUnits();
   const active = meals.filter((m) => m.status === 'active');
   const bySlot = new Map<string, { kcal: number; unknown: number; count: number }>();
   for (const meal of active) {
@@ -200,7 +206,7 @@ export function MealSlotBar({ meals, target }: { meals: readonly MealEntryDto[];
               </p>
               <p className="text-[13px] text-ink @[384px]:mt-0.5">
                 {s ? (
-                  <Num value={s.kcal === 0 && s.unknown > 0 ? null : s.kcal} partial={s.unknown > 0 ? { known: s.count - s.unknown, total: s.count } : null} />
+                  <Num value={s.kcal === 0 && s.unknown > 0 ? null : energyValue(s.kcal, units)} partial={s.unknown > 0 ? { known: s.count - s.unknown, total: s.count } : null} />
                 ) : (
                   <span className="num text-ink-3" aria-label="Nothing logged">
                     —
@@ -217,34 +223,30 @@ export function MealSlotBar({ meals, target }: { meals: readonly MealEntryDto[];
 
 const REFERENCE_ML = 2500;
 
-/**
- * Hydration gauge: a slim architectural column whose level moves by `transform` only, with one sheen pass per
- * pour. Writes are optimistic and queue offline; a failed write drains back out and says so.
- */
-export function HydrationBar({ date, hydration, large = false }: { date: string; hydration: ApiState<HydrationDay>; large?: boolean }) {
+/** Daily water total and quick pours in the user's fluid unit. */
+export function HydrationBar({ date, hydration }: { date: string; hydration: ApiState<HydrationDay>; large?: boolean }) {
   const toast = useToast();
+  const units = useUnits();
+  const unit = fluidLabel(units);
   const [electrolyte, setElectrolyte] = useState(false);
   const [pendingMl, setPendingMl] = useState(0);
-  const [queuedMl, setQueuedMl] = useState(0);
-  const [pour, setPour] = useState(0);
-  const day = hydration.data;
+  const queuedMl = useQueuedWater(date);
+  const day = hydration.data?.date === date ? hydration.data : null;
   const total = day ? day.total_ml + pendingMl + queuedMl : null;
   const goal = day?.target_ml ?? null;
   const denom = goal ?? REFERENCE_ML;
   const level = total !== null ? Math.min(1, total / denom) : 0;
   const reached = goal !== null && total !== null && total >= goal;
-  const electrolyteCount = day?.entries.filter((e) => e.kind === 'electrolyte').length ?? 0;
+  const loading = !units.ready || (!day && !hydration.error);
 
   const add = async (ml: number) => {
     setPendingMl((p) => p + ml);
-    setPour((n) => n + 1);
     try {
       const res = await api.hydration.add(date, ml, electrolyte ? 'electrolyte' : 'water');
       if (isQueued(res)) {
-        setQueuedMl((q) => q + ml);
-        toast.push({ title: `+${ml} ml queued`, detail: 'Syncs when online', tone: 'attn' });
+        toast.push({ title: `+${formatFluid(ml, units)} queued`, detail: 'Syncs when online', tone: 'attn' });
       } else {
-        hydration.setData((prev) => (prev ? { ...prev, total_ml: prev.total_ml + ml } : prev));
+        hydration.setData((prev) => (prev?.date === date ? { ...prev, total_ml: prev.total_ml + ml } : prev));
         notifyDataChanged();
       }
     } catch (error) {
@@ -255,63 +257,41 @@ export function HydrationBar({ date, hydration, large = false }: { date: string;
   };
 
   return (
-    <div className="flex items-center gap-4">
-      <div
-        className={cx('relative shrink-0 overflow-hidden rounded-[14px] border border-line bg-surface', large ? 'h-[104px] w-[52px]' : 'h-[88px] w-[44px]')}
-        role="img"
-        aria-label={total !== null ? `${fmt(total)} millilitres of water${goal !== null ? ` of ${fmt(goal)}` : ''}` : 'Hydration unknown'}
-      >
-        <div
-          className="gauge-fill absolute inset-0"
-          style={{ transform: `translateY(${((1 - level) * 100).toFixed(2)}%)`, background: 'linear-gradient(180deg, color-mix(in oklab, var(--cobalt) 76%, white) 0%, var(--cobalt) 100%)' }}
-        >
-          <span className="absolute inset-x-0 top-0 h-px bg-white/60" aria-hidden />
+    <section aria-label="Water" aria-busy={loading} className="w-full rounded-2xl border border-line bg-elevated px-4 py-4 sm:px-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="eyebrow flex items-center gap-1.5"><IconDrop size={15} tone="cobalt" /> Water</h2>
+          {loading ? <Skeleton className="mt-2 h-6 w-36" /> : (
+            <div className="mt-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-1">
+              <span className="text-[24px] font-semibold leading-none"><Num value={fluidValue(total, units)} unit={unit} unknownTip="Couldn't load water" /></span>
+              {day && <span className="num text-[13px] text-ink-2">of {formatFluid(denom, units)}{goal === null && ' reference'}</span>}
+              {total !== null && goal !== null && (
+                <span className="chip num self-center border-cobalt/30 text-cobalt">
+                  {reached && <Check size={12} aria-label="Target reached" />} {fmt(total / goal * 100)}%
+                </span>
+              )}
+              {queuedMl > 0 && <QueuedChip />}
+            </div>
+          )}
         </div>
-        {pour > 0 ? <span key={pour} className="sheen-once absolute inset-0 bg-gradient-to-t from-transparent via-white/40 to-transparent" aria-hidden /> : null}
-        {[0.25, 0.5, 0.75].map((f) => (
-          <span key={f} className="absolute right-1 h-px w-2 bg-ink/25" style={{ bottom: `${f * 100}%` }} aria-hidden />
-        ))}
-      </div>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center justify-between gap-2">
-          <p className="eyebrow flex items-center gap-1.5">
-            <IconDrop size={14} tone="cobalt" /> Water
-          </p>
-          {queuedMl > 0 ? <QueuedChip /> : null}
-        </div>
-        <p className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-[20px] font-medium leading-none tracking-[-0.03em] text-ink">
-          {hydration.error && !day ? <Num value={null} unknownTip="Couldn't load hydration" /> : <Num value={total} unit="ml" unknownTip="Loading" />}
-          <span className="inline-flex items-center gap-1 text-[12px] font-normal tracking-normal text-ink-3">
-            {goal !== null ? (
-              <>
-                of <span className="num">{fmt(goal)}</span> ml
-                {reached ? <Check size={13} strokeWidth={2.6} className="text-ok" aria-label="Target reached" /> : null}
-              </>
-            ) : (
-              'of 2.5 L ref'
-            )}
-          </span>
-        </p>
-        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-          {[250, 500, 750].map((ml) => (
-            <button key={ml} type="button" className="pill num !min-h-9" disabled={!day && !hydration.error ? hydration.initial : false} onClick={() => void add(ml)}>
-              +{ml}
-            </button>
+        {units.ready && <div className="flex flex-wrap items-center gap-1.5">
+          {fluidPours(units).map((p) => (
+            <button key={p.ml} type="button" className="pill num min-h-11 sm:min-h-9" disabled={loading}
+              aria-label={`Add ${p.amount} ${fluidName(units)}`} onClick={() => void add(p.ml)}>{p.label}</button>
           ))}
-          <button
-            type="button"
-            className={cx('pill !min-h-9', electrolyte && '!border-cobalt !text-cobalt')}
-            aria-pressed={electrolyte}
-            aria-label="Mark the next drink as an electrolyte drink"
-            title="Next drink: electrolyte"
-            onClick={() => setElectrolyte((v) => !v)}
-          >
-            <IconElectrolyte size={14} tone="cobalt" />
-            {electrolyteCount > 0 ? <span className="num">{electrolyteCount}</span> : <span className="hidden sm:inline">Electrolyte</span>}
+          <button type="button" aria-pressed={electrolyte} className={cx('pill min-h-11 sm:min-h-9', electrolyte && '!border-cobalt !bg-cobalt/5 !text-cobalt')}
+            onClick={() => setElectrolyte((v) => !v)}>
+            <IconElectrolyte size={14} tone="cobalt" /> Electrolyte
           </button>
-        </div>
+        </div>}
       </div>
-    </div>
+      <div className={cx('relative mt-4 h-2.5 w-full overflow-hidden rounded-full bg-surface', total === null && 'hatch')} role="progressbar"
+        aria-label={goal === null ? 'Water against reference' : 'Water against daily target'} aria-valuemin={0} aria-valuemax={100}
+        aria-valuenow={total === null ? undefined : Math.round(level * 100)} aria-valuetext={total === null ? 'Unknown' : formatFluid(total, units)}>
+        <div className="h-full origin-left rounded-full bg-gradient-to-r from-cobalt/70 to-cobalt transition-transform duration-500 motion-reduce:transition-none" style={{ transform: `scaleX(${level})` }} />
+        {[25, 50, 75].map((percent) => <span key={percent} aria-hidden className="absolute inset-y-0 w-px bg-ink/20" style={{ left: `${percent}%` }} />)}
+      </div>
+    </section>
   );
 }
 

@@ -256,12 +256,22 @@ async function seedGlobalExercises(
   for (const e of EXERCISES) {
     const prior = await c.query<{ id: string }>('SELECT id FROM exercises WHERE user_id IS NULL AND slug = $1', [e.slug]);
     const id = prior.rows[0]?.id ?? G(`exercise:${e.slug}`);
-    await ins(c, tally, 'exercises', {
-      id, slug: e.slug, name: e.name, aliases: e.aliases ?? [], search_text: normalizeSearch([e.name, ...(e.aliases ?? [])].join(' ')),
+    const aliases = e.aliases ?? [];
+    const searchText = normalizeSearch([e.name, ...aliases].join(' '));
+    const secondary = e.secondary ?? [];
+    const didInsert = await ins(c, tally, 'exercises', {
+      id, slug: e.slug, name: e.name, aliases, search_text: searchText,
       tracking_type: e.tracking, default_load_mode: e.mode, bodyweight_fraction: e.bwf ?? null, movement_pattern: e.pattern,
-      primary_muscles: e.primary, secondary_muscles: e.secondary ?? [], equipment: e.equipment, is_unilateral: e.unilateral ?? false,
+      primary_muscles: e.primary, secondary_muscles: secondary, equipment: e.equipment, is_unilateral: e.unilateral ?? false,
       source: 'seed', source_license: 'CC0-1.0',
     });
+    if (!didInsert) {
+      await c.query(
+        `UPDATE exercises SET aliases = $2, search_text = $3, secondary_muscles = $4
+           WHERE id = $1 AND user_id IS NULL AND (aliases IS DISTINCT FROM $2 OR search_text IS DISTINCT FROM $3 OR secondary_muscles IS DISTINCT FROM $4)`,
+        [id, aliases, searchText, secondary],
+      );
+    }
     exerciseIds.set(e.slug, { id, bwf: e.bwf ?? null, mode: e.mode });
   }
   const variantIds = new Map<string, { id: string; bwf: number | null }>();

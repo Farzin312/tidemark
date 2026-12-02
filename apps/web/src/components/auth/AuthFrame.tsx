@@ -52,10 +52,11 @@ export function useAuthStatus(initial: AuthStatusDto): AuthStatusDto {
 
 const TAGLINE = 'Nutrition, strength, cardio, and body trends in one quiet workspace.';
 
+/** The decorative dial speaks the app's own palette: terracotta energy, ink protein, one muted cobalt thread. */
 const RINGS = [
-  { r: 132, width: 9, pct: 0.74, color: 'var(--accent)' },
-  { r: 110, width: 5, pct: 0.86, color: 'var(--ink)' },
-  { r: 92, width: 3, pct: 0.52, color: 'var(--cobalt)' },
+  { r: 132, width: 9, pct: 0.74, color: 'var(--accent)', opacity: 1 },
+  { r: 110, width: 5, pct: 0.86, color: 'var(--ink)', opacity: 1 },
+  { r: 92, width: 3, pct: 0.52, color: 'var(--cobalt)', opacity: 0.55 },
 ] as const;
 
 /** Split frame shared by /login and /setup: a serene brand canvas beside the form. */
@@ -85,6 +86,7 @@ export function AuthFrame({ children, env }: { children: ReactNode; env?: AuthSt
                     d={arcPath(150, 150, ring.r, 225, 495)}
                     fill="none"
                     stroke={ring.color}
+                    strokeOpacity={ring.opacity}
                     strokeWidth={ring.width}
                     strokeLinecap="round"
                     strokeDasharray={`${len} ${len}`}
@@ -96,8 +98,10 @@ export function AuthFrame({ children, env }: { children: ReactNode; env?: AuthSt
             })}
           </svg>
           <div className="absolute text-center">
-            <p className="num text-[44px] font-medium leading-none tracking-[-0.04em] text-ink xl:text-[50px]">1,840</p>
-            <p className="num mt-2.5 text-[12px] text-ink-3">kcal · 142g P</p>
+            <p className="num kin text-[56px] leading-none text-ink xl:text-[64px]">1,840</p>
+            <p className="mt-2 text-[12px] text-ink-3">
+              <span className="num">kcal</span> · <span className="num">142 g</span> protein
+            </p>
           </div>
         </div>
 

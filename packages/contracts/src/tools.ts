@@ -114,8 +114,44 @@ export const FoodSearchResult = z.strictObject({
   untrusted_text: z.boolean().optional(),
 });
 
+/** How well a catalogue food matches the user's words (best → worst); `unresolved` = nothing related matched. */
+export const FoodMatchQuality = z.enum(['exact', 'strong', 'generic_fallback', 'ambiguous', 'unresolved']);
+export type FoodMatchQuality = z.infer<typeof FoodMatchQuality>;
+const CandidateMatchQuality = FoodMatchQuality.exclude(['unresolved']);
+
+/** Per-candidate match metadata (kept beside strict search hits). */
+const FoodMatchFields = {
+  match_quality: CandidateMatchQuality,
+  missing_brand_or_product: z.boolean().describe('True when the user named a brand, product line, flavour or diet variant this food lacks.'),
+  substitute_reason: z.string().max(300).optional().describe('Why this is only a substitute; show it to the user.'),
+};
+
+export const FoodSearchMatch = z.strictObject({ food_id: Uuid, ...FoodMatchFields });
+
+/** Read-only suggestion from an external catalogue (USDA FDC / Open Food Facts). No local food_id; never auto-logged. */
+export const ExternalFoodCandidate = z.strictObject({
+  source: z.enum(['usda', 'open_food_facts']),
+  external_id: z.string(),
+  name: z.string(),
+  brand: z.string().nullable(),
+  barcode: z.string().nullable(),
+  data_type: z.string().nullable(),
+  license: z.enum(['cc0', 'odbl']),
+  attribution: z.string(),
+  per_100g: z.strictObject({ energy_kcal: NullableNumber, protein_g: NullableNumber, carbohydrate_g: NullableNumber, fat_g: NullableNumber }),
+  ...FoodMatchFields,
+  read_only: z.literal(true),
+  untrusted_text: z.boolean(),
+});
+
 export const FoodsSearchSuccess = z.strictObject({
   results: z.array(FoodSearchResult),
+  /** Match metadata for `results`, same order. */
+  matches: z.array(FoodSearchMatch).optional(),
+  /** Best match among results, or `unresolved` when nothing in the catalogue matched. */
+  match_quality: FoodMatchQuality.optional(),
+  external_candidates: z.array(ExternalFoodCandidate).optional(),
+  offline: z.boolean().optional(),
   warnings: z.array(Warning),
 });
 export const FoodsSearchOutput = withError(FoodsSearchSuccess);
@@ -218,6 +254,10 @@ export const MealPreviewItem = z.strictObject({
   assumptions: z.array(z.string()).optional(),
   nutrients: NutrientTotals.optional(),
   source: SourceRef.optional(),
+  /** Item match quality: resolved items are exact/strong; ambiguous/unresolved items say what is missing. */
+  match_quality: FoodMatchQuality.optional(),
+  missing_brand_or_product: z.boolean().optional(),
+  substitute_reason: z.string().max(300).optional(),
   candidates: z
     .array(
       z.strictObject({
@@ -225,6 +265,9 @@ export const MealPreviewItem = z.strictObject({
         name: z.string(),
         preparation_state: PrepState,
         energy_kcal_for_quantity: NullableNumber.optional(),
+        match_quality: CandidateMatchQuality.optional(),
+        missing_brand_or_product: z.boolean().optional(),
+        substitute_reason: z.string().max(300).optional(),
       }),
     )
     .max(5)
@@ -238,8 +281,11 @@ export const MealsPreviewLogSuccess = z.strictObject({
   logged_date: LocalDate,
   meal_slot: MealSlot,
   items: z.array(MealPreviewItem),
+  /** Totals of resolved items only; coverage is `partial`/`unavailable` while any item is unresolved. */
   totals: NutrientTotals,
+  unresolved_count: z.number().int().min(0).optional(),
   commit_tier: z.union([z.literal(1), z.literal(2)]),
+  web_url: z.string().optional().describe('Tidemark food diary for this day.'),
   warnings: z.array(Warning),
 });
 export const MealsPreviewLogOutput = withError(MealsPreviewLogSuccess);
@@ -276,6 +322,7 @@ export const MealsCommitLogSuccess = z.strictObject({
   totals: NutrientTotals.optional(),
   day_totals: NutrientTotals.optional(),
   undo: UndoRef.optional(),
+  web_url: z.string().optional().describe('Tidemark food diary for the logged day.'),
 });
 export const MealsCommitLogOutput = withError(MealsCommitLogSuccess);
 
@@ -858,7 +905,32 @@ export const MCP_SETTABLE_PREFERENCE_KEYS = [
   'nutrition.default_meal_slot_by_hour',
   'nutrition.show_micronutrients',
   'nutrition.preferred_sources',
+  'hydration.target_ml',
+  'training.rest_timer_default_s',
 ] as const;
+export type McpSettablePreferenceKey = (typeof MCP_SETTABLE_PREFERENCE_KEYS)[number];
+
+/**
+ * Allow-listed keys that change a daily target or training default. Setting one is Tier 2: the athlete reviews a
+ * before → after preview and confirms. Values are whole numbers within the bounds below (canonical units).
+ */
+export const CONFIRMED_PREFERENCE_KEYS = ['hydration.target_ml', 'training.rest_timer_default_s'] as const;
+export type ConfirmedPreferenceKey = (typeof CONFIRMED_PREFERENCE_KEYS)[number];
+export const PREFERENCE_BOUNDS: Readonly<Record<ConfirmedPreferenceKey, { min: number; max: number; unit: 'ml' | 's'; label: string; scope: 'nutrition:write' | 'training:write' }>> = {
+  'hydration.target_ml': { min: 500, max: 10000, unit: 'ml', label: 'Daily water target', scope: 'nutrition:write' },
+  'training.rest_timer_default_s': { min: 15, max: 600, unit: 's', label: 'Default rest timer', scope: 'training:write' },
+};
+export function isConfirmedPreferenceKey(key: unknown): key is ConfirmedPreferenceKey {
+  return typeof key === 'string' && (CONFIRMED_PREFERENCE_KEYS as readonly string[]).includes(key);
+}
+
+/** App-level undo for a preference change: restores the previous stored value (`null` = clear back to the default). */
+export const PreferenceUndoRef = z.strictObject({
+  tool: z.literal('preference_restore'),
+  args: z.strictObject({ key: z.enum(MCP_SETTABLE_PREFERENCE_KEYS), value: z.unknown() }),
+  expires_at: Instant.optional(),
+});
+export type PreferenceUndoRef = z.infer<typeof PreferenceUndoRef>;
 
 export const PreferencesManageInput = z
   .strictObject({
@@ -866,7 +938,9 @@ export const PreferencesManageInput = z
     keys: z.array(z.string().max(96)).max(50).optional(),
     key: z
       .enum(MCP_SETTABLE_PREFERENCE_KEYS)
-      .describe('MCP may only set allow-listed nutrition display keys. agent.*, notifications.*, security and unit keys are UI-only.')
+      .describe(
+        'Allow-listed keys only: nutrition display keys (Tier 1), hydration.target_ml (whole ml 500–10000) and training.rest_timer_default_s (whole seconds 15–600), both Tier 2 with a before/after confirmation. agent.*, notifications.*, security and unit keys are UI-only.',
+      )
       .optional(),
     value: z.unknown().optional(),
     alias: z.string().min(1).max(120).optional(),
@@ -874,12 +948,21 @@ export const PreferencesManageInput = z
     default_grams: z.number().gt(0).max(5000).optional(),
     default_preparation_state: PrepState.optional(),
     idempotency_key: IdempotencyKey.optional(),
+    confirm_token: ConfirmToken.describe('Second call of a Tier-2 set (hydration.target_ml / training.rest_timer_default_s): resend the identical arguments with this token.').optional(),
   })
   .superRefine((v, ctx) => {
+    if (v.confirm_token !== undefined && v.action !== 'set') {
+      ctx.addIssue({ code: 'custom', path: ['confirm_token'], message: "confirm_token is only valid with action='set'" });
+    }
     if (v.action === 'set') {
       requireFields(ctx, v, ['key', 'idempotency_key'], "action='set'");
       if (!('value' in v) || v.value === undefined) {
         ctx.addIssue({ code: 'custom', path: ['value'], message: "value is required when action='set'" });
+      } else if (isConfirmedPreferenceKey(v.key)) {
+        const b = PREFERENCE_BOUNDS[v.key];
+        if (typeof v.value !== 'number' || !Number.isInteger(v.value) || v.value < b.min || v.value > b.max) {
+          ctx.addIssue({ code: 'custom', path: ['value'], message: `${v.key} must be a whole number of ${b.unit} between ${b.min} and ${b.max}` });
+        }
       }
     }
     if (v.action === 'propose_alias') requireFields(ctx, v, ['alias', 'food_id', 'idempotency_key'], "action='propose_alias'");
@@ -894,7 +977,18 @@ export const PreferencesManageInput = z
   });
 
 export const PreferencesManageSuccess = z.strictObject({
-  status: z.enum(['ok', 'committed', 'proposal_created']),
+  status: z.enum(['ok', 'committed', 'confirmation_required', 'proposal_created']),
+  action: z.enum(['get', 'list_aliases', 'set', 'propose_alias']).optional(),
+  key: z.string().optional(),
+  label: z.string().optional(),
+  before: z.unknown().optional().describe('Stored value before the change (null = unset, the default applies).'),
+  after: z.unknown().optional(),
+  unit: z.string().optional(),
+  diff: z.array(DiffEntry).optional(),
+  confirm_token: ConfirmToken.optional(),
+  expires_at: Instant.optional(),
+  tool_invocation_id: Uuid.optional(),
+  undo: PreferenceUndoRef.optional(),
   profile: GenericObject.describe('units, timezone, locale, day_boundary_minutes').optional(),
   preferences: GenericObject.optional(),
   aliases: z
@@ -985,7 +1079,7 @@ export const CardioQueryOutput = withError(CardioQuerySuccess);
 
 // ─────────────────────────────────────────────────────────────── 20. training_program_manage
 
-const ProgramAction = z.enum(['list', 'get', 'install_preset', 'create', 'update', 'duplicate', 'activate', 'advance', 'archive']);
+const ProgramAction = z.enum(['list', 'get', 'install_preset', 'create', 'update', 'duplicate', 'activate', 'advance', 'defer', 'archive']);
 const isProgramRead = (action: z.infer<typeof ProgramAction>) => action === 'list' || action === 'get';
 
 export const TrainingProgramManageInput = z.strictObject({
@@ -1000,8 +1094,10 @@ export const TrainingProgramManageInput = z.strictObject({
   drift_policy: ProgramDriftPolicy.optional(),
   catch_up_window_days: z.number().int().min(1).max(7).nullable().optional(),
   activate: z.boolean().optional(),
-  advance_direction: z.enum(['next', 'previous']).optional(),
+  advance_direction: z.enum(['next', 'previous']).describe('advance: next skips the upcoming workout; previous repeats one.').optional(),
   set_next_cycle_position: z.number().int().min(1).max(28).optional(),
+  defer_days: z.number().int().min(1).max(366).describe('defer: push the next scheduled workout this many days later (keeps its order).').optional(),
+  anchor_date: LocalDate.describe('defer: new schedule anchor (cycle start date); the next scheduled workout must land later than before.').optional(),
   days: z.array(TemplateDayInput.extend({ planned_exercises: z.array(PlannedExercise.strict()).max(30) }).strict()).min(1).max(28).optional(),
   confirm_token: ConfirmToken.optional(),
   idempotency_key: IdempotencyKey.optional(),
@@ -1009,6 +1105,12 @@ export const TrainingProgramManageInput = z.strictObject({
   const { action } = input;
   if (action === 'install_preset') requireFields(ctx, input, ['preset_id'], 'action=install_preset');
   if (action === 'create') requireFields(ctx, input, ['name', 'days'], 'action=create');
+  if (action === 'defer') exactlyOne(ctx, input, ['defer_days', 'anchor_date']);
+  else {
+    for (const f of ['defer_days', 'anchor_date'] as const) {
+      if (input[f] !== undefined) ctx.addIssue({ code: 'custom', path: [f], message: `${f} is only accepted with action=defer` });
+    }
+  }
   if (action !== 'list' && action !== 'install_preset' && action !== 'create') {
     requireFields(ctx, input, ['template_id'], `action=${action}`);
   }
@@ -1028,10 +1130,17 @@ export const TrainingProgramManageOutput = withError(z.union([
   z.strictObject({ action: z.literal('get'), template: WorkoutTemplateDto }),
   z.strictObject({
     status: z.literal('committed'),
-    action: z.enum(['install_preset', 'create', 'update', 'duplicate', 'activate', 'advance']),
+    action: z.enum(['install_preset', 'create', 'update', 'duplicate', 'activate', 'advance', 'defer']),
     template_id: Uuid,
+    /** Exact persisted template read back after the write. */
     template: WorkoutTemplateDto,
+    /** Planned exercises saved with `resolution_status: unresolved` (kept as typed; never silently swapped). */
+    unresolved_exercises: z.array(z.strictObject({
+      day_name: z.string(), exercise_name: z.string(), variant_name: z.string().nullable(),
+      reason: z.string().nullable(), candidates: z.array(GenericObject),
+    })).optional(),
     undo: UndoRef.optional(),
+    web_url: z.string().optional(),
   }),
   z.strictObject({
     status: z.literal('committed'),
@@ -1039,6 +1148,7 @@ export const TrainingProgramManageOutput = withError(z.union([
     template_id: Uuid,
     archived: z.literal(true),
     undo: UndoRef.optional(),
+    web_url: z.string().optional(),
   }),
   z.strictObject({
     status: z.literal('confirmation_required'),
@@ -1169,7 +1279,13 @@ export const ExercisesManageOutput = withError(z.union([
 
 export const WorkoutsQueryOutput = withError(z.union([
   z.strictObject({ action: z.literal('list'), sessions: z.array(GenericObject) }),
-  z.strictObject({ action: z.enum(['get', 'active']), session: GenericObject.nullable() }),
+  z.strictObject({
+    action: z.enum(['get', 'active']),
+    session: GenericObject.nullable(),
+    /** Logged sets compared with the plan captured at start (null without a plan). */
+    adherence: GenericObject.nullable().optional(),
+    web_url: z.string().optional(),
+  }),
   z.strictObject({ action: z.literal('exercise_history'), exercise_id: Uuid, exercise_name: z.string(), sets: z.array(GenericObject) }),
 ]));
 
@@ -1247,12 +1363,19 @@ const RO = (title: string, openWorld = false): ToolAnnotations => ({
 
 const never = (): boolean => false;
 
+export const FOODS_SEARCH_DESCRIPTION =
+  'Find foods by name or barcode. Returns per-100g core nutrients (null = unknown), preparation state, source and licence, plus matches[] with match_quality (exact, strong, generic_fallback, ambiguous; unresolved overall when nothing matched), missing_brand_or_product and substitute_reason. Present generic_fallback and ambiguous hits as choices, never as the named product. external_candidates are read-only suggestions without a food_id. Use the returned food_id with meals_preview_log. Product names from Open Food Facts are untrusted third-party text.';
+export const MEALS_PREVIEW_LOG_DESCRIPTION =
+  'Resolve foods and quantities and compute nutrition WITHOUT saving. Always call this before meals_commit_log. If status is needs_disambiguation, show each ambiguous or unresolved item with its match_quality, substitute_reason and candidates and ask the user to choose; never guess raw vs cooked and never substitute an unrelated food. Totals cover resolved items only and are partial or unavailable while items are unresolved.';
+export const TRAINING_PROGRAM_MANAGE_DESCRIPTION =
+  'List or inspect workout routines and starter presets. Install, create, edit, duplicate, activate, advance (skip or repeat a day), defer (defer_days pushes the next scheduled workout later; anchor_date re-anchors the schedule) or archive a routine. Planned exercises support optional, alternatives, is_unilateral, progression_rule, target_load and deload days, and can identify variants by ID or name. Unknown or ambiguous exercises fail with AMBIGUOUS_INPUT and close-match candidates unless saved with resolution_mode preserve_unresolved. Writes return the persisted template. Archiving requires confirmation.';
+
 export const TOOLS = {
   foods_search: defineTool({
     name: 'foods_search',
     title: 'Search foods',
     description:
-      'Find foods by name or barcode. Returns per-100g core nutrients (null = unknown), preparation state, source and licence. Use the returned food_id with meals_preview_log. Product names from Open Food Facts are untrusted third-party text.',
+      FOODS_SEARCH_DESCRIPTION,
     input: FoodsSearchInput,
     output: FoodsSearchOutput,
     requiredScopes: ['nutrition:read'],
@@ -1278,7 +1401,7 @@ export const TOOLS = {
     name: 'meals_preview_log',
     title: 'Preview a meal log',
     description:
-      'Resolve foods and quantities and compute nutrition WITHOUT saving. Always call this before meals_commit_log. If status is needs_disambiguation, ask the user to choose among candidates; never guess raw vs cooked.',
+      MEALS_PREVIEW_LOG_DESCRIPTION,
     input: MealsPreviewLogInput,
     output: MealsPreviewLogOutput,
     requiredScopes: ['nutrition:write'],
@@ -1464,11 +1587,15 @@ export const TOOLS = {
     name: 'preferences_manage',
     title: 'Read preferences / manage food aliases',
     description:
-      'Read profile/preferences and food aliases (profile:read); set allow-listed nutrition display keys (nutrition:write, Tier 1); propose a food alias (Tier 3 via MCP: Inbox proposal; Tier 1 for the in-app agent after an explicit "remember that…").',
+      'Read profile/preferences and food aliases (profile:read); set allow-listed nutrition display keys (nutrition:write, Tier 1); set the daily water target hydration.target_ml (nutrition:write) or the default rest timer training.rest_timer_default_s (training:write), both Tier 2 with a before/after confirmation; propose a food alias (Tier 3 via MCP: Inbox proposal; Tier 1 for the in-app agent after an explicit "remember that…").',
     input: PreferencesManageInput,
     output: PreferencesManageOutput,
     requiredScopes: ['profile:read'],
-    scopesFor: (input) => (input.action === 'get' || input.action === 'list_aliases' ? ['profile:read'] : ['nutrition:write']),
+    scopesFor: (input) => {
+      if (input.action === 'get' || input.action === 'list_aliases') return ['profile:read'];
+      if (input.action === 'set' && isConfirmedPreferenceKey(input.key)) return [PREFERENCE_BOUNDS[input.key].scope];
+      return ['nutrition:write'];
+    },
     annotations: {
       title: 'Read preferences / manage food aliases',
       readOnlyHint: false,
@@ -1478,7 +1605,7 @@ export const TOOLS = {
     },
     baseTier: (input, ctx) => {
       if (input.action === 'get' || input.action === 'list_aliases') return 0;
-      if (input.action === 'set') return 1;
+      if (input.action === 'set') return isConfirmedPreferenceKey(input.key) ? 2 : 1;
       return ctx.channel === 'mcp' ? 3 : 1;
     },
     isDestructive: never,
@@ -1518,7 +1645,7 @@ export const TOOLS = {
   training_program_manage: defineTool({
     name: 'training_program_manage',
     title: 'Manage workout programs',
-    description: 'List or inspect workout routines and starter presets. Install, create, edit, duplicate, activate, advance or archive a routine. Planned exercises can identify variants by ID or name. Archiving requires confirmation.',
+    description: TRAINING_PROGRAM_MANAGE_DESCRIPTION,
     input: TrainingProgramManageInput,
     output: TrainingProgramManageOutput,
     requiredScopes: [],

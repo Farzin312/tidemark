@@ -7,10 +7,13 @@ import './globals.css';
 /** Sans + display: one crisp upright grotesque for headings, navigation, forms and dense UI. */
 const geist = Geist({ subsets: ['latin'], variable: '--font-geist', display: 'swap' });
 
-/** Mono: tabular numerals for every kcal, gram, kg/lb, e1RM, pace, bpm, token and cost. */
+/** Mono: tabular numerals (`.num`, plain zero) for dense tables, timestamps, tokens, costs and metadata. */
 const geistMono = Geist_Mono({ subsets: ['latin'], variable: '--font-geist-mono', display: 'swap' });
 
-/** Kinetic: condensed display for the rest countdown, plate loads and PR bursts. */
+/**
+ * Condensed athletic readouts (`.kin`): Today's hero dial numeral, the rest countdown, the elapsed clock and PR
+ * callouts. The dial puts it to work on `/`, so the face is loaded with the first screen rather than sitting unused.
+ */
 const barlow = Barlow_Condensed({ subsets: ['latin'], weight: ['600', '700'], variable: '--font-barlow', display: 'swap' });
 
 export const metadata: Metadata = {
@@ -36,7 +39,7 @@ export const viewport: Viewport = {
   /* Media-aware so the browser chrome matches before JS runs; the boot script then pins it to the saved theme. */
   themeColor: [
     { media: '(prefers-color-scheme: light)', color: '#f7f5f0' },
-    { media: '(prefers-color-scheme: dark)', color: '#141311' },
+    { media: '(prefers-color-scheme: dark)', color: '#121210' },
   ],
 };
 

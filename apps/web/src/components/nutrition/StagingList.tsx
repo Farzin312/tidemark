@@ -7,6 +7,7 @@ import { api, errorMessage, notifyDataChanged, type FoodSearchResult, type UndoA
 import { ESTIMATED_TIP, isEstimatedFood } from '../../lib/client/foods';
 import { fmt, SLOT_LABEL, toNumber } from '../../lib/client/format';
 import { estimateFor, gramsFor, macrosFor, rowsToMeals, selectedFood, sumMacros, type MacroLine, type StagedRow } from '../../lib/client/staging';
+import { energyValue, kcalToDisplay, useUnits } from '../../lib/client/units';
 import { CONFIDENCE_CHIP, CONFIDENCE_LABEL } from '../../lib/client/vision';
 import { Num } from '../ui/Num';
 import { cx, InlineError } from '../ui/kit';
@@ -52,6 +53,7 @@ export function StagingList({
   compact?: boolean;
   autoMatch?: boolean;
 }) {
+  const units = useUnits();
   const [rows, setRows] = useState<StagedRow[]>(initialRows);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -164,7 +166,7 @@ export function StagingList({
     <div>
       <ul className="divide-y divide-line border-y border-line">
         {computed.map(({ row: r, food, grams, macros, photo, fromPhoto }) => (
-          <li key={r.id} className={cx('py-3 transition-opacity duration-150', !r.checked && 'opacity-50')}>
+          <li key={r.id} className="py-3">
             <div className="flex items-start gap-2.5">
               <input
                 type="checkbox"
@@ -307,7 +309,7 @@ export function StagingList({
                     <Num value={grams.grams} decimals={0} unit="g" estimated={grams.estimated} why={grams.note ?? undefined} unknownTip={grams.note ?? undefined} />
                   </span>
                   <span className="font-semibold text-ink">
-                    <Num value={macros.energy_kcal} unit="kcal" estimated={fromPhoto} why={fromPhoto ? 'Estimated from the photo — recomputed from the matched food on commit' : undefined} />
+                    <Num value={energyValue(macros.energy_kcal, units)} unit={units.energy_unit} estimated={fromPhoto} why={fromPhoto ? 'Estimated from the photo — recomputed from the matched food on commit' : undefined} />
                   </span>
                   {!compact ? (
                     <>
@@ -324,7 +326,7 @@ export function StagingList({
                   ) : null}
                   {photo?.kcal_range ? (
                     <span className="text-ink-3" data-tip="The model's plausible range for this item">
-                      photo <span className="num">~{fmt(photo.kcal_range[0])}–{fmt(photo.kcal_range[1])}</span> kcal
+                      photo <span className="num">~{fmt(kcalToDisplay(photo.kcal_range[0], units.energy_unit))}–{fmt(kcalToDisplay(photo.kcal_range[1], units.energy_unit))}</span> {units.energy_unit}
                     </span>
                   ) : null}
                 </div>
@@ -364,7 +366,7 @@ export function StagingList({
         <div className="flex items-baseline justify-between gap-3">
           <span className="eyebrow">Subtotal · {checked.length} selected</span>
           <span className="text-[22px] font-semibold text-ink">
-            <Num value={sum.totals.energy_kcal} unit="kcal" partial={{ known: sum.known.energy_kcal, total: sum.count }} />
+            <Num value={energyValue(sum.totals.energy_kcal, units)} unit={units.energy_unit} partial={{ known: sum.known.energy_kcal, total: sum.count }} />
           </span>
         </div>
         <div className="mt-1.5 grid grid-cols-3 gap-3 text-[13px] text-ink-2">
@@ -452,7 +454,7 @@ export function SourceChip({ food }: { food: Pick<FoodSearchResult, 'source' | '
   return (
     <span className="chip" data-tip={`${VERIFICATION_LABEL[food.verification]} · ${coverage}`}>
       {label}
-      <span className="num opacity-70">{pct}%</span>
+      <span className="num">{pct}%</span>
     </span>
   );
 }

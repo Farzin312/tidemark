@@ -80,7 +80,7 @@ export function DateStepper({ date, onChange, today: todayProp, markersByDate, o
             aria-controls={open ? popoverId : undefined}
             aria-label={`${fmtDate(date, { year: true })}. Choose a date`}
             onClick={() => setOpen((v) => !v)}
-            className="num flex h-full items-center whitespace-nowrap rounded-full px-1.5 text-[13px] font-semibold text-ink transition-colors duration-150 hover:text-accent-ink"
+            className="num flex min-h-11 md:min-h-10 items-center whitespace-nowrap rounded-full px-1.5 text-[13px] font-semibold text-ink transition-colors duration-150 hover:text-accent-ink"
           >
             {fmtDate(date)}
           </button>
@@ -114,7 +114,7 @@ export function DateStepper({ date, onChange, today: todayProp, markersByDate, o
   );
 }
 
-const POPOVER_WIDTH = 304;
+const POPOVER_WIDTH = 336;
 
 /**
  * The month grid under the stepper. One tab stop (roving `tabIndex`): arrows move by day and week, Home / End
@@ -218,7 +218,7 @@ function CalendarPopover({
   const nextBlocked = max !== null && `${addMonths(month, 1)}-01` > max;
   // The roving stop must be a rendered, enabled day; fall back to the month's first selectable day.
   const tabStop = days.includes(cursor) ? cursor : `${month}-01`;
-  const nav = 'grid h-9 w-9 place-items-center rounded-full text-ink-2 transition-colors duration-150 hover:bg-surface hover:text-ink disabled:opacity-35 disabled:hover:bg-transparent';
+  const nav = 'grid h-11 w-11 place-items-center md:h-9 md:w-9 rounded-full text-ink-2 transition-colors duration-150 hover:bg-surface hover:text-ink disabled:opacity-35 disabled:hover:bg-transparent';
 
   return (
     <div
@@ -268,7 +268,7 @@ function CalendarPopover({
                     aria-pressed={selected}
                     onClick={() => onPick(day)}
                     className={cx(
-                      'relative grid h-10 w-10 place-items-center rounded-full text-[13px] transition-colors duration-150 disabled:cursor-default disabled:opacity-30',
+                      'relative grid h-11 w-full max-w-11 md:h-10 md:w-10 place-items-center rounded-full text-[13px] transition-colors duration-150 disabled:cursor-default disabled:opacity-30',
                       selected ? 'bg-ink font-semibold text-bg' : cx('hover:bg-surface', inMonth ? 'text-ink' : 'text-ink-3'),
                       isToday && !selected && 'font-semibold text-accent-ink ring-1 ring-inset ring-accent',
                     )}

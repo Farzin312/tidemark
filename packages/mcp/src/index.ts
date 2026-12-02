@@ -8,3 +8,4 @@ export { InMemoryOAuthStore, InMemoryRateLimiter } from './oauth/memory-store';
 export * from './tools/catalog';
 export * from './server';
 export * from './http-handler';
+export * from './web-links';

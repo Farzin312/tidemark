@@ -610,25 +610,42 @@ export const CommandToolCallDto = z.strictObject({
   error_code: z.string().nullable(),
 });
 
+const PendingConfirmationDto = z.strictObject({
+  tool_invocation_id: Uuid,
+  tool_name: ToolNameSchema,
+  risk_tier: z.union([z.literal(1), z.literal(2)]),
+  expires_at: Instant,
+  preview: GenericObject,
+});
+
 export const CommandResultDto = z.strictObject({
   run_id: Uuid.nullable(),
   status: z.enum(['running', 'awaiting_confirmation', 'awaiting_clarification', 'completed', 'failed', 'cancelled', 'timed_out']),
   message: z.string().describe('Grounded summary (Markdown subset; no HTML, images or auto-links).'),
   mode: z.enum(['agent', 'offline_grammar', 'manual_form']),
   tool_calls: z.array(CommandToolCallDto),
-  pending_confirmation: z
-    .strictObject({
-      tool_invocation_id: Uuid,
-      tool_name: ToolNameSchema,
-      risk_tier: z.union([z.literal(1), z.literal(2)]),
-      expires_at: Instant,
-      preview: GenericObject,
-    })
-    .nullable(),
+  pending_confirmation: PendingConfirmationDto.nullable(),
+  /** Optional ordered queue of all Tier-2 confirmations awaiting approval in one multi-clause turn. */
+  pending_confirmations: z.array(PendingConfirmationDto).optional(),
   clarification: z
     .strictObject({ question: z.string(), options: z.array(z.string()).max(5), item_index: z.number().int().nullable() })
     .nullable(),
-  proposals: z.array(z.strictObject({ id: Uuid, kind: z.string(), approve_url: z.string() })),
+  proposals: z.array(
+    z.strictObject({
+      id: Uuid,
+      kind: z.string(),
+      approve_url: z.string(),
+      /** Short card heading, e.g. "Update calorie goal?". */
+      title: z.string().optional(),
+      /** One-line human summary of the change. */
+      summary: z.string().optional(),
+      /** Before → after comparison (goal deltas, deleted totals, preference diff). */
+      comparison: GenericObject.optional(),
+      safety_notes: z.array(z.string()).optional(),
+      /** Pending `tool_invocations` row; approve/decline inline via `POST /api/v1/command/confirm`. */
+      tool_invocation_id: Uuid.optional(),
+    }),
+  ),
   undo: UndoRef.nullable(),
   parsed_intent: GenericObject.nullable().describe('Prefill for the manual form when validation repair fails.'),
   cost: z

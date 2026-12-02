@@ -98,6 +98,29 @@ export interface UsdaSearchHit {
   dataType: string;
   brandOwner: string | null;
   gtinUpc: string | null;
+  /** Per-100 g macros reported inline by `/foods/search` (null = not reported; never coerced to 0). */
+  per100g?: Pick<CoreNutrients, 'energy_kcal' | 'protein_g' | 'carbohydrate_g' | 'fat_g'>;
+}
+
+const SEARCH_MACROS: [string, 'protein_g' | 'carbohydrate_g' | 'fat_g'][] = [['203', 'protein_g'], ['205', 'carbohydrate_g'], ['204', 'fat_g']];
+
+function searchHitMacros(f: FdcFood): NonNullable<UsdaSearchHit['per100g']> {
+  const byNumber = new Map<string, number | null>();
+  for (const e of f.foodNutrients ?? []) {
+    const n = nutrientNumber(e);
+    if (n && !byNumber.has(n)) byNumber.set(n, toNutrientNumber(e.amount ?? e.value));
+  }
+  const out: NonNullable<UsdaSearchHit['per100g']> = { energy_kcal: null, protein_g: null, carbohydrate_g: null, fat_g: null };
+  for (const [num] of ENERGY_NUMBERS) {
+    const v = byNumber.get(num);
+    if (v !== undefined && v !== null) {
+      out.energy_kcal = v;
+      break;
+    }
+  }
+  for (const [num, key] of SEARCH_MACROS) out[key] = byNumber.get(num) ?? null;
+  const checked = enforcePlausibility({ ...emptyCore(), ...out }, 'analytical').core;
+  return { energy_kcal: checked.energy_kcal, protein_g: checked.protein_g, carbohydrate_g: checked.carbohydrate_g, fat_g: checked.fat_g };
 }
 
 export interface UsdaClientOptions {
@@ -144,8 +167,9 @@ export class UsdaFdcClient {
       fdcId: f.fdcId,
       description: sanitizeFoodText(f.description, { field: 'name' }),
       dataType: String(f.dataType ?? ''),
-      brandOwner: sanitizeOptionalFoodText(f.brandOwner, { field: 'brand' }),
+      brandOwner: sanitizeOptionalFoodText(f.brandOwner ?? f.brandName, { field: 'brand' }),
       gtinUpc: normalizeGtin(f.gtinUpc),
+      per100g: searchHitMacros(f),
     }));
   }
 

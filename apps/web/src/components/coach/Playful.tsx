@@ -5,6 +5,7 @@ import { useMemo, useState } from 'react';
 import { api } from '../../lib/client/api';
 import { fmt, uuid } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
+import { displayToKg, formatVolume, useUnits, weightDeltaUnit, weightDeltaValue } from '../../lib/client/units';
 import { parseRoutine } from '../../lib/client/training-math';
 import { Num } from '../ui/Num';
 import { LoadError, Segmented, Skeleton } from '../ui/kit';
@@ -52,6 +53,7 @@ function pickMoves(focus: Exclude<Focus, 'auto'>, least: string[], shuffle: numb
 /** "Build a 20m finisher": a short conditioning block biased toward what this week has trained least. */
 export function Finisher({ seed }: { seed: string }) {
   const coach = useCoach();
+  const units = useUnits();
   const overview = useApi('training-overview', (s) => api.training.overview(s));
   const seedMinutes = Number(/\d+/.exec(seed)?.[0] ?? 20);
   const [minutes, setMinutes] = useState<'10' | '15' | '20'>(seedMinutes <= 10 ? '10' : seedMinutes <= 15 ? '15' : '20');
@@ -82,11 +84,12 @@ export function Finisher({ seed }: { seed: string }) {
   const stage = () => {
     const sets = rounds ?? 4;
     const text = moves.map((m) => `${m.name.replace(/\s*\(.*\)/, '')} ${sets}x${m.reps}`).join('\n');
+    coach.append({ id: uuid(), kind: 'user', mode: 'strength', via: 'text', text: 'Preview this finisher as sets' });
     coach.append({ id: uuid(), kind: 'sets', lines: parseRoutine(text) });
   };
 
   return (
-    <Frame kicker="Strength" title={`${minutes}-minute finisher`}>
+    <Frame title={`${minutes}-minute finisher`}>
       <div className="space-y-2.5">
         <Segmented size="sm" label="Length" value={minutes} onChange={setMinutes} options={[{ value: '10', label: '10 min' }, { value: '15', label: '15 min' }, { value: '20', label: '20 min' }]} />
         <Segmented size="sm" label="Format" value={style} onChange={setStyle} options={[{ value: 'emom', label: 'EMOM', tip: 'Every minute on the minute' }, { value: 'amrap', label: 'AMRAP', tip: 'As many rounds as possible' }, { value: 'intervals', label: '40 / 20', tip: '40 s work, 20 s rest' }]} />
@@ -132,10 +135,10 @@ export function Finisher({ seed }: { seed: string }) {
           <li key={m.name} className="flex items-center gap-3 px-3 py-2.5">
             <span className="num w-4 shrink-0 text-[11.5px] text-ink-3">{i + 1}</span>
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-[13.5px] font-semibold text-ink">{m.name}</span>
+              <span className="block truncate text-[13.5px] font-semibold text-ink">{m.name === 'Farmer carry (metres)' ? 'Farmer carry' : m.name}</span>
               <span className="block truncate text-[11px] capitalize text-ink-3">{m.hits.join(' · ')}</span>
             </span>
-            <span className="num shrink-0 text-[14px] font-medium text-ink">{style === 'intervals' ? '40 s' : `× ${m.reps}`}</span>
+            <span className="num shrink-0 text-[14px] font-medium text-ink">{style === 'intervals' ? '40 s' : m.name === 'Farmer carry (metres)' ? (units.distance_unit === 'mi' ? '44 yd' : '40 m') : `× ${m.reps}`}</span>
           </li>
         ))}
       </ol>
@@ -158,6 +161,7 @@ type Mood = 'hype' | 'roast';
 
 /** Playful weekly read-out built only from the user's own numbers. The roast teases the data, never the person. */
 export function WeekRecap({ seed }: { seed: string }) {
+  const units = useUnits();
   const [mood, setMood] = useState<Mood>(seed === 'roast' ? 'roast' : 'hype');
   const week = useApi('progress:7', (s) => api.progress.overview(7, s));
   const w = week.data;
@@ -168,12 +172,13 @@ export function WeekRecap({ seed }: { seed: string }) {
     const t = w.training;
     const n = w.nutrition;
     const logged = n.days_complete + n.days_partial;
-    const rate = w.weight.rate_per_week?.value ?? null;
+    const reportedRate = w.weight.rate_per_week?.value;
+    const rateKg = reportedRate == null ? null : displayToKg(reportedRate, w.weight.unit === 'lb' ? 'lb' : 'kg');
     const weighIns = w.weight.observations.length;
     const pianos = t.total_volume_kg / 480;
     if (mood === 'hype') {
       if (t.sessions_completed > 0) out.push(`${fmt(t.sessions_completed)} session${t.sessions_completed === 1 ? '' : 's'} and ${fmt(t.total_sets)} sets. You showed up, repeatedly, on purpose.`);
-      if (t.total_volume_kg > 0) out.push(`${fmt(t.total_volume_kg)} kg moved — about ${fmt(pianos, 1)} grand piano${pianos >= 1.5 ? 's' : ''}, lifted in instalments.`);
+      if (t.total_volume_kg > 0) out.push(`${formatVolume(t.total_volume_kg, units)} moved — about ${fmt(pianos, 1)} grand piano${pianos >= 1.5 ? 's' : ''}, lifted in instalments.`);
       if (t.prs.length > 0) out.push(`${fmt(t.prs.length)} personal record${t.prs.length === 1 ? '' : 's'}. The old you just got out-lifted.`);
       if (logged > 0) out.push(`${fmt(logged)} of ${fmt(n.days_in_range)} days in the diary. That's the data that makes every estimate here sharper.`);
       if (n.target_adherence_pct !== null) out.push(`${fmt(n.target_adherence_pct)}% on target. Consistency, not perfection — and you have it.`);
@@ -187,14 +192,14 @@ export function WeekRecap({ seed }: { seed: string }) {
       if (blank > 0) out.push(`${fmt(blank)} day${blank === 1 ? '' : 's'} with no diary. Not zero calories — just a mystery novel with the pages missing.`);
       if (n.target_adherence_pct !== null && n.target_adherence_pct < 70) out.push(`${fmt(n.target_adherence_pct)}% on target. The targets are being treated as loose suggestions.`);
       if (weighIns < 3) out.push(`${fmt(weighIns)} weigh-in${weighIns === 1 ? '' : 's'}. The trend line is doing its best with almost nothing to go on.`);
-      if (rate !== null && Math.abs(rate) < 0.05) out.push('Trend weight moved 0.0 kg/week. Impressively, suspiciously stable.');
+      if (rateKg !== null && Math.abs(rateKg) < 0.05) out.push(`Trend weight moved ${fmt(weightDeltaValue(rateKg, units)!, 2)} ${weightDeltaUnit(units)}/wk. Impressively, suspiciously stable.`);
       if (out.length === 0) out.push("Sessions done, diary kept, scale consulted. There's nothing here to roast — annoying, frankly.");
     }
     return out;
-  }, [w, mood]);
+  }, [w, mood, units]);
 
   return (
-    <Frame kicker="Last 7 days" title={mood === 'hype' ? 'Hype reel' : 'Gentle roast'}>
+    <Frame title={mood === 'hype' ? 'Hype reel' : 'Gentle roast'}>
       <Segmented
         size="sm"
         label="Mood"

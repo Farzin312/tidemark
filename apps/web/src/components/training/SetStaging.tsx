@@ -7,6 +7,7 @@ import { api, errorMessage, isQueued, notifyDataChanged, type ExerciseSearchResu
 import { fmtTrim, toNumber, uuid } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
 import { e1rm, LOAD_MODE_LABEL, toKg, type RoutineLine } from '../../lib/client/training-math';
+import { kgToDisplay, useUnits } from '../../lib/client/units';
 import { Num } from '../ui/Num';
 import { cx, InlineError, QueuedChip } from '../ui/kit';
 
@@ -41,6 +42,7 @@ export function SetStaging({
   sessionId?: string | null;
   onCommitted?: (count: number) => void;
 }) {
+  const loadUnit = useUnits().load_unit;
   const overview = useApi(sessionId === undefined ? 'training-overview' : null, (signal) => api.training.overview(signal));
   const [startedId, setStartedId] = useState<string | null>(null);
   const activeId = startedId ?? sessionId ?? overview.data?.active_session?.id ?? null;
@@ -225,7 +227,7 @@ export function SetStaging({
                     ) : null}
                     {est !== null ? (
                       <span className="text-[12px] text-ink-3">
-                        e1RM <Num value={est} decimals={1} unit="kg" estimated why="Epley estimate from load × reps" />
+                        e1RM <Num value={kgToDisplay(est, loadUnit)} decimals={1} unit={loadUnit} estimated why="Epley estimate from load × reps" />
                       </span>
                     ) : null}
                   </div>
@@ -251,7 +253,7 @@ export function SetStaging({
       ) : overview.loading && sessionId === undefined ? (
         <p className="mt-3 text-[12.5px] text-ink-3">Looking for an active session…</p>
       ) : (
-        <div className="mt-3 rounded-xl border border-dashed border-line-strong px-4 py-3">
+        <div className="mt-3 border-l-2 border-line-strong pl-3">
           <p className="text-[13px] text-ink-2">
             {overview.error ? `Couldn't check for an active session (${errorMessage(overview.error)}).` : 'No active workout session.'}
           </p>

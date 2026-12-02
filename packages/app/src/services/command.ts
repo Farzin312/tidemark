@@ -28,9 +28,11 @@ import {
   TOOL_NAMES,
   TOOLS,
   DEFAULT_POLICY_FACTS,
+  UNDO_TOOLS,
   type CommandResultDto,
   type MealSlot,
   type PrepState,
+  type PreferenceUndoRef,
   type ToolName,
   type UndoRef,
 } from '@cadence/contracts';
@@ -44,7 +46,7 @@ import { getStreaks } from './streaks';
 import type { AppUndoRef } from './daily-log';
 import { modelFetch, resolveConnection, defaultChatConnectionId } from './models';
 import { reviseMeal, type MealChange } from './nutrition';
-import { decideInvocation, runTool } from './tools';
+import { decideInvocation, proposalCard, runTool } from './tools';
 
 import { listProgramPresets } from './programs';
 import { getActiveProgram } from './training';
@@ -96,7 +98,11 @@ export interface StagedItem {
   grams: number | null;
   energy_kcal: number | null;
   protein_g: number | null;
-  candidates: { food_id: string; name: string; preparation_state: PrepState }[];
+  /** Wave 2A match precision: resolved rows are exact/strong; others explain what is missing. */
+  match_quality?: 'exact' | 'strong' | 'generic_fallback' | 'ambiguous' | 'unresolved';
+  missing_brand_or_product?: boolean;
+  substitute_reason?: string;
+  candidates: { food_id: string; name: string; preparation_state: PrepState; match_quality?: 'exact' | 'strong' | 'generic_fallback' | 'ambiguous'; substitute_reason?: string }[];
 }
 
 export interface CoachCard {
@@ -113,8 +119,8 @@ export interface CoachReceipt {
   clause: string;
   status: 'committed' | 'staged' | 'needs_confirmation' | 'needs_clarification' | 'failed';
   summary: string;
-  /** Individual undo refs for this clause (contracts tools or app-level `hydration_remove` / `daily_metric_restore`). */
-  undo: (UndoRef | AppUndoRef)[];
+  /** Individual undo refs for this clause (contracts tools or app-level `hydration_remove` / `daily_metric_restore` / `preference_restore`). */
+  undo: CoachUndoRef[];
   error_code?: string;
   data?: Record<string, unknown>;
 }
@@ -128,6 +134,14 @@ export interface StagedAction {
   payload: Record<string, unknown>;
 }
 
+/** Any undo ref the coach can hand back; all of them are redeemable at `POST /api/v1/undo`. */
+export type CoachUndoRef = UndoRef | AppUndoRef | PreferenceUndoRef;
+
+/** Only contract-level tool undo refs fit `CommandResultDto.undo`; app-level ones travel in receipts / `undo_all`. */
+export function isContractUndo(u: unknown): u is UndoRef {
+  return typeof u === 'object' && u !== null && (UNDO_TOOLS as readonly string[]).includes(String((u as { tool?: unknown }).tool));
+}
+
 export type CommandResponse = CommandResultDto & {
   provider_mode: 'byom' | 'offline';
   coach_mode: CoachMode;
@@ -136,7 +150,7 @@ export type CommandResponse = CommandResultDto & {
   coach_cards?: CoachCard[];
   receipts?: CoachReceipt[];
   /** Every undo ref produced by this command, in clause order. */
-  undo_all?: (UndoRef | AppUndoRef)[];
+  undo_all?: CoachUndoRef[];
   reply?: string;
 };
 
@@ -277,16 +291,33 @@ export async function confirmCommand(deps: CommandDeps, ctx: ActorContext, input
       return res;
     }
     const out = await decideInvocation(deps, tx, ctx, inv.id, input.decision);
-    res.message = out.status === 'committed' ? `Done: ${toolName.replace(/_/g, ' ')}.` : 'Cancelled. Nothing was changed.';
+    res.message = out.status === 'committed' ? confirmedMessage(toolName, out.result) : 'Cancelled. Nothing was changed.';
     res.tool_calls.push({ tool_invocation_id: inv.id, tool_name: toolName, status: out.status, risk_tier: Math.min(3, Math.max(0, inv.risk_tier)) as 0 | 1 | 2 | 3, summary: res.message, error_code: null });
-    const undo = (out.result as { undo?: UndoRef } | null)?.undo;
-    if (undo) res.undo = undo;
+    const undo = (out.result as { undo?: unknown } | null)?.undo;
+    if (isContractUndo(undo)) res.undo = undo;
+    else if (undo && typeof undo === 'object') res.undo_all = [undo as CoachUndoRef];
     if (inv.agent_run_id && out.status === 'committed') {
       await tx.query(`UPDATE agent_runs SET status = 'completed', finished_at = coalesce(finished_at, now()) WHERE id = $1 AND user_id = $2 AND status = 'awaiting_confirmation'`, [inv.agent_run_id, tx.userId]);
     }
     res.reply = res.message;
     return res;
   });
+}
+
+/** Human confirmation line for an approved pending change. */
+function confirmedMessage(toolName: ToolName, result: Record<string, unknown> | null): string {
+  const r = result ?? {};
+  if (toolName === 'preferences_manage' && typeof r.key === 'string') {
+    const unit = typeof r.unit === 'string' ? ` ${r.unit}` : '';
+    const label = typeof r.label === 'string' ? r.label : r.key;
+    const before = r.before === null || r.before === undefined ? '—' : `${String(r.before)}${unit}`;
+    return `Saved: ${label} ${before} → ${String(r.after)}${unit}.`;
+  }
+  if (toolName === 'goals_propose_update' && typeof r.goal_id === 'string') {
+    const kind = (r.goal as { kind?: string } | undefined)?.kind;
+    return `Goal approved${kind ? `: ${kind.replace(/_/g, ' ')}` : ''}. It is now active.`;
+  }
+  return `Done: ${toolName.replace(/_/g, ' ')}.`;
 }
 
 // ─────────────────────────────────────────── BYOM planner
@@ -326,7 +357,7 @@ async function runHybrid(deps: CommandDeps, ctx: ActorContext, input: CommandInp
 const MODE_HINTS: Record<CoachMode, string> = {
   quick_log: 'Mode: quick logging. Be terse; log exactly what the user said; confirm with one short line.',
   nutritionist: 'Mode: nutritionist. Explain macro trade-offs briefly, grounded only in tool results. Not medical advice.',
-  strength: 'Mode: strength coach. Use workout tools for sets, loads and progression. Use training_program_manage to inspect or manage routines and install starter presets by ID.',
+  strength: 'Mode: strength coach. Use workout tools for sets, loads and progression. Use training_program_manage to inspect or manage routines, install starter presets by ID, skip the next workout (advance) or push it later (defer with defer_days). Use workouts_query get for plan adherence.',
   analyst: 'Mode: analyst. Use progress_summary and body_metrics_trends; label estimates; no causal claims.',
   meal_prep: 'Mode: meal prep. Help plan batch meals and portions; prefer recipes and preview-before-commit.',
 };
@@ -377,6 +408,7 @@ async function runByom(deps: CommandDeps, ctx: ActorContext, input: CommandInput
     timezone: setup.profile.timezone,
     units: { body_weight: setup.profile.bodyWeightUnit === 'lb' ? ('lb' as const) : ('kg' as const), load: setup.profile.loadUnit, energy: setup.profile.energyUnit },
     autoExecuteTier1: autoTier1,
+    appUrl: deps.config.publicUrl,
   };
   const systemPrompt = [
     buildSystemPrompt(context, registry, setup.capabilities.tools === false),
@@ -421,7 +453,7 @@ async function runByom(deps: CommandDeps, ctx: ActorContext, input: CommandInput
   res.message = result.summary ?? result.clarification?.question ?? result.errorMessage ?? (result.status === 'awaiting_confirmation' ? 'Please review and confirm.' : 'Done.');
   res.reply = res.message;
   for (const inv of result.invocations) {
-    const data = (inv.result ?? {}) as { tool_invocation_id?: string; undo?: UndoRef; approve_url?: string; proposal_id?: string; expires_at?: string };
+    const data = (inv.result ?? {}) as { tool_invocation_id?: string; undo?: CoachUndoRef; approve_url?: string; proposal_id?: string; expires_at?: string };
     if (!TOOL_NAMES.includes(inv.toolName as ToolName)) continue;
     res.tool_calls.push({
       tool_invocation_id: typeof data.tool_invocation_id === 'string' ? data.tool_invocation_id : null,
@@ -431,7 +463,7 @@ async function runByom(deps: CommandDeps, ctx: ActorContext, input: CommandInput
       summary: inv.error ? `${inv.error.code}: ${inv.error.message}` : inv.toolName.replace(/_/g, ' '),
       error_code: inv.error?.code ?? null,
     });
-    if (data.undo) res.undo = data.undo;
+    if (isContractUndo(data.undo)) res.undo = data.undo;
     res.receipts = [
       ...(res.receipts ?? []),
       {
@@ -445,20 +477,28 @@ async function runByom(deps: CommandDeps, ctx: ActorContext, input: CommandInput
       },
     ];
     if (data.undo) res.undo_all = [...(res.undo_all ?? []), data.undo];
-    if (inv.status === 'proposal_created' && data.approve_url && data.proposal_id) res.proposals.push({ id: data.proposal_id, kind: inv.toolName, approve_url: data.approve_url });
+    if (inv.status === 'proposal_created') {
+      const args = (inv.args && typeof inv.args === 'object' ? inv.args : {}) as Record<string, unknown>;
+      const card = proposalCard(inv.toolName as ToolName, args, data as Record<string, unknown>, typeof data.tool_invocation_id === 'string' ? data.tool_invocation_id : null);
+      if (card) res.proposals.push(card);
+    }
   }
-  const pending = result.pendingConfirmations[0];
-  if (pending) {
+  const allPendings: NonNullable<CommandResultDto['pending_confirmation']>[] = [];
+  for (const pending of result.pendingConfirmations) {
     const data = (pending.result ?? {}) as { tool_invocation_id?: string; expires_at?: string };
     if (data.tool_invocation_id) {
-      res.pending_confirmation = {
+      allPendings.push({
         tool_invocation_id: data.tool_invocation_id,
         tool_name: pending.toolName as ToolName,
         risk_tier: pending.effectiveTier === 1 ? 1 : 2,
         expires_at: data.expires_at ?? new Date(now.getTime() + 15 * 60_000).toISOString(),
         preview: (pending.result ?? {}) as Record<string, unknown>,
-      };
+      });
     }
+  }
+  if (allPendings.length) {
+    res.pending_confirmation = allPendings[0]!;
+    res.pending_confirmations = allPendings;
   }
   if (result.clarification) res.clarification = { question: result.clarification.question, options: result.clarification.options.slice(0, 5), item_index: result.clarification.itemIndex ?? null };
   if (result.failedIntent) res.parsed_intent = { tool: result.failedIntent.toolName, args: result.failedIntent.args as Record<string, unknown> };

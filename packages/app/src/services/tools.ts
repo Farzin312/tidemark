@@ -13,13 +13,16 @@ import {
   ExerciseVariantInput,
   RecipeInput,
   effectiveTier,
+  isConfirmedPreferenceKey,
   isToolName,
+  PREFERENCE_BOUNDS,
   parseToolInput,
   requiredScopesFor,
   tierDisposition,
   TOOLS,
   type NutrientTotals,
   type PolicyFacts,
+  type PreferenceUndoRef,
   type RiskTier,
   type ToolInput,
   type ToolName,
@@ -27,11 +30,13 @@ import {
   type WorkoutTemplateDto,
 } from '@cadence/contracts';
 import type { UserTx } from '@cadence/db';
+import { webUrl } from '@cadence/mcp';
 import type { ActorContext, AppDeps, InvocationInsert } from '../core';
 import {
   approveUrl,
   audit,
   findInvocationByToken,
+  getPreferenceValue,
   getProfileInfo,
   inputHash,
   insertInvocation,
@@ -54,7 +59,7 @@ import { getStreaks } from './streaks';
 import { deleteCardio, getCardioOverview, logCardio } from './cardio';
 import { aggregateTotals, loadMealEntries, sourceRefFromSnapshot } from './food-core';
 import { archiveCustomFood, createCustomFood, foodDetail, listCustomFoods, listFoodAliases, recentFoods, searchFoods, updateCustomFood, upsertFoodAlias } from './foods';
-import { createGoal, getGoalOverview } from './goals';
+import { createGoal, decideGoal, getGoalOverview } from './goals';
 import {
   createMealFromPrepared,
   dryRun,
@@ -71,7 +76,7 @@ import { installProgramPreset, listProgramPresets } from './programs';
 import { archiveRecipe, createRecipe, getRecipe, listRecipes, updateRecipe } from './recipes';
 import {
   archiveTemplate, createCustomExercise, createExerciseVariant, createTemplate, deleteSets, duplicateTemplate,
-  exerciseHistory, finishWorkout, getActiveProgram, getActiveWorkout, getExercise, getSession, getTemplate, getTrainingOverview,
+  exerciseHistory, finishWorkout, getActiveProgram, getActiveWorkout, getExercise, getSession, getTemplate, getTrainingOverview, getWorkoutAdherence,
   listTemplates, listWorkoutSessions, lockWorkoutTemplates, logSets, nextPlanned, searchExercises, startWorkout,
   TemplateInput, updateCustomExercise, updateTemplate, withTemplateUndo,
 } from './training';
@@ -157,10 +162,18 @@ export async function runTool(deps: AppDeps, ctx: ActorContext, name: string, ra
       const res = await searchFoods(deps, ctx, { q: i.query, barcode: i.barcode, preparation_state: i.preparation_state, limit: i.limit, sources: i.sources });
       const data = {
         results: res.results.map(({ recipe_id: _r, is_owned_by_user: _o, default_portion_grams: _g, ...hit }) => hit),
+        ...(res.matches ? { matches: res.matches } : {}),
+        ...(res.match_quality ? { match_quality: res.match_quality } : {}),
+        ...(res.external_candidates?.length ? { external_candidates: res.external_candidates } : {}),
+        ...(res.offline ? { offline: true } : {}),
         warnings: res.warnings,
       };
       const invocationId = await deps.db.withUserTransaction(ctx.userId, (tx) =>
-        insertInvocation(tx, ctx, { toolName: name, riskTier: 0, status: 'executed', input, output: { count: data.results.length }, scopesUsed: ['nutrition:read'] }),
+        insertInvocation(tx, ctx, {
+          toolName: name, riskTier: 0, status: 'executed', input,
+          output: { count: data.results.length, match_quality: res.match_quality ?? null, external_count: res.external_candidates?.length ?? 0 },
+          scopesUsed: ['nutrition:read'],
+        }),
       );
       return { ok: true, status: 'executed', tier: 0, data, invocationId, untrusted: isUntrusted(data) };
     }
@@ -289,8 +302,10 @@ async function dispatchInTx(deps: AppDeps, tx: UserTx, ctx: ActorContext, now: D
 
   // Tier 3: proposal only.
   if (name === 'goals_propose_update') {
-    const out = await commitTool(deps, tx, ctx, now, name, input, opts, null);
-    const id = await insertInvocation(tx, ctx, { toolName: name, riskTier: 3, status: 'proposal_created', input: core, output: out.data, scopesUsed });
+    // Insert first so the goal row links back (goals.proposal_tool_invocation_id) and an inline approve can decide it.
+    const id = await insertInvocation(tx, ctx, { toolName: name, riskTier: 3, status: 'proposal_created', input: core, scopesUsed });
+    const out = await commitTool(deps, tx, ctx, now, name, input, opts, id);
+    await setInvocationStatus(tx, id, 'proposal_created', { output: out.data, affected: out.affected });
     return { ok: true, status: 'proposal_created', tier: 3, data: out.data, invocationId: id, untrusted: false };
   }
   const preview = await previewTool(deps, tx, ctx, now, name, input, opts).catch(() => ({}) as Record<string, unknown>);
@@ -310,17 +325,194 @@ async function dispatchInTx(deps: AppDeps, tx: UserTx, ctx: ActorContext, now: D
   return { ok: true, status: 'proposal_created', tier: 3, data: { status: 'proposal_created', proposal_id: id, approve_url: url, preview }, invocationId: id, untrusted: false };
 }
 
-function proposalTitle(name: ToolName, input: Record<string, unknown>): string {
+export function proposalTitle(name: ToolName, input: Record<string, unknown>): string {
   switch (name) {
     case 'meals_revise':
       return 'Delete a logged meal?';
     case 'cardio_log':
-      return 'Delete a cardio activity?';
+      return input.op === 'update' ? 'Update a cardio activity?' : 'Delete a cardio activity?';
+    case 'body_metrics_log':
+      return 'Remove a body measurement?';
+    case 'goals_propose_update':
+      return `Update your ${String(input.kind ?? 'goal').replace(/_/g, ' ')} goal?`;
     case 'preferences_manage':
+      if (input.action === 'set' && isConfirmedPreferenceKey(input.key)) return `Change your ${PREFERENCE_BOUNDS[input.key].label.toLowerCase()}?`;
       return `Remember "${String(input.alias ?? '')}" as a food alias?`;
     default:
       return `Approve ${name.replace(/_/g, ' ')}?`;
   }
+}
+
+/** Inline proposal card for `CommandResultDto.proposals` (Approve / Decline via `POST /api/v1/command/confirm`). */
+export interface ProposalCard {
+  id: string;
+  kind: string;
+  approve_url: string;
+  title?: string;
+  summary?: string;
+  comparison?: Record<string, unknown>;
+  safety_notes?: string[];
+  tool_invocation_id?: string;
+}
+
+const GOAL_FIELD_LABELS: Readonly<Record<string, [string, string]>> = {
+  energy_kcal: ['Calories', 'kcal'],
+  protein_g: ['Protein', 'g'],
+  carbohydrate_g: ['Carbs', 'g'],
+  fat_g: ['Fat', 'g'],
+  fiber_g: ['Fiber', 'g'],
+  target_weight_kg: ['Target weight', 'kg'],
+  target_rate_kg_per_week: ['Weekly rate', 'kg/wk'],
+  sessions_per_week: ['Sessions', '/wk'],
+};
+
+const fmtVal = (v: unknown, unit: string) => (typeof v === 'number' ? `${round(v, 2)}${unit.startsWith('/') ? '' : ' '}${unit}` : '—');
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+/**
+ * Builds the rich proposal card from a `proposal_created` tool result. Goal proposals carry `comparison` /
+ * `safety_notes` from `createGoal`; other Tier-3 tools carry the `preview` stored on the tool invocation.
+ */
+export function proposalCard(
+  name: ToolName,
+  input: Record<string, unknown>,
+  data: Record<string, unknown>,
+  toolInvocationId: string | null,
+): ProposalCard | null {
+  const id = typeof data.proposal_id === 'string' ? data.proposal_id : null;
+  const approve = typeof data.approve_url === 'string' ? data.approve_url : null;
+  if (!id || !approve) return null;
+  const card: ProposalCard = { id, kind: name, approve_url: approve, title: proposalTitle(name, input) };
+  if (toolInvocationId) card.tool_invocation_id = toolInvocationId;
+  if (Array.isArray(data.safety_notes) && data.safety_notes.length) card.safety_notes = data.safety_notes.filter((n): n is string => typeof n === 'string');
+  if (name === 'goals_propose_update') {
+    const cmp = isRecord(data.comparison) ? data.comparison : null;
+    if (cmp) card.comparison = cmp;
+    const parts = Object.entries(GOAL_FIELD_LABELS).flatMap(([field, [label, unit]]) => {
+      const row = cmp && isRecord(cmp[field]) ? cmp[field] : null;
+      if (!row || (row.proposed === null && row.current === null)) return [];
+      return [`${label} ${fmtVal(row.current, unit)} → ${fmtVal(row.proposed, unit)}`];
+    });
+    card.summary = parts.length ? parts.join(' · ') : `Proposed ${String(input.kind ?? 'goal').replace(/_/g, ' ')} goal`;
+    return card;
+  }
+  const preview = isRecord(data.preview) ? data.preview : {};
+  if (name === 'meals_revise' && preview.delete === true) {
+    const totals = isRecord(preview.before_totals) ? preview.before_totals : {};
+    const kcal = typeof totals.energy_kcal === 'number' ? `${Math.round(totals.energy_kcal)} kcal` : 'unknown kcal';
+    card.summary = `Delete ${String(preview.meal_slot ?? 'meal')} on ${String(preview.logged_date ?? '?')} (${kcal})`;
+    card.comparison = { before: totals, after: null };
+  } else if (name === 'cardio_log' && isRecord(preview.before)) {
+    const b = preview.before;
+    const min = typeof b.duration_s === 'number' ? `${Math.round(b.duration_s / 60)} min` : '';
+    card.summary = `${input.op === 'update' ? 'Update' : 'Delete'} ${String(b.activity_type ?? 'cardio').replace(/_/g, ' ')} on ${String(b.local_date ?? '?')}${min ? ` (${min})` : ''}`;
+    card.comparison = { before: b, after: input.op === 'update' ? preview.changes ?? null : null };
+  } else if (name === 'body_metrics_log' && typeof preview.metric === 'string') {
+    card.summary = `Remove ${preview.metric.replace(/_/g, ' ')} ${String(preview.value_canonical ?? '?')} ${String(preview.canonical_unit ?? '')} on ${String(preview.local_date ?? '?')}`.replace(/\s+/g, ' ');
+    card.comparison = { before: { metric: preview.metric, value: preview.value_canonical, unit: preview.canonical_unit, local_date: preview.local_date }, after: null };
+  } else if (name === 'preferences_manage') {
+    if (typeof preview.key === 'string') {
+      card.summary = `${String(preview.label ?? preview.key)}: ${fmtVal(preview.before, String(preview.unit ?? ''))} → ${fmtVal(preview.after, String(preview.unit ?? ''))}`;
+      card.comparison = { key: preview.key, before: preview.before ?? null, after: preview.after ?? null, unit: preview.unit ?? null };
+    } else {
+      card.summary = `Remember "${String(input.alias ?? '')}" as a food alias`;
+      card.comparison = { alias: input.alias ?? null, food_id: input.food_id ?? null, default_grams: input.default_grams ?? null };
+    }
+  } else if (Object.keys(preview).length) {
+    card.comparison = preview;
+  }
+  return card;
+}
+
+const PREFERENCE_DEFAULTS: Readonly<Record<string, unknown>> = { 'hydration.target_ml': 2500 };
+const PREFERENCE_UNDO_TTL_MS = 24 * 3600_000;
+
+function splitPreferenceKey(key: string): [string, string] {
+  const dot = key.indexOf('.');
+  return [key.slice(0, dot), key.slice(dot + 1)];
+}
+
+function preferenceMeta(key: string): { label: string; unit: string | undefined } {
+  if (isConfirmedPreferenceKey(key)) return { label: PREFERENCE_BOUNDS[key].label, unit: PREFERENCE_BOUNDS[key].unit };
+  return { label: splitPreferenceKey(key)[1].replace(/_/g, ' '), unit: undefined };
+}
+
+function assertPreferenceValue(key: string, value: unknown): void {
+  if (!isConfirmedPreferenceKey(key)) return;
+  const b = PREFERENCE_BOUNDS[key];
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < b.min || value > b.max) {
+    throw Errors.validation(`${key} must be a whole number of ${b.unit} between ${b.min} and ${b.max}`, 'value');
+  }
+}
+
+/**
+ * Persists an allow-listed preference (bounds re-checked server-side) and returns the committed receipt with the
+ * before → after values and an app-level `preference_restore` undo ref (redeemable at `POST /api/v1/undo`).
+ */
+export async function applyPreferenceChange(tx: UserTx, ctx: ActorContext, now: Date, key: string, value: unknown): Promise<Record<string, unknown>> {
+  assertPreferenceValue(key, value);
+  const [ns, k] = splitPreferenceKey(key);
+  const stored = (await getPreferenceValue<unknown>(tx, ns, k)) ?? null;
+  await tx.query(
+    `INSERT INTO preferences (user_id, namespace, key, value_json, updated_by) VALUES ($1, $2, $3, $4::jsonb, $5)
+     ON CONFLICT (user_id, namespace, key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_by = EXCLUDED.updated_by`,
+    [tx.userId, ns, k, JSON.stringify(value ?? null), ctx.actor],
+  );
+  const { label, unit } = preferenceMeta(key);
+  await audit(tx, ctx, {
+    action: 'preference.update', entityType: 'preference', entityId: null,
+    metadata: isConfirmedPreferenceKey(key) ? { key, before: stored, after: value } : { key },
+  });
+  const undo: PreferenceUndoRef = {
+    tool: 'preference_restore',
+    args: { key: key as PreferenceUndoRef['args']['key'], value: stored },
+    expires_at: new Date(now.getTime() + PREFERENCE_UNDO_TTL_MS).toISOString(),
+  };
+  return stripUndefined({
+    status: 'committed', action: 'set', preferences: { [key]: value }, key, label,
+    before: stored ?? PREFERENCE_DEFAULTS[key] ?? null, after: value, unit, undo,
+  });
+}
+
+/** Before → after diff for an allow-listed preference write (the Tier-2 confirmation card). */
+async function preferencePreview(tx: UserTx, key: string, value: unknown): Promise<Record<string, unknown>> {
+  assertPreferenceValue(key, value);
+  const [ns, k] = splitPreferenceKey(key);
+  const stored = await getPreferenceValue<unknown>(tx, ns, k);
+  const before = stored ?? PREFERENCE_DEFAULTS[key] ?? null;
+  const { label, unit } = preferenceMeta(key);
+  return stripUndefined({ action: 'set', key, label, before, after: value, unit, diff: [{ path: key, label, before, after: value }] });
+}
+
+/**
+ * Offline coach / UI path for a Tier-2 preference change: records an `awaiting_confirmation` tool invocation with the
+ * before → after preview. The owner approves or declines it through `POST /api/v1/command/confirm`.
+ */
+export async function stagePreferenceConfirmation(
+  tx: UserTx,
+  ctx: ActorContext,
+  now: Date,
+  key: string,
+  value: unknown,
+): Promise<{ tool_invocation_id: string; expires_at: string; preview: Record<string, unknown> }> {
+  const parsed = parseToolInput('preferences_manage', { action: 'set', key, value, idempotency_key: 'stage_preference_validation' });
+  if (!parsed.success) throw new AppError('VALIDATION_FAILED', parsed.issues.map((i) => i.message).join('; '), 422);
+  const preview = await preferencePreview(tx, key, value);
+  const expiresAt = new Date(now.getTime() + PREVIEW_TTL_MS);
+  const id = await insertInvocation(tx, ctx, {
+    toolName: 'preferences_manage',
+    riskTier: 2,
+    status: 'awaiting_confirmation',
+    input: { action: 'set', key, value },
+    output: preview,
+    previewTokenHash: tokenHash(newConfirmToken()),
+    previewExpiresAt: expiresAt,
+    scopesUsed: requiredScopesFor('preferences_manage', { action: 'set', key, value }).allOf,
+  });
+  return { tool_invocation_id: id, expires_at: expiresAt.toISOString(), preview: { ...preview, status: 'confirmation_required', tool_invocation_id: id, expires_at: expiresAt.toISOString() } };
 }
 
 /**
@@ -352,11 +544,25 @@ export async function decideInvocation(
     `tool-proposal:${inv.id}`,
   ]);
   if (decision === 'reject') {
+    if (inv.tool_name === 'goals_propose_update' && inv.status === 'proposal_created') {
+      const g = await tx.query<{ id: string }>(`SELECT id FROM goals WHERE user_id = $1 AND proposal_tool_invocation_id = $2 AND status = 'proposed' LIMIT 1`, [tx.userId, inv.id]);
+      if (g.rows[0]) await decideGoal(tx, ctx, g.rows[0].id, { decision: 'reject' });
+    }
     await setInvocationStatus(tx, inv.id, 'rejected', { confirmedVia: 'ui' });
     await audit(tx, ctx, { action: 'tool.rejected', entityType: 'tool_invocation', entityId: inv.id, metadata: { tool: inv.tool_name } });
     return { tool_invocation_id: inv.id, tool_name: inv.tool_name, status: 'rejected', result: null };
   }
   if (!isToolName(inv.tool_name)) throw Errors.internal('Unknown stored tool');
+  if (inv.tool_name === 'goals_propose_update' && inv.status === 'proposal_created') {
+    // The goal row already exists as a proposal: decide it (activates/rejects) instead of proposing it again.
+    const g = await tx.query<{ id: string }>(`SELECT id FROM goals WHERE user_id = $1 AND proposal_tool_invocation_id = $2 AND status = 'proposed' LIMIT 1`, [tx.userId, inv.id]);
+    const goalId = g.rows[0]?.id;
+    if (!goalId) throw Errors.conflict('STATE_MISMATCH', 'This goal proposal was already decided');
+    const goal = await decideGoal(tx, ctx, goalId, { decision: 'approve' });
+    await setInvocationStatus(tx, inv.id, 'committed', { output: { ...(inv.output_json ?? {}), goal_id: goalId, goal_status: goal.status }, confirmedVia: 'ui', affected: [{ type: 'goal', id: goalId }] });
+    await audit(tx, ctx, { action: 'tool.confirmed', entityType: 'tool_invocation', entityId: inv.id, metadata: { tool: inv.tool_name } });
+    return { tool_invocation_id: inv.id, tool_name: inv.tool_name, status: 'committed', result: { status: 'committed', goal_id: goalId, goal } };
+  }
   const storedArgs = inv.input_json.truncated === true
     ? inv.output_json?.confirm_args as Record<string, unknown> | undefined
     : inv.input_json;
@@ -402,14 +608,19 @@ async function applyProgramMutation(tx: UserTx, ctx: ActorContext, now: Date, i:
         name: i.name, description: i.description, schedule_mode: i.schedule_mode, cycle_span_days: i.cycle_span_days,
         drift_policy: i.drift_policy, catch_up_window_days: i.catch_up_window_days, is_active: i.activate,
         days: i.days, advance: i.advance_direction, set_next_cycle_position: i.set_next_cycle_position,
-      });
+      }, now);
     case 'activate':
-      return updateTemplate(tx, ctx, templateId, { is_active: true });
+      return updateTemplate(tx, ctx, templateId, { is_active: true }, now);
     case 'advance':
       return updateTemplate(tx, ctx, templateId, {
         advance: i.advance_direction ?? (i.set_next_cycle_position === undefined ? 'next' : undefined),
         set_next_cycle_position: i.set_next_cycle_position,
-      });
+      }, now);
+    case 'defer':
+      // Same service path as the web "Defer" action: shifts the schedule anchor, keeps the cycle order.
+      return updateTemplate(tx, ctx, templateId, {
+        defer: i.anchor_date !== undefined ? { anchor_date: i.anchor_date } : { defer_days: i.defer_days! },
+      }, now);
     case 'archive':
       await archiveTemplate(tx, ctx, templateId);
       return null;
@@ -427,6 +638,19 @@ function programPreview(template: WorkoutTemplateDto, archived: boolean) {
       planned_exercises: planned_exercises.map(({ exercise_id: _exerciseId, exercise_slug: _slug, ...plan }) => plan),
     })),
   };
+}
+
+/** Planned exercises kept as typed because no catalogue entry/variant matched (with their close-match candidates). */
+function unresolvedPlanExercises(template: WorkoutTemplateDto) {
+  return template.days.flatMap((day) => day.planned_exercises
+    .filter((p) => p.resolution_status === 'unresolved')
+    .map((p) => ({
+      day_name: day.name,
+      exercise_name: p.exercise_name ?? '',
+      variant_name: p.variant_name ?? null,
+      reason: p.resolution_issue?.reason ?? null,
+      candidates: (p.resolution_issue?.candidates ?? []) as Record<string, unknown>[],
+    })));
 }
 
 async function previewTool(deps: AppDeps, tx: UserTx, ctx: ActorContext, now: Date, name: ToolName, input: Record<string, unknown>, opts: ToolRunOptions): Promise<Record<string, unknown>> {
@@ -488,6 +712,12 @@ async function previewTool(deps: AppDeps, tx: UserTx, ctx: ActorContext, now: Da
       const m = r.rows[0];
       if (!m) throw Errors.notFound('Measurement');
       return { measurement_id: i.measurement_id, metric: m.metric, value_canonical: toNum(m.value_canonical), canonical_unit: m.canonical_unit, local_date: m.local_date, op: 'void' };
+    }
+    case 'preferences_manage': {
+      const i = input as ToolInput<'preferences_manage'>;
+      if (i.action === 'set' && i.key) return preferencePreview(tx, i.key, i.value);
+      const out = await dryRun(tx, () => commitTool(deps, tx, ctx, now, name, input, opts, null));
+      return { preview: out.data };
     }
     case 'cardio_log': {
       const i = input as ToolInput<'cardio_log'>;
@@ -578,8 +808,14 @@ async function commitTool(
       const i = input as ToolInput<'workouts_query'>;
       const { action } = i;
       if (action === 'list') return { data: { action, sessions: await listWorkoutSessions(tx, i) } };
-      if (action === 'get') return { data: { action, session: await getSession(tx, i.session_id!) } };
-      if (action === 'active') return { data: { action, session: await getActiveWorkout(tx) } };
+      if (action === 'get') {
+        const session = await getSession(tx, i.session_id!);
+        return { data: { action, session, adherence: await getWorkoutAdherence(tx, session.id), web_url: webUrl(deps.config.publicUrl, 'training') } };
+      }
+      if (action === 'active') {
+        const session = await getActiveWorkout(tx);
+        return { data: { action, session, ...(session ? { adherence: await getWorkoutAdherence(tx, session.id) } : {}), web_url: webUrl(deps.config.publicUrl, 'training') } };
+      }
       return { data: { action, ...await exerciseHistory(tx, i) } };
     }
 
@@ -597,15 +833,21 @@ async function commitTool(
       await lockWorkoutTemplates(tx);
       return withIdempotency(tx, ctx, idem ?? invocationId ?? undefined, `tool:${name}`, coreArgs(input), async () => {
         const change = () => applyProgramMutation(tx, ctx, now, i);
-        const reversible = i.action === 'archive' || i.action === 'activate' || i.action === 'advance';
+        const reversible = i.action === 'archive' || i.action === 'activate' || i.action === 'advance' || i.action === 'defer';
         const { result, undo } = reversible
           ? await withTemplateUndo(tx, ctx, now, i.template_id!, change)
           : { result: await change(), undo: undefined };
         const templateId = result?.id ?? i.template_id!;
+        // Read back exactly what was persisted (resolution status, flexibility fields, cursor and anchor).
+        const persisted = result ? await getTemplate(tx, templateId) : null;
+        const unresolved = persisted ? unresolvedPlanExercises(persisted) : [];
         return {
           data: {
             status: 'committed', action: i.action, template_id: templateId,
-            ...(result ? { template: result } : { archived: true }), ...(undo ? { undo } : {}),
+            ...(persisted ? { template: persisted } : { archived: true }),
+            ...(unresolved.length ? { unresolved_exercises: unresolved } : {}),
+            ...(undo ? { undo } : {}),
+            web_url: webUrl(deps.config.publicUrl, 'training'),
           },
           affected: [{ type: 'workout_template', id: templateId }],
         };
@@ -652,7 +894,14 @@ async function commitTool(
           return {
             item_index: idx,
             resolution: u.reason,
-            candidates: u.candidates.slice(0, 5).map((c) => ({ food_id: c.food_id, name: c.name, preparation_state: c.preparation_state })),
+            match_quality: u.match_quality,
+            missing_brand_or_product: u.missing_brand_or_product,
+            ...(u.substitute_reason ? { substitute_reason: u.substitute_reason } : {}),
+            candidates: u.candidates.slice(0, 5).map((c) => ({
+              food_id: c.food_id, name: c.name, preparation_state: c.preparation_state,
+              ...(c.match_quality ? { match_quality: c.match_quality, missing_brand_or_product: c.missing_brand_or_product ?? false } : {}),
+              ...(c.substitute_reason ? { substitute_reason: c.substitute_reason } : {}),
+            })),
           };
         }
         const it = prepared.items[p++]!;
@@ -671,12 +920,20 @@ async function commitTool(
           assumptions: it.assumptions,
           nutrients: totalsOf([it]),
           ...(source ? { source } : {}),
+          ...(it.matchQuality ? { match_quality: it.matchQuality, missing_brand_or_product: it.missingBrandOrProduct ?? false } : {}),
+          ...(it.substituteReason ? { substitute_reason: it.substituteReason } : {}),
         };
       });
       const warnings: Warning[] = [];
       const assumptions = prepared.items.flatMap((x) => x.assumptions);
       if (assumptions.length) warnings.push({ code: 'ASSUMPTION_APPLIED', message: assumptions.join('; ') });
       const ambiguous = prepared.unresolved.length > 0;
+      if (ambiguous) {
+        warnings.push({
+          code: 'NUTRIENT_DATA_INCOMPLETE',
+          message: `${prepared.unresolved.length} item(s) are ambiguous or unresolved; totals cover resolved items only and are lower bounds.`,
+        });
+      }
       const lowConfidence = prepared.items.some((x) => x.confidence !== null && x.confidence < 0.75);
       const previewToken = newPreviewToken();
       return {
@@ -688,8 +945,11 @@ async function commitTool(
           logged_date: when.loggedDate,
           meal_slot: when.slot,
           items,
-          totals: totalsOf(prepared.items),
+          // Unresolved items count as unknown contributions: never a `complete` total for a partial meal.
+          totals: preparedTotals(prepared.items, prepared.unresolved.length),
+          ...(ambiguous ? { unresolved_count: prepared.unresolved.length } : {}),
           commit_tier: ambiguous || lowConfidence ? 2 : 1,
+          web_url: webUrl(deps.config.publicUrl, 'nutrition', { date: when.loggedDate }),
           warnings,
         },
         invocationStatus: 'previewed',
@@ -735,6 +995,7 @@ async function commitTool(
             totals: r.entry.totals,
             day_totals: r.day_totals,
             undo: r.undo,
+            web_url: webUrl(deps.config.publicUrl, 'nutrition', { date: r.entry.logged_date }),
           },
           affected: [{ type: 'meal_entry', id: r.entry.id, revision: 1 }],
         };
@@ -1107,17 +1368,7 @@ async function commitTool(
         };
       }
       if (i.action === 'set') {
-        return once(async () => {
-          const key = i.key!;
-          const dot = key.indexOf('.');
-          await tx.query(
-            `INSERT INTO preferences (user_id, namespace, key, value_json, updated_by) VALUES ($1, $2, $3, $4::jsonb, $5)
-             ON CONFLICT (user_id, namespace, key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_by = EXCLUDED.updated_by`,
-            [tx.userId, key.slice(0, dot), key.slice(dot + 1), JSON.stringify(i.value ?? null), ctx.actor],
-          );
-          await audit(tx, ctx, { action: 'preference.update', entityType: 'preference', entityId: null, metadata: { key } });
-          return { data: { status: 'committed', preferences: { [key]: i.value } } };
-        });
+        return once(async () => ({ data: await applyPreferenceChange(tx, ctx, now, i.key!, i.value) }));
       }
       // propose_alias (agent: Tier 1 after an explicit "remember that…"; MCP proposals are approved via decideInvocation)
       return once(async () => {

@@ -6,8 +6,16 @@ import { calculateSet, estimatedOneRepMax, kilograms, type LoadMode } from '@cad
 
 // ─────────────────────────────────────────────────────────────── barbell plate loader
 
+export type PlateUnit = 'kg' | 'lb';
+
+const KG_PER_LB = 0.45359237;
+
 export interface Plate {
+  /** Mass in kilograms (the exact conversion for a pound plate). */
   kg: number;
+  /** Face value in the plate's own unit: 25 (kg) or 45 (lb). */
+  value: number;
+  unit: PlateUnit;
   name: string;
   color: string;
   ink: string;
@@ -16,16 +24,57 @@ export interface Plate {
   w: number;
 }
 
-/** IPF-style colour coding. */
-export const PLATES: readonly Plate[] = [
-  { kg: 25, name: 'Red', color: '#d62828', ink: '#fff', h: 1, w: 18 },
-  { kg: 20, name: 'Blue', color: '#1d4ed8', ink: '#fff', h: 1, w: 16 },
-  { kg: 15, name: 'Yellow', color: '#eab308', ink: '#1a1500', h: 0.9, w: 14 },
-  { kg: 10, name: 'Green', color: '#15803d', ink: '#fff', h: 0.78, w: 12 },
-  { kg: 5, name: 'White', color: '#f2f0e8', ink: '#16171a', h: 0.6, w: 10 },
-  { kg: 2.5, name: 'Black', color: '#0b0b0c', ink: '#f3f1ea', h: 0.48, w: 8 },
-  { kg: 1.25, name: 'Silver', color: '#b8bcc2', ink: '#16171a', h: 0.38, w: 6 },
+/**
+ * Calibrated matte studio finishes: desaturated ceramic and iron tones, each carrying its numeral at 5.09:1 or
+ * better. A kilogram plate and its pound counterpart share one finish, so the rack reads the same in either unit.
+ */
+const FINISH = {
+  oxide: { name: 'Red', color: '#9e3729', ink: '#ffffff' },
+  slate: { name: 'Blue', color: '#2f5387', ink: '#ffffff' },
+  ochre: { name: 'Ochre', color: '#8d681c', ink: '#ffffff' },
+  moss: { name: 'Green', color: '#34644b', ink: '#ffffff' },
+  bone: { name: 'Bone', color: '#e5e0d4', ink: '#181715' },
+  iron: { name: 'Iron', color: '#2c2a27', ink: '#f4f1ea' },
+  steel: { name: 'Steel', color: '#9a958b', ink: '#181715' },
+} as const;
+
+/** Standard kilogram set: 25, 20, 15, 10, 5, 2.5, 1.25. */
+export const PLATES_KG: readonly Plate[] = [
+  { kg: 25, value: 25, unit: 'kg', ...FINISH.oxide, h: 1, w: 18 },
+  { kg: 20, value: 20, unit: 'kg', ...FINISH.slate, h: 1, w: 16 },
+  { kg: 15, value: 15, unit: 'kg', ...FINISH.ochre, h: 0.9, w: 14 },
+  { kg: 10, value: 10, unit: 'kg', ...FINISH.moss, h: 0.78, w: 12 },
+  { kg: 5, value: 5, unit: 'kg', ...FINISH.bone, h: 0.6, w: 10 },
+  { kg: 2.5, value: 2.5, unit: 'kg', ...FINISH.iron, h: 0.48, w: 8 },
+  { kg: 1.25, value: 1.25, unit: 'kg', ...FINISH.steel, h: 0.38, w: 6 },
 ];
+
+/** Standard pound set: 45, 35, 25, 10, 5, 2.5. */
+export const PLATES_LB: readonly Plate[] = [
+  { kg: 45 * KG_PER_LB, value: 45, unit: 'lb', ...FINISH.oxide, h: 1, w: 18 },
+  { kg: 35 * KG_PER_LB, value: 35, unit: 'lb', ...FINISH.slate, h: 0.94, w: 16 },
+  { kg: 25 * KG_PER_LB, value: 25, unit: 'lb', ...FINISH.ochre, h: 0.86, w: 14 },
+  { kg: 10 * KG_PER_LB, value: 10, unit: 'lb', ...FINISH.bone, h: 0.62, w: 10 },
+  { kg: 5 * KG_PER_LB, value: 5, unit: 'lb', ...FINISH.iron, h: 0.48, w: 8 },
+  { kg: 2.5 * KG_PER_LB, value: 2.5, unit: 'lb', ...FINISH.steel, h: 0.38, w: 6 },
+];
+
+export const PLATE_SETS: Record<PlateUnit, readonly Plate[]> = { kg: PLATES_KG, lb: PLATES_LB };
+
+/** The kilogram set. Kept under its original name for call sites that predate the pound set. */
+export const PLATES: readonly Plate[] = PLATES_KG;
+
+export function platesFor(unit: PlateUnit): readonly Plate[] {
+  return PLATE_SETS[unit];
+}
+
+/** Smallest change one pair of plates makes to the bar: 2.5 kg or 5 lb. */
+export const PLATE_STEP: Record<PlateUnit, number> = { kg: 2.5, lb: 5 };
+
+/** `25` · `2.5` · `1.25`: the numeral printed on a plate. */
+export function plateLabel(plate: Plate): string {
+  return String(plate.value);
+}
 
 export type BarKind = '20kg' | '15kg' | '45lb';
 
@@ -35,32 +84,42 @@ export const BARS: Record<BarKind, { label: string; kg: number }> = {
   '45lb': { label: '45 lb', kg: kilograms(45, 'lb') },
 };
 
+/** The bar a lifter most likely has for their load unit. */
+export function defaultBar(unit: PlateUnit): BarKind {
+  return unit === 'lb' ? '45lb' : '20kg';
+}
+
 export interface PlateLoad {
   barKg: number;
   perSide: Plate[];
   achievedKg: number;
-  /** Target − achieved; non-zero when the target is not loadable with 1.25 kg resolution. */
+  /** Target − achieved; non-zero when the target is not loadable with the set's smallest plate. */
   remainderKg: number;
   belowBar: boolean;
 }
 
-export function loadPlates(targetKg: number, bar: BarKind): PlateLoad {
+/**
+ * Greedy plate math for one side of the bar. `unit` picks the plate set (kilogram by default); the subtraction
+ * runs in thousandths of that unit, so 225 lb on a 45 lb bar is exactly two 45s a side with no rounding drift.
+ */
+export function loadPlates(targetKg: number, bar: BarKind, unit: PlateUnit = 'kg'): PlateLoad {
   const barKg = BARS[bar].kg;
-  if (!Number.isFinite(targetKg) || targetKg < barKg) {
+  if (!Number.isFinite(targetKg) || targetKg < barKg - 1e-9) {
     return { barKg, perSide: [], achievedKg: barKg, remainderKg: Number.isFinite(targetKg) ? targetKg - barKg : 0, belowBar: true };
   }
-  // Work in grams to keep the greedy subtraction exact.
-  let sideGrams = Math.round(((targetKg - barKg) / 2) * 1000);
+  const perUnit = unit === 'kg' ? 1 : KG_PER_LB;
+  let side = Math.round(((targetKg - barKg) / perUnit / 2) * 1000);
   const perSide: Plate[] = [];
-  for (const plate of PLATES) {
-    const grams = Math.round(plate.kg * 1000);
-    while (sideGrams >= grams) {
+  for (const plate of PLATE_SETS[unit]) {
+    const each = Math.round(plate.value * 1000);
+    while (side >= each) {
       perSide.push(plate);
-      sideGrams -= grams;
+      side -= each;
     }
   }
   const achievedKg = barKg + 2 * perSide.reduce((sum, p) => sum + p.kg, 0);
-  return { barKg, perSide, achievedKg, remainderKg: targetKg - achievedKg, belowBar: false };
+  const remainder = targetKg - achievedKg;
+  return { barKg, perSide, achievedKg, remainderKg: Math.abs(remainder) < 1e-6 ? 0 : remainder, belowBar: false };
 }
 
 export function toKg(value: number, unit: 'kg' | 'lb'): number {

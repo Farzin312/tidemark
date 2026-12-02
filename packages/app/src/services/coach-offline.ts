@@ -10,17 +10,18 @@
 import type { CommandResultDto, MealSlot, PrepState, ToolName, UndoRef, Warning } from '@cadence/contracts';
 import type { UserTx } from '@cadence/db';
 import type { ActorContext, ProfileInfo } from '../core';
-import { getProfileInfo, insertInvocation, newConfirmToken, todayFor, tokenHash } from '../core';
-import { AppError, toAppError } from '../errors';
+import { getPreferenceValue, getProfileInfo, insertInvocation, newConfirmToken, setInvocationStatus, todayFor, tokenHash } from '../core';
+import { AppError, Errors, toAppError } from '../errors';
 import { round } from '../util/num';
 import { addDays } from '../util/time';
 import { logCardio, type CardioInput } from './cardio';
-import type { CoachCard, CoachMode, CommandDeps, CommandInput, CommandResponse, CoachReceipt, StagedAction, StagedItem } from './command';
+import type { CoachCard, CoachMode, CoachUndoRef, CommandDeps, CommandInput, CommandResponse, CoachReceipt, StagedAction, StagedItem } from './command';
+import { applyPreferenceChange, proposalCard, stagePreferenceConfirmation, type ProposalCard } from './tools';
 import { logDailyMetric, type AppUndoRef } from './daily-log';
 import { loadMealEntries, normalizeFoodText } from './food-core';
 import { detectPrepState, stripPrepWords } from './foods';
 import { logHydration } from './hydration';
-import { activeGoals, createGoal, type GoalCreateInput } from './goals';
+import { activeGoals, assertEnergyFloor, createGoal, getGoalOverview, type GoalCreateInput } from './goals';
 import {
   bulkMeals,
   createMealFromPrepared,
@@ -37,7 +38,10 @@ import {
 } from './nutrition';
 import { bodySnapshot, computeTdee, loadWeighIns, logMeasurement, weightTrends, type MeasurementInput } from './progress';
 import { listProgramPresets } from './programs';
-import { finishWorkout, listTemplates, logSets, nextPlanned, resolveExercise, startWorkout, type SetInput } from './training';
+import {
+  finishWorkout, getActiveProgram, listTemplates, logSets, nextPlanned, resolveExercise, searchExercises, startWorkout, updateTemplate, withTemplateUndo,
+  type SetInput,
+} from './training';
 
 export function baseResult(mode: CommandResultDto['mode'], coachMode: CoachMode, providerMode: 'byom' | 'offline'): CommandResponse {
   return {
@@ -346,45 +350,152 @@ export function parseHydration(text: string): { water_ml: number; electrolyte: b
   return { water_ml: round(ml, 0), electrolyte: /electrolyte|lmnt|salt/.test(t) };
 }
 
+type NutritionField = 'energy_kcal' | 'protein_g' | 'carbohydrate_g' | 'fat_g' | 'fiber_g';
+
 export interface ParsedGoal {
-  nutrition: { energy_kcal?: number; protein_g?: number; carbohydrate_g?: number; fat_g?: number; fiber_g?: number } | null;
+  /** Absolute targets ("set 2350 kcal", "bump protein to 190g", "change my calorie goal to 2200"). */
+  nutrition: Partial<Record<NutritionField, number>> | null;
+  /** Relative changes against the active nutrition goal ("drop calories by 200" → energy_kcal: -200). */
+  nutritionDelta: Partial<Record<NutritionField, number>> | null;
   targetWeight: { value: number; unit: 'kg' | 'lb' } | null;
   sessionsPerWeek: number | null;
+  /** Daily water target in ml ("set water target to 3000 ml", "change water goal to 100 oz"). */
+  waterTargetMl: number | null;
+  /** Default rest timer in seconds ("set rest timer to 90s"). */
+  restTimerS: number | null;
+  /** Prefaced with propose / suggest / recommend: review before anything changes. */
+  propose: boolean;
 }
 
-/** "set 2350 kcal and 180g protein", "target 160g protein, 250g carbs", "goal weight 75kg", "train 4x per week". */
-export function parseGoal(text: string): ParsedGoal | null {
-  const t = text.toLowerCase();
-  if (!/\b(set|target|targets|goal|goals|aim|change my|update my)\b/.test(t)) return null;
+export interface ParseGoalOptions {
+  /** Unit for a bare target-weight number (the athlete's body-weight unit). */
+  weightUnit?: 'kg' | 'lb';
+  /** Unit for a bare water-target number (the athlete's fluid unit). */
+  fluidUnit?: 'ml' | 'fl oz';
+}
+
+const NUTRIENT_WORD: ReadonlyArray<[NutritionField, string]> = [
+  ['energy_kcal', String.raw`(?:calorie|calories|kcal|cals?|energy)`],
+  ['protein_g', String.raw`protein`],
+  ['carbohydrate_g', String.raw`(?:carbs?|carbohydrates?)`],
+  ['fat_g', String.raw`fats?`],
+  ['fiber_g', String.raw`fib(?:er|re)`],
+];
+const UP_VERBS = String.raw`(?:raise|increase|bump(?:\s+up)?|boost)`;
+const DOWN_VERBS = String.raw`(?:drop|lower|reduce|cut|decrease)`;
+const PROPOSE_RE = /^\s*(?:(?:can|could)\s+you\s+|please\s+)?(?:propose|suggest|recommend)\b/;
+const GOAL_TRIGGER = new RegExp(
+  [
+    String.raw`\b(?:set|target|targets|goal|goals|aim|change my|update my|propose|suggest|recommend)\b`,
+    String.raw`\b(?:change|update|adjust|raise|increase|bump|boost|drop|lower|reduce|cut|decrease)\s+(?:my\s+)?(?:daily\s+)?(?:calorie|calories|kcal|cals?|protein|carbs?|carbohydrates?|fats?|fib(?:er|re)|macros?|water|hydration|rest)\b`,
+    String.raw`\b(?:cut|drop|reduce|lower)\s+\d{2,5}\s*(?:kcal|calories|cals?)\b`,
+    String.raw`\btrain(?:ing)?\s+\d`,
+  ].join('|'),
+);
+
+function fluidToMl(value: number, unit: string | undefined, fallback: 'ml' | 'fl oz'): number {
+  const u = (unit ?? '').replace(/\s+/g, '');
+  if (/^(ml|millilit)/.test(u)) return value;
+  if (/^(l|lit)/.test(u)) return value * 1000;
+  if (/oz|ounce/.test(u)) return value * 29.5735;
+  if (/^cup/.test(u)) return value * 240;
+  // Bare number: the athlete's fluid unit, unless it is plainly litres ("3") or millilitres ("3000").
+  if (value <= 10) return value * 1000;
+  return fallback === 'fl oz' && value < 400 ? value * 29.5735 : value;
+}
+
+/**
+ * Goal and target phrases: "set 2350 kcal and 180g protein", "change my calorie goal to 2200", "drop calories by 200",
+ * "bump protein to 190g", "set target weight to 165 lb", "train 4x a week", "set water target to 3000 ml",
+ * "change water goal to 100 oz", "set rest timer to 90s". Unit-aware via explicit units or the athlete's units.
+ */
+export function parseGoal(text: string, opts: ParseGoalOptions = {}): ParsedGoal | null {
+  const t = text.toLowerCase().replace(/[‘’]/g, "'").replace(/\s+/g, ' ').trim();
+  if (!GOAL_TRIGGER.test(t)) return null;
   const num = (re: RegExp) => {
     const m = t.match(re);
-    return m ? Number(m[1] ?? m[2]) : undefined;
+    const v = m ? m.slice(1).find((x) => x !== undefined) : undefined;
+    return v !== undefined ? Number(v) : undefined;
   };
+
+  // Water target and rest timer (preferences) — read first so their numbers never leak into nutrition fields.
+  const water = t.match(
+    /\b(?:water|hydration|fluid)s?\s*(?:intake\s*)?(?:goal|target)\s*(?:to|=|:|of|at|is)?\s*(\d+(?:\.\d+)?)\s*(ml|millilit(?:er|re)s?|l|lit(?:er|re)s?|fl ?oz|oz|ounces?|cups?)?\b|\b(?:goal|target)\s*(?:for\s*)?(?:water|hydration)\s*(?:to|=|:|of|at|is)?\s*(\d+(?:\.\d+)?)\s*(ml|millilit(?:er|re)s?|l|lit(?:er|re)s?|fl ?oz|oz|ounces?|cups?)?\b|\b(?:drink|aim for)\s+(\d+(?:\.\d+)?)\s*(ml|millilit(?:er|re)s?|l|lit(?:er|re)s?|fl ?oz|oz|ounces?|cups?)\s*(?:of\s*)?water\s*(?:a|per|each)\s*day\b/,
+  );
+  const waterValue = water ? Number(water[1] ?? water[3] ?? water[5]) : null;
+  const waterTargetMl = water && waterValue !== null && Number.isFinite(waterValue)
+    ? Math.round(fluidToMl(waterValue, water[2] ?? water[4] ?? water[6], opts.fluidUnit ?? 'ml'))
+    : null;
+  const rest = /\brest\s*timer\b|\b(?:set|change|update|make|adjust)\s+(?:my\s+)?(?:default\s+)?rest\b|\bdefault\s+rest\b/.test(t)
+    ? t.match(/\brest(?:\s*timer)?(?:\s*default)?\s*(?:to|=|:|at|of|is)?\s*(\d{1,3}(?:\.\d+)?)\s*(s|secs?|seconds?|m|mins?|minutes?)?\b/)
+    : null;
+  const restTimerS = rest ? Math.round(Number(rest[1]) * (rest[2] && /^m/.test(rest[2]) ? 60 : 1)) : null;
+  const rem = t
+    .replace(water?.[0] ?? '\u0000', ' ')
+    .replace(rest?.[0] ?? '\u0000', ' ');
+
   const nutrition: NonNullable<ParsedGoal['nutrition']> = {};
+  const nutritionDelta: NonNullable<ParsedGoal['nutritionDelta']> = {};
+  for (const [field, word] of NUTRIENT_WORD) {
+    const up = rem.match(new RegExp(String.raw`\b${UP_VERBS}\s+(?:my\s+)?(?:daily\s+)?${word}\s*(?:goal|target|intake)?\s*by\s*(\d{1,5})`));
+    const down = rem.match(new RegExp(String.raw`\b${DOWN_VERBS}\s+(?:my\s+)?(?:daily\s+)?${word}\s*(?:goal|target|intake)?\s*by\s*(\d{1,5})`))
+      ?? (field === 'energy_kcal' ? rem.match(/\b(?:cut|drop|reduce|lower)\s+(\d{2,5})\s*(?:kcal|calories|cals?)\b/) : null);
+    if (up) nutritionDelta[field] = Number(up[1]);
+    else if (down) nutritionDelta[field] = -Number(down[1]);
+    else {
+      // "<verb> calories to 2200", "calorie goal to 2200", "calories: 2200"
+      const to = rem.match(new RegExp(String.raw`\b${word}\s*(?:goal|target|intake)?\s*(?:to|=|:|at)\s*(\d{1,5})\s*(?:g|kcal|cal|calories)?\b`));
+      if (to) nutrition[field] = Number(to[1]);
+    }
+  }
   const kcal = num(/(\d{2,5})\s*(?:kcal|calories|cals?)\b/);
   const protein = num(/(\d{1,4})\s*g?\s*(?:of\s*)?protein\b|protein\s*(?:to|:|=|of)?\s*(\d{1,4})\s*g?\b/);
   const carbs = num(/(\d{1,4})\s*g?\s*(?:of\s*)?carb(?:s|ohydrates?)?\b|carb(?:s|ohydrates?)?\s*(?:to|:|=|of)?\s*(\d{1,4})\s*g?\b/);
   const fat = num(/(\d{1,4})\s*g?\s*(?:of\s*)?fats?\b|fats?\s*(?:to|:|=|of)?\s*(\d{1,4})\s*g?\b/);
   const fiber = num(/(\d{1,3})\s*g?\s*(?:of\s*)?fib(?:er|re)\b|fib(?:er|re)\s*(?:to|:|=|of)?\s*(\d{1,3})\s*g?\b/);
-  if (kcal !== undefined) nutrition.energy_kcal = kcal;
-  if (protein !== undefined) nutrition.protein_g = protein;
-  if (carbs !== undefined) nutrition.carbohydrate_g = carbs;
-  if (fat !== undefined) nutrition.fat_g = fat;
-  if (fiber !== undefined) nutrition.fiber_g = fiber;
-  const tw = t.match(/(?:goal|target)\s*(?:body\s*)?weight\s*(?:of|to|:|=|is)?\s*(\d{2,3}(?:\.\d+)?)\s*(kg|kgs|lb|lbs)?/);
-  const freq = t.match(/(\d{1,2})\s*(?:x|times|sessions|workouts|days)\s*(?:a|per|\/)\s*week/);
+  const absolute: Array<[NutritionField, number | undefined]> = [
+    ['energy_kcal', kcal], ['protein_g', protein], ['carbohydrate_g', carbs], ['fat_g', fat], ['fiber_g', fiber],
+  ];
+  for (const [field, v] of absolute) {
+    if (v !== undefined && nutrition[field] === undefined && nutritionDelta[field] === undefined) nutrition[field] = v;
+  }
+
+  const tw = rem.match(/(?:goal|target)\s*(?:body\s*)?weight\s*(?:goal|target)?\s*(?:of|to|:|=|is|at)?\s*(\d{2,3}(?:\.\d+)?)\s*(kg|kgs|kilos?|lb|lbs|pounds?)?/)
+    ?? rem.match(/\bweight\s*(?:goal|target)\s*(?:of|to|:|=|is|at)?\s*(\d{2,3}(?:\.\d+)?)\s*(kg|kgs|kilos?|lb|lbs|pounds?)?/);
+  const twUnit: 'kg' | 'lb' = tw?.[2] ? (/^(lb|pound)/.test(tw[2]) ? 'lb' : 'kg') : (opts.weightUnit ?? 'kg');
+  const freq = rem.match(/(\d{1,2})\s*(?:x|times|sessions|workouts|days)\s*(?:a|per|\/|each|every)\s*week/);
   const out: ParsedGoal = {
     nutrition: Object.keys(nutrition).length ? nutrition : null,
-    targetWeight: tw ? { value: Number(tw[1]), unit: tw[2]?.startsWith('lb') ? 'lb' : 'kg' } : null,
+    nutritionDelta: Object.keys(nutritionDelta).length ? nutritionDelta : null,
+    targetWeight: tw ? { value: Number(tw[1]), unit: twUnit } : null,
     sessionsPerWeek: freq ? Number(freq[1]) : null,
+    waterTargetMl,
+    restTimerS,
+    propose: PROPOSE_RE.test(t),
   };
-  return out.nutrition || out.targetWeight || out.sessionsPerWeek !== null ? out : null;
+  return out.nutrition || out.nutritionDelta || out.targetWeight || out.sessionsPerWeek !== null || out.waterTargetMl !== null || out.restTimerS !== null ? out : null;
 }
 
-export type WorkoutControl = { action: 'start'; next: boolean; name: string | null } | { action: 'finish' | 'abandon' };
+export type WorkoutControl =
+  | { action: 'start'; next: boolean; name: string | null }
+  | { action: 'finish' | 'abandon' }
+  /** Program schedule controls (same service path as the web Skip / Defer actions and MCP `training_program_manage`). */
+  | { action: 'skip' }
+  | { action: 'defer'; days: number };
+
+const DEFER_WORDS: Readonly<Record<string, number>> = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7 };
 
 export function parseWorkoutControl(text: string): WorkoutControl | null {
   const t = text.toLowerCase().trim().replace(/[.!]$/, '');
+  const target = String.raw`(?:my\s+|the\s+|today'?s\s+|next\s+|planned\s+)*(?:workout|session|training|lift(?:ing)?\s+day|gym\s+day)`;
+  if (new RegExp(`^skip\\s+${target}(?:\\s+today)?$`).test(t)) return { action: 'skip' };
+  const defer = new RegExp(`^(?:defer|postpone|delay|push(?:\\s+back)?|move)\\s+${target}(?:\\s+(?:back|out))?\\s+(?:by\\s+)?(\\d{1,2}|a|an|one|two|three|four|five|six|seven)\\s+days?$`).exec(t)
+    ?? new RegExp(`^(?:defer|postpone|delay|push(?:\\s+back)?|move)\\s+${target}(?:\\s+(?:back|out))?\\s+(?:to|until|till)\\s+tomorrow$`).exec(t);
+  if (defer) {
+    const raw = defer[1];
+    const days = raw === undefined ? 1 : /^\d+$/.test(raw) ? Number(raw) : DEFER_WORDS[raw] ?? 0;
+    return days >= 1 && days <= 30 ? { action: 'defer', days } : null;
+  }
   if (/^(?:abandon|cancel|discard|scrap)\b.*\b(?:workout|session|training)\b/.test(t)) return { action: 'abandon' };
   if (
     /^(?:finish(?:ed)?|end(?:ed)?|complete(?:d)?|done|wrap(?:ped)? up|stop)\b(?:\s+(?:with\s+)?(?:the\s+|my\s+)?(?:workout|session|training|lifting|lift|gym))?$/.test(t) ||
@@ -413,6 +524,7 @@ export function parseCopy(text: string): { slots: MealSlot[] | null } | null {
 }
 
 const REVISION_RE = /^(?:actually|correction|change|make|swap|update|fix|remove|delete the|oops)\b/;
+const GOAL_EDIT_RE = /^(?:change|update|make|adjust)\b.*(?:\b(?:goal|goals|target|targets|timer)\b|\b(?:calories|calorie|kcal|protein|carbs?|fats?|fib(?:er|re))\s+(?:goal\s+|target\s+)?(?:by|to)\b)/;
 
 // ─────────────────────────────────────────── clause splitting
 
@@ -425,7 +537,8 @@ export interface Clause {
 
 function classify(piece: string, prev: ClauseDomain | null, unit: 'kg' | 'lb'): ClauseDomain {
   const t = piece.toLowerCase().trim();
-  if (REVISION_RE.test(t)) return 'revision';
+  // "change my calorie goal to 2200" / "update protein to 190" are goal edits, not meal revisions.
+  if (REVISION_RE.test(t) && !(GOAL_EDIT_RE.test(t) && parseGoal(t))) return 'revision';
   if (parseCopy(t)) return 'copy';
   if (parseWorkoutControl(t)) return 'workout_control';
   if (prev === 'goal' && /^(?:\d{1,5}\s*(?:g|kcal|cal|calories)?\s*(?:of\s*)?(?:protein|carbs?|carbohydrates?|fats?|fib(?:er|re)|kcal|cal|calories)\b|(?:protein|carbs?|fats?|fib(?:er|re))\s*\d)/.test(t)) return 'goal';
@@ -465,18 +578,28 @@ interface ClauseOutcome {
   receipt: CoachReceipt;
   card?: CoachCard;
   pending?: CommandResponse['pending_confirmation'];
+  pendings?: NonNullable<CommandResponse['pending_confirmation']>[];
   clarification?: CommandResponse['clarification'];
   staged?: StagedItem[];
   stagedAction?: StagedAction;
   toolCall?: CommandResultDto['tool_calls'][number];
+  toolCalls?: CommandResultDto['tool_calls'][number][];
+  proposals?: ProposalCard[];
   warnings?: Warning[];
+}
+
+/** How a clause should treat changes that normally need review (goals, water target, rest timer). */
+interface ClauseFlags {
+  /** Coach Studio / Drawer chat, or a message prefaced with propose / suggest / recommend: review before applying. */
+  review: boolean;
+  fluidUnit: 'ml' | 'fl oz';
 }
 
 function call(tool: ToolName, status: CommandResultDto['tool_calls'][number]['status'], tier: 0 | 1 | 2 | 3, summary: string, id: string | null = null): CommandResultDto['tool_calls'][number] {
   return { tool_invocation_id: id, tool_name: tool, status, risk_tier: tier, summary, error_code: null };
 }
 
-function receipt(index: number, c: Clause, status: CoachReceipt['status'], summary: string, undo: (UndoRef | AppUndoRef)[] = [], extra: Partial<CoachReceipt> = {}): CoachReceipt {
+function receipt(index: number, c: Clause, status: CoachReceipt['status'], summary: string, undo: CoachUndoRef[] = [], extra: Partial<CoachReceipt> = {}): CoachReceipt {
   return { index, domain: c.domain, clause: c.text, status, summary, undo, ...extra };
 }
 
@@ -518,6 +641,11 @@ export async function runOffline(deps: CommandDeps, ctx: ActorContext, input: Co
       if (QUESTION_PROGRAMS.test(lower)) return say(await programRoutines(tx, lower));
     }
 
+    const fluidPref = await getPreferenceValue<string>(tx, 'units', 'fluid_unit');
+    const flags: ClauseFlags = {
+      review: input.channel === 'chat' || /^\s*(?:(?:can|could)\s+you\s+|please\s+)?(?:propose|suggest|recommend)\b/i.test(text),
+      fluidUnit: fluidPref === 'fl oz' || fluidPref === 'ml' ? fluidPref : profile.unitSystem === 'imperial' ? 'fl oz' : 'ml',
+    };
     let clauses = splitClauses(text, bwUnit);
     if (opts.onlyDomains) clauses = clauses.filter((c) => opts.onlyDomains!.includes(c.domain));
     if (!clauses.length) return say('Nothing to log.');
@@ -525,11 +653,12 @@ export async function runOffline(deps: CommandDeps, ctx: ActorContext, input: Co
     const receipts: CoachReceipt[] = [];
     const staged: StagedItem[] = [];
     const stagedActions: StagedAction[] = [];
+    const allPendings: NonNullable<CommandResponse['pending_confirmation']>[] = [];
     for (const [i, clause] of clauses.entries()) {
       await tx.query('SAVEPOINT coach_clause');
       let out: ClauseOutcome;
       try {
-        out = await runClause(deps, tx, userCtx, profile, now, clause, i, input.bulk_stage_only, staged.length);
+        out = await runClause(deps, tx, userCtx, profile, now, clause, i, input.bulk_stage_only, staged.length, flags);
         await tx.query('RELEASE SAVEPOINT coach_clause');
       } catch (err) {
         await tx.query('ROLLBACK TO SAVEPOINT coach_clause');
@@ -541,9 +670,16 @@ export async function runOffline(deps: CommandDeps, ctx: ActorContext, input: Co
       if (out.staged) staged.push(...out.staged);
       if (out.stagedAction) stagedActions.push(out.stagedAction);
       if (out.toolCall) res.tool_calls.push(out.toolCall);
+      if (out.toolCalls) res.tool_calls.push(...out.toolCalls);
+      if (out.proposals) res.proposals.push(...out.proposals);
       if (out.warnings) res.warnings.push(...out.warnings);
-      if (out.pending && !res.pending_confirmation) res.pending_confirmation = out.pending;
+      const clausePendings = out.pendings ?? (out.pending ? [out.pending] : []);
+      if (clausePendings.length) allPendings.push(...clausePendings);
       if (out.clarification && !res.clarification) res.clarification = out.clarification;
+    }
+    if (allPendings.length) {
+      res.pending_confirmation = allPendings[0]!;
+      res.pending_confirmations = allPendings;
     }
 
     // A lone unrecognised clause → help instead of a "food not found" question.
@@ -558,7 +694,7 @@ export async function runOffline(deps: CommandDeps, ctx: ActorContext, input: Co
     if (staged.length) res.staged_items = staged;
     if (stagedActions.length) res.staged_actions = stagedActions;
     const undos = receipts.flatMap((r) => r.undo);
-    const contractUndos = undos.filter((u): u is UndoRef => u.tool !== 'hydration_remove' && u.tool !== 'daily_metric_restore');
+    const contractUndos = undos.filter((u): u is UndoRef => u.tool !== 'hydration_remove' && u.tool !== 'daily_metric_restore' && u.tool !== 'preference_restore');
     if (undos.length === 1 && contractUndos.length === 1) res.undo = contractUndos[0]!;
     res.undo_all = undos;
     if (res.pending_confirmation) res.status = 'awaiting_confirmation';
@@ -567,10 +703,16 @@ export async function runOffline(deps: CommandDeps, ctx: ActorContext, input: Co
     const done = receipts.filter((r) => r.status === 'committed').map((r) => r.summary);
     const stagedS = receipts.filter((r) => r.status === 'staged').map((r) => r.summary);
     const failed = receipts.filter((r) => r.status === 'failed').map((r) => r.summary);
+    const proposed = res.proposals.map((p) => p.summary ?? p.title ?? p.kind);
     const parts = [
       done.length ? `Logged ${done.join(' · ')}.` : '',
       stagedS.length ? `Staged (not saved): ${stagedS.join(' · ')}.` : '',
-      res.pending_confirmation ? 'One change needs your confirmation.' : '',
+      proposed.length ? `Proposed ${proposed.join(' · ')}. Approve or decline below; nothing changes until you do.` : '',
+      allPendings.length === 1
+        ? 'One change needs your confirmation.'
+        : allPendings.length > 1
+          ? `${allPendings.length} changes need your confirmation.`
+          : '',
       res.clarification ? res.clarification.question : '',
       failed.length ? `Couldn't log: ${failed.join(' · ')}.` : '',
     ].filter(Boolean);
@@ -602,6 +744,7 @@ async function runClause(
   index: number,
   stageOnly: boolean,
   stagedOffset: number,
+  flags: ClauseFlags = { review: false, fluidUnit: 'ml' },
 ): Promise<ClauseOutcome> {
   const bwUnit: 'kg' | 'lb' = profile.bodyWeightUnit === 'lb' ? 'lb' : 'kg';
   const stage = (summary: string, payload: Record<string, unknown>): ClauseOutcome => ({
@@ -693,8 +836,11 @@ async function runClause(
     }
     case 'workout_control': {
       const w = parseWorkoutControl(c.text)!;
-      if (stageOnly) return stage(w.action === 'start' ? `start ${w.name ?? 'next workout'}` : `${w.action} workout`, { ...w });
+      if (stageOnly) {
+        return stage(w.action === 'start' ? `start ${w.name ?? 'next workout'}` : w.action === 'defer' ? `defer workout ${w.days} day(s)` : `${w.action} workout`, { ...w });
+      }
       if (w.action === 'start') return offlineStart(tx, ctx, profile, now, c, index, w);
+      if (w.action === 'skip' || w.action === 'defer') return offlineScheduleControl(tx, ctx, now, c, index, w);
       const open = await tx.query<{ id: string; title: string | null }>(`SELECT id, title FROM workout_sessions WHERE user_id = $1 AND status = 'in_progress' ORDER BY started_at DESC LIMIT 1`, [tx.userId]);
       const s = open.rows[0];
       if (!s) throw new AppError('SESSION_NOT_OPEN', 'No workout in progress', 409);
@@ -711,28 +857,8 @@ async function runClause(
         toolCall: call('workout_finish', 'committed', 1, label),
       };
     }
-    case 'goal': {
-      const g = parseGoal(c.text);
-      if (!g) throw new AppError('VALIDATION_FAILED', 'Could not read the goal (try "set 2350 kcal and 180g protein")', 422);
-      const inputs: GoalCreateInput[] = [];
-      if (g.nutrition) inputs.push({ kind: 'nutrition_targets', mode: 'activate', ...g.nutrition });
-      if (g.targetWeight) inputs.push({ kind: 'body_weight', mode: 'activate', target_weight_kg: g.targetWeight.unit === 'lb' ? round(g.targetWeight.value * 0.45359237, 2) : g.targetWeight.value });
-      if (g.sessionsPerWeek !== null) inputs.push({ kind: 'training_frequency', mode: 'activate', sessions_per_week: g.sessionsPerWeek });
-      const label = goalLabel(g);
-      if (stageOnly) return stage(label, { goals: inputs });
-      const notes: string[] = [];
-      const ids: string[] = [];
-      for (const gi of inputs) {
-        const r = await createGoal(tx, ctx, deps.config, now, gi);
-        ids.push(r.goal.id);
-        notes.push(...r.safety_notes);
-      }
-      return {
-        receipt: receipt(index, c, 'committed', `goal ${label}`, [], { data: { goal_ids: ids, safety_notes: notes } }),
-        card: { kind: 'macro_gap', title: 'Targets updated', lines: [label, ...notes] },
-        toolCall: call('goals_propose_update', 'committed', 3, `goal ${label}`),
-      };
-    }
+    case 'goal':
+      return offlineGoal(deps, tx, ctx, profile, now, c, index, stageOnly, flags);
     case 'copy': {
       const cp = parseCopy(c.text)!;
       const today = todayFor(profile, now);
@@ -782,16 +908,159 @@ function setLabel(l: ParsedSetLine): string {
   return `${l.exercise} ${l.sets}×${l.reps}${load}`;
 }
 
-function goalLabel(g: ParsedGoal): string {
+const NUTRITION_FIELDS: ReadonlyArray<[NutritionField, string, string]> = [
+  ['energy_kcal', 'kcal', ''],
+  ['protein_g', 'g', ' protein'],
+  ['carbohydrate_g', 'g', ' carbs'],
+  ['fat_g', 'g', ' fat'],
+  ['fiber_g', 'g', ' fiber'],
+];
+
+function goalLabel(g: ParsedGoal, resolved?: Partial<Record<NutritionField, number>> | null): string {
   const parts: string[] = [];
-  if (g.nutrition?.energy_kcal !== undefined) parts.push(`${g.nutrition.energy_kcal} kcal`);
-  if (g.nutrition?.protein_g !== undefined) parts.push(`${g.nutrition.protein_g} g protein`);
-  if (g.nutrition?.carbohydrate_g !== undefined) parts.push(`${g.nutrition.carbohydrate_g} g carbs`);
-  if (g.nutrition?.fat_g !== undefined) parts.push(`${g.nutrition.fat_g} g fat`);
-  if (g.nutrition?.fiber_g !== undefined) parts.push(`${g.nutrition.fiber_g} g fiber`);
+  for (const [field, unit, word] of NUTRITION_FIELDS) {
+    const abs = resolved?.[field] ?? g.nutrition?.[field];
+    const delta = g.nutritionDelta?.[field];
+    if (delta !== undefined) parts.push(`${word.trim() || 'calories'} ${delta > 0 ? '+' : '−'}${Math.abs(delta)} ${unit}${abs !== undefined ? ` (→ ${abs} ${unit})` : ''}`);
+    else if (g.nutrition?.[field] !== undefined) parts.push(`${g.nutrition[field]} ${unit}${word}`);
+  }
   if (g.targetWeight) parts.push(`target weight ${g.targetWeight.value} ${g.targetWeight.unit}`);
   if (g.sessionsPerWeek !== null) parts.push(`${g.sessionsPerWeek} sessions/week`);
+  if (g.waterTargetMl !== null) parts.push(`water target ${g.waterTargetMl} ml`);
+  if (g.restTimerS !== null) parts.push(`rest timer ${g.restTimerS} s`);
   return parts.join(', ');
+}
+
+/**
+ * Goal / target clause. Nutrition changes keep the active goal's other fields; relative changes ("drop calories by
+ * 200") resolve against the active goal and must stay above the 800 kcal floor. In chat (or "propose …") goals become
+ * real proposals with inline Approve / Decline cards and the water target / rest timer become Tier-2 confirmations.
+ * The quick-command bar (the owner typing a direct command) applies them immediately with an undo ref.
+ */
+async function offlineGoal(
+  deps: CommandDeps,
+  tx: UserTx,
+  ctx: ActorContext,
+  profile: ProfileInfo,
+  now: Date,
+  c: Clause,
+  index: number,
+  stageOnly: boolean,
+  flags: ClauseFlags,
+): Promise<ClauseOutcome> {
+  const bwUnit: 'kg' | 'lb' = profile.bodyWeightUnit === 'lb' ? 'lb' : 'kg';
+  const g = parseGoal(c.text, { weightUnit: bwUnit, fluidUnit: flags.fluidUnit });
+  if (!g) throw new AppError('VALIDATION_FAILED', 'Could not read the goal (try "set 2350 kcal and 180g protein")', 422);
+  const review = flags.review || g.propose;
+  // Same "current" as the proposal comparison: the active goal row, including one approved to start tomorrow.
+  const active = (await getGoalOverview(tx, deps.config, now)).active;
+  const currentNutrition = active.find((x) => x.kind === 'nutrition_targets') ?? null;
+
+  let nutrition: Partial<Record<NutritionField, number>> | null = null;
+  if (g.nutrition || g.nutritionDelta) {
+    nutrition = { ...(g.nutrition ?? {}) };
+    for (const [field, delta] of Object.entries(g.nutritionDelta ?? {}) as [NutritionField, number][]) {
+      const current = currentNutrition?.[field];
+      if (typeof current !== 'number') {
+        throw new AppError('VALIDATION_FAILED', `No active ${field === 'energy_kcal' ? 'calorie' : field.replace(/_g$/, '').replace('carbohydrate', 'carb')} target to adjust; set one first (e.g. "set 2200 kcal")`, 422);
+      }
+      const next = round(current + delta, 0);
+      if (next < 0) throw Errors.validation(`That would take ${field.replace(/_/g, ' ')} below zero`, field);
+      nutrition[field] = next;
+    }
+    // Hard floor everywhere, including relative reductions: checked before anything is written or proposed.
+    assertEnergyFloor(nutrition.energy_kcal);
+  }
+
+  const inputs: GoalCreateInput[] = [];
+  if (nutrition) {
+    // Keep the fields the athlete did not mention ("bump protein to 190g" keeps calories, carbs and fat).
+    const carry: Partial<Record<NutritionField, number>> = {};
+    for (const [field] of NUTRITION_FIELDS) {
+      const v = currentNutrition?.[field];
+      if (nutrition[field] === undefined && typeof v === 'number') carry[field] = v;
+    }
+    inputs.push({ kind: 'nutrition_targets', mode: 'activate', ...carry, ...nutrition });
+  }
+  if (g.targetWeight) inputs.push({ kind: 'body_weight', mode: 'activate', target_weight_kg: g.targetWeight.unit === 'lb' ? round(g.targetWeight.value * 0.45359237, 2) : g.targetWeight.value });
+  if (g.sessionsPerWeek !== null) inputs.push({ kind: 'training_frequency', mode: 'activate', sessions_per_week: g.sessionsPerWeek });
+  const prefs: Array<[string, number]> = [];
+  if (g.waterTargetMl !== null) prefs.push(['hydration.target_ml', g.waterTargetMl]);
+  if (g.restTimerS !== null) prefs.push(['training.rest_timer_default_s', g.restTimerS]);
+
+  const label = goalLabel(g, nutrition);
+  if (stageOnly) {
+    const payload = { goals: inputs, ...(prefs.length ? { preferences: Object.fromEntries(prefs) } : {}), ...(review ? { review: true } : {}) };
+    return { receipt: receipt(index, c, 'staged', label), stagedAction: { index, domain: c.domain, clause: c.text, summary: label, payload } };
+  }
+
+  const notes: string[] = [];
+  const goalIds: string[] = [];
+  const proposals: ProposalCard[] = [];
+  const toolCalls: CommandResultDto['tool_calls'][number][] = [];
+  const undo: CoachUndoRef[] = [];
+  const pendings: NonNullable<ClauseOutcome['pending']>[] = [];
+  const rationale = `Requested in the coach: "${c.text.slice(0, 200)}"`;
+
+  for (const gi of inputs) {
+    if (!review) {
+      const r = await createGoal(tx, ctx, deps.config, now, gi);
+      goalIds.push(r.goal.id);
+      notes.push(...r.safety_notes);
+      continue;
+    }
+    const { kind, mode: _mode, ...changes } = gi;
+    const invocationId = await insertInvocation(tx, ctx, {
+      toolName: 'goals_propose_update', riskTier: 3, status: 'proposal_created',
+      input: { kind, changes, rationale }, scopesUsed: ['goals:write'],
+    });
+    const r = await createGoal(tx, ctx, deps.config, now, { ...gi, mode: 'propose', rationale }, { toolInvocationId: invocationId });
+    const data = { status: 'proposal_created', proposal_id: r.goal.id, approve_url: r.approve_url ?? '', comparison: r.comparison ?? undefined, safety_notes: r.safety_notes };
+    await setInvocationStatus(tx, invocationId, 'proposal_created', { output: data, affected: [{ type: 'goal', id: r.goal.id }] });
+    goalIds.push(r.goal.id);
+    notes.push(...r.safety_notes);
+    const card = proposalCard('goals_propose_update', { kind, changes }, data, invocationId);
+    if (card) proposals.push(card);
+    toolCalls.push(call('goals_propose_update', 'proposal_created', 3, card?.summary ?? `proposed ${kind.replace(/_/g, ' ')} goal`, invocationId));
+  }
+
+  const committedPrefs: Record<string, unknown> = {};
+  for (const [key, value] of prefs) {
+    if (review) {
+      const p = await stagePreferenceConfirmation(tx, ctx, now, key, value);
+      pendings.push({ tool_invocation_id: p.tool_invocation_id, tool_name: 'preferences_manage', risk_tier: 2, expires_at: p.expires_at, preview: p.preview });
+      toolCalls.push(call('preferences_manage', 'awaiting_confirmation', 2, `${String(p.preview.label ?? key)} → ${value} ${String(p.preview.unit ?? '')}`.trim(), p.tool_invocation_id));
+    } else {
+      const r = await applyPreferenceChange(tx, ctx, now, key, value);
+      committedPrefs[key] = { before: r.before, after: r.after };
+      if (r.undo) undo.push(r.undo as CoachUndoRef);
+      toolCalls.push(call('preferences_manage', 'committed', 2, `${String(r.label ?? key)} → ${value} ${String(r.unit ?? '')}`.trim()));
+    }
+  }
+
+  if (!review) {
+    if (goalIds.length) toolCalls.unshift(call('goals_propose_update', 'committed', 3, `goal ${label}`));
+    return {
+      receipt: receipt(index, c, 'committed', `goal ${label}`, undo, { data: { goal_ids: goalIds, safety_notes: notes, ...(prefs.length ? { preferences: committedPrefs } : {}) } }),
+      card: { kind: 'macro_gap', title: 'Targets updated', lines: [label, ...notes] },
+      toolCalls,
+    };
+  }
+  const summary = [...proposals.map((p) => p.summary ?? p.title ?? ''), ...pendings.map((p) => `${String(p.preview.label)}: ${String(p.preview.before ?? '—')} → ${String(p.preview.after)} ${String(p.preview.unit ?? '')}`.trim())]
+    .filter(Boolean).join(' · ') || label;
+  return {
+    receipt: receipt(index, c, 'needs_confirmation', summary, [], {
+      data: {
+        goal_ids: goalIds, safety_notes: notes,
+        ...(proposals.length ? { proposal_ids: proposals.map((p) => p.id) } : {}),
+        ...(pendings.length ? { tool_invocation_ids: pendings.map((p) => p.tool_invocation_id) } : {}),
+      },
+    }),
+    card: { kind: 'macro_gap', title: 'Review proposed changes', lines: [summary, ...notes] },
+    ...(pendings.length ? { pending: pendings[0], pendings } : {}),
+    proposals,
+    toolCalls,
+  };
 }
 
 async function offlineStart(tx: UserTx, ctx: ActorContext, profile: ProfileInfo, now: Date, c: Clause, index: number, w: Extract<WorkoutControl, { action: 'start' }>): Promise<ClauseOutcome> {
@@ -816,6 +1085,30 @@ async function offlineStart(tx: UserTx, ctx: ActorContext, profile: ProfileInfo,
   };
 }
 
+/** Skip (advance) or defer the active program's next workout — parity with MCP `training_program_manage` advance/defer. */
+async function offlineScheduleControl(
+  tx: UserTx, ctx: ActorContext, now: Date, c: Clause, index: number, w: { action: 'skip' } | { action: 'defer'; days: number },
+): Promise<ClauseOutcome> {
+  const program = await getActiveProgram(tx);
+  if (!program) throw new AppError('VALIDATION_FAILED', 'No active program to skip or defer; activate one under Training first', 422);
+  const patch = w.action === 'skip' ? { advance: 'next' as const } : { defer: { defer_days: w.days } };
+  const { result, undo } = await withTemplateUndo(tx, ctx, now, program.id, () => updateTemplate(tx, ctx, program.id, patch, now));
+  const next = result.days.find((d) => d.cycle_position === result.next_cycle_position);
+  const label = w.action === 'skip' ? `skipped to ${next?.name ?? 'the next day'}` : `deferred next workout by ${w.days} day(s)`;
+  const tool = 'training_program_manage' as const;
+  return {
+    receipt: receipt(index, c, 'committed', label, undo ? [undo] : [], { data: { template_id: program.id, action: w.action === 'skip' ? 'advance' : 'defer', next_cycle_position: result.next_cycle_position, anchor_date: result.anchor_date } }),
+    card: { kind: 'next_workout', title: w.action === 'skip' ? 'Workout skipped' : 'Workout deferred', lines: [program.name, next ? `Next: ${next.name}` : ''].filter(Boolean), data: { template_id: program.id } },
+    toolCall: call(tool, 'committed', 1, label),
+  };
+}
+
+/** Close catalogue matches for an unknown exercise name (never auto-picked). */
+async function exerciseCandidates(tx: UserTx, text: string) {
+  const hits = await searchExercises(tx, { q: text, limit: 5 });
+  return hits.map((h) => ({ exercise_id: h.exercise_id, exercise_name: h.name, match_type: h.match_type }));
+}
+
 async function offlineSets(tx: UserTx, ctx: ActorContext, now: Date, c: Clause, index: number, lines: ParsedSetLine[]): Promise<ClauseOutcome> {
   const open = await tx.query<{ id: string }>(`SELECT id FROM workout_sessions WHERE user_id = $1 AND status = 'in_progress' ORDER BY started_at DESC LIMIT 1`, [tx.userId]);
   let sessionId = open.rows[0]?.id ?? null;
@@ -827,7 +1120,12 @@ async function offlineSets(tx: UserTx, ctx: ActorContext, now: Date, c: Clause, 
   const specs: SetInput[] = [];
   for (const l of lines) {
     const ex = await resolveExercise(tx, l.exercise);
-    if (!ex) throw new AppError('AMBIGUOUS_INPUT', `Unknown exercise "${l.exercise}"`, 422, { details: { exercise: l.exercise } });
+    if (!ex) {
+      const candidates = await exerciseCandidates(tx, l.exercise);
+      throw new AppError('AMBIGUOUS_INPUT', `Unknown exercise "${l.exercise}"${candidates.length ? `; did you mean ${candidates.slice(0, 3).map((x) => x.exercise_name).join(', ')}?` : ''}`, 422, {
+        details: { exercise: l.exercise, reason: 'unknown_exercise', candidates },
+      });
+    }
     for (let i = 0; i < l.sets; i++) {
       specs.push({
         exercise_id: ex.id,
@@ -876,7 +1174,14 @@ async function offlineMeal(tx: UserTx, ctx: ActorContext, profile: ProfileInfo, 
         grams: null,
         energy_kcal: null,
         protein_g: null,
-        candidates: u.candidates.slice(0, 5).map((x) => ({ food_id: x.food_id, name: x.name, preparation_state: x.preparation_state })),
+        match_quality: u.match_quality,
+        missing_brand_or_product: u.missing_brand_or_product,
+        ...(u.substitute_reason ? { substitute_reason: u.substitute_reason } : {}),
+        candidates: u.candidates.slice(0, 5).map((x) => ({
+          food_id: x.food_id, name: x.name, preparation_state: x.preparation_state,
+          ...(x.match_quality ? { match_quality: x.match_quality } : {}),
+          ...(x.substitute_reason ? { substitute_reason: x.substitute_reason } : {}),
+        })),
       };
     }
     const it = prepared.items[k++]!;
@@ -894,13 +1199,15 @@ async function offlineMeal(tx: UserTx, ctx: ActorContext, profile: ProfileInfo, 
       grams: it.grams,
       energy_kcal: it.macros.energy_kcal ?? null,
       protein_g: it.macros.protein_g ?? null,
+      ...(it.matchQuality ? { match_quality: it.matchQuality, missing_brand_or_product: it.missingBrandOrProduct ?? false } : {}),
       candidates: [],
     };
   });
   const warnings: Warning[] = [];
   const assumed = dump.parts.filter((p) => p.assumed).map((p) => `${p.text}: assumed 1 serving`);
   if (assumed.length) warnings.push({ code: 'ASSUMPTION_APPLIED', message: assumed.join('; ') });
-  const totals = preparedTotals(prepared.items);
+  // Unresolved items are unknown contributions: staged/partial totals are never reported as complete.
+  const totals = preparedTotals(prepared.items, prepared.unresolved.length);
   const lines = staged.map(stagedLine);
   if (stageOnly) {
     return {
@@ -912,7 +1219,11 @@ async function offlineMeal(tx: UserTx, ctx: ActorContext, profile: ProfileInfo, 
   }
   if (prepared.unresolved.length) {
     const first = prepared.unresolved[0]!;
-    const question = first.reason === 'ambiguous' ? `Which "${first.text}" did you mean?` : `I couldn't find "${first.text}". Pick one or search manually.`;
+    const question = first.reason === 'unresolved'
+      ? `I couldn't find "${first.text}". Pick a food, search manually, or create it as a custom food (nothing was created).`
+      : first.match_quality === 'generic_fallback' && first.substitute_reason
+        ? `Which "${first.text}" did you mean? Only a generic match exists (${first.substitute_reason}).`
+        : `Which "${first.text}" did you mean?`;
     return {
       receipt: receipt(index, c, 'needs_clarification', question, [], { data: { parsed: { meal_slot: slot, items: specs }, no_quantities: dump.parts.every((p) => p.assumed) && prepared.items.length === 0 } }),
       staged,
@@ -935,7 +1246,10 @@ async function offlineMeal(tx: UserTx, ctx: ActorContext, profile: ProfileInfo, 
 }
 
 function stagedLine(s: StagedItem): string {
-  if (s.resolution !== 'resolved') return `${s.quantity} ${s.unit} ${s.name}: ${s.resolution} (${s.candidates.length} candidates)`;
+  if (s.resolution !== 'resolved') {
+    const quality = s.match_quality && s.match_quality !== s.resolution ? `, ${s.match_quality.replace('_', ' ')}` : '';
+    return `${s.quantity} ${s.unit} ${s.name}: ${s.resolution}${quality} (${s.candidates.length} candidates)`;
+  }
   return `${s.food_name} · ${s.grams} g · ${s.energy_kcal === null ? 'kcal unknown' : `${Math.round(s.energy_kcal)} kcal`}`;
 }
 

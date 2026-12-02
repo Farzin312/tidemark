@@ -7,7 +7,11 @@ import { api, type FoodSearchResult } from '../../lib/client/api';
 import { fmt, fmtTrim, localDate, titleCase, toNumber } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
 import { macrosFor, type MacroLine } from '../../lib/client/staging';
-import { BARS, loadPlates, warmupRamp, type BarKind } from '../../lib/client/training-math';
+import {
+  displayToKcal, displayToKg, energyValue, formatEnergy, formatWeight, kcalToDisplay, kgToDisplay,
+  loadIncrements, loadValue, useUnits, weightDeltaUnit, weightDeltaValue, type Units,
+} from '../../lib/client/units';
+import { BARS, defaultBar, loadPlates, warmupRamp, type BarKind } from '../../lib/client/training-math';
 import { Delta, Num } from '../ui/Num';
 import { cx, LoadError, Meter, Segmented, Skeleton } from '../ui/kit';
 import { PrepSplit } from '../nutrition/PrepSplit';
@@ -17,10 +21,12 @@ import { Finisher, WeekRecap } from './Playful';
 
 /**
  * Local coach instruments. Each one is plain arithmetic over the user's own records — no model is involved,
- * so they work with no AI key. The Frame's `Local` chip says so once; the cards don't repeat it.
+ * so they work with no AI key.
  */
 
 export function Instrument({ tool, seed }: { tool: InstrumentKind; seed: string }) {
+  const units = useUnits();
+  if (!units.ready) return <Skeleton className="h-24 w-full" />;
   switch (tool) {
     case 'macro_gap':
       return <MacroGap seed={seed} />;
@@ -29,7 +35,7 @@ export function Instrument({ tool, seed }: { tool: InstrumentKind; seed: string 
     case 'micro_audit':
       return <MicroAudit />;
     case 'warmup_ramp':
-      return <WarmupRamp seed={seed} />;
+      return <WarmupRamp key={units.load_unit} seed={seed} />;
     case 'overload':
       return <Overload />;
     case 'cycle_insight':
@@ -44,7 +50,7 @@ export function Instrument({ tool, seed }: { tool: InstrumentKind; seed: string 
       return <WeekRecap seed={seed} />;
     case 'prep_split':
       return (
-        <Frame kicker="Meal Prep" title="Split a batch">
+        <Frame title="Split a batch">
           <PrepSplit startDate={localDate()} />
         </Frame>
       );
@@ -58,10 +64,12 @@ const DEFAULT_QUERIES = 'chicken breast, greek yogurt, egg white, tuna, tofu, le
 /** "45g protein under 420 kcal": how many grams of each candidate hit the protein, and at what energy. */
 function MacroGap({ seed }: { seed: string }) {
   const today = useApi('today-coach', (signal) => api.today(localDate(), signal));
+  const units = useUnits();
   const seedProtein = /(\d+(?:\.\d+)?)\s*g\s*(?:of\s+)?protein/i.exec(seed)?.[1];
-  const seedKcal = /(?:under|below|max|<|≤)\s*(\d+)\s*k?cal/i.exec(seed)?.[1];
+  const energySeed = /(?:under|below|max|<|≤)\s*([\d,]+)\s*(k?cal|kj)/i.exec(seed);
+  const seedKcal = energySeed ? displayToKcal(Number(energySeed[1]!.replaceAll(',', '')), energySeed[2]!.toLowerCase() === 'kj' ? 'kJ' : 'kcal') : null;
   const [protein, setProtein] = useState<number | null>(seedProtein ? Number(seedProtein) : null);
-  const [cap, setCap] = useState<number | null>(seedKcal ? Number(seedKcal) : null);
+  const [cap, setCap] = useState<number | null>(seedKcal);
   const [queries, setQueries] = useState(DEFAULT_QUERIES);
   const [rows, setRows] = useState<FoodSearchResult[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -99,20 +107,23 @@ function MacroGap({ seed }: { seed: string }) {
   }, [rows, targetProtein, kcalCap]);
 
   return (
-    <Frame kicker="Nutritionist" title="Macro gap finder">
+    <Frame title="Macro gap finder">
       <div className="grid grid-cols-2 gap-2">
         <label>
           <span className="label">Protein (g)</span>
           <input className="input input-sm input-num" inputMode="decimal" placeholder={targetProtein !== null ? String(targetProtein) : '—'} defaultValue={seedProtein ?? ''} onChange={(e) => setProtein(toNumber(e.target.value))} />
         </label>
         <label>
-          <span className="label">Max kcal</span>
-          <input className="input input-sm input-num" inputMode="numeric" placeholder={kcalCap !== null ? String(kcalCap) : '—'} defaultValue={seedKcal ?? ''} onChange={(e) => setCap(toNumber(e.target.value))} />
+          <span className="label">Max {units.energy_unit}</span>
+          <input className="input input-sm input-num" inputMode="numeric" placeholder={kcalCap !== null ? String(Math.round(kcalToDisplay(kcalCap, units.energy_unit))) : '—'} value={cap === null ? '' : Math.round(kcalToDisplay(cap, units.energy_unit))} onChange={(e) => {
+            const value = toNumber(e.target.value);
+            setCap(value === null ? null : displayToKcal(value, units.energy_unit));
+          }} />
         </label>
       </div>
       {today.data ? (
         <p className="mt-1.5 text-[11.5px] text-ink-3">
-          Left today: <Num value={remaining?.protein_g ?? null} decimals={0} unit="g P" unknownTip="No protein target" /> · <Num value={remaining?.energy_kcal ?? null} unit="kcal" unknownTip="No energy target" />
+          Left today: <Num value={remaining?.protein_g ?? null} decimals={0} unit="g P" unknownTip="No protein target" /> · <Num value={energyValue(remaining?.energy_kcal, units)} unit={units.energy_unit} unknownTip="No energy target" />
         </p>
       ) : null}
       <label className="mt-2 block">
@@ -146,7 +157,7 @@ function MacroGap({ seed }: { seed: string }) {
                     <Num value={grams} unit="g" unknownTip="Protein not reported" />
                   </p>
                   <p className={cx('text-[11.5px]', fits === false ? 'text-attn' : 'text-ink-3')}>
-                    <Num value={kcal} unit="kcal" /> {fits === true ? '· fits' : fits === false ? '· over' : ''}
+                    <Num value={energyValue(kcal, units)} unit={units.energy_unit} /> {fits === true ? '· fits' : fits === false ? '· over' : ''}
                   </p>
                 </div>
               </li>
@@ -167,7 +178,7 @@ function YieldCheck() {
   const loss = ok ? ((raw - cooked) / raw) * 100 : null;
   const rawEquivalent = ok && portion !== null ? portion / (cooked / raw) : null;
   return (
-    <Frame kicker="Nutritionist" title="Cooked ↔ raw yield">
+    <Frame title="Cooked ↔ raw yield">
       <div className="grid grid-cols-3 gap-2">
         {(
           [
@@ -212,7 +223,7 @@ function MicroAudit() {
   const unknown = list.filter((m) => m.amount === null);
   const lows = list.filter((m) => m.pct !== null).sort((a, b) => (a.pct ?? 0) - (b.pct ?? 0)).slice(0, 5);
   return (
-    <Frame kicker="Nutritionist" title="Micronutrients today">
+    <Frame title="Micronutrients today">
       {list.length === 0 ? (
         <p className="text-[13px] text-ink-3">Nothing logged today.</p>
       ) : (
@@ -249,27 +260,35 @@ function MicroAudit() {
 // ─────────────────────────────────────────────────────────────── Strength Coach
 
 function WarmupRamp({ seed }: { seed: string }) {
+  const units = useUnits();
+  const [unit, setUnit] = useState(units.load_unit);
   const seedLoad = /(\d+(?:\.\d+)?)\s*(kg|lb)?/i.exec(seed);
-  const [top, setTop] = useState<number | null>(seedLoad ? Number(seedLoad[1]) : 100);
-  const [unit, setUnit] = useState<'kg' | 'lb'>(seedLoad?.[2]?.toLowerCase() === 'lb' ? 'lb' : 'kg');
-  const [bar, setBar] = useState<BarKind>('20kg');
-  const step = unit === 'kg' ? 2.5 : 5;
-  const floor = unit === 'kg' ? BARS[bar].kg : Math.round(BARS[bar].kg / 0.45359237);
+  const initial = seedLoad
+    ? kgToDisplay(displayToKg(Number(seedLoad[1]), seedLoad[2]?.toLowerCase() === 'lb' ? 'lb' : seedLoad[2] ? 'kg' : unit), unit)
+    : unit === 'lb' ? 225 : 100;
+  const [top, setTop] = useState<number | null>(Number(initial.toFixed(2)));
+  const [bar, setBar] = useState<BarKind>(() => defaultBar(unit));
+  const step = loadIncrements(unit).small;
+  const floor = kgToDisplay(BARS[bar].kg, unit);
   const stages = top !== null && top > 0 ? warmupRamp(top, unit, step, floor) : [];
   return (
-    <Frame kicker="Strength" title="Warm-up ramp">
+    <Frame title="Warm-up ramp">
       <div className="flex flex-wrap items-end gap-2">
         <label>
-          <span className="label">Top set</span>
-          <input className="input input-sm input-num !w-[90px]" inputMode="decimal" defaultValue={top ?? ''} onChange={(e) => setTop(toNumber(e.target.value))} />
+          <span className="label">Top set ({unit})</span>
+          <input className="input input-sm input-num !w-[90px]" inputMode="decimal" value={top ?? ''} onChange={(e) => setTop(toNumber(e.target.value))} />
         </label>
-        <Segmented label="Unit" value={unit} onChange={setUnit} size="sm" options={[{ value: 'kg', label: 'kg' }, { value: 'lb', label: 'lb' }]} />
+        <Segmented label="Unit" value={unit} size="sm" options={[{ value: 'kg', label: 'kg' }, { value: 'lb', label: 'lb' }]} onChange={(next) => {
+          if (top !== null) setTop(Number(kgToDisplay(displayToKg(top, unit), next).toFixed(2)));
+          setUnit(next);
+          setBar(defaultBar(next));
+        }} />
         <Segmented label="Bar" value={bar} onChange={setBar} size="sm" options={(Object.keys(BARS) as BarKind[]).map((b) => ({ value: b, label: BARS[b].label }))} />
       </div>
       <ol className="mt-3 divide-y divide-line border-y border-line">
         {stages.map((s, i) => {
-          const kg = unit === 'kg' ? s.load : s.load * 0.45359237;
-          const plates = loadPlates(kg, bar);
+          const kg = displayToKg(s.load, unit);
+          const plates = loadPlates(kg, bar, unit);
           return (
             <li key={i} className="flex items-center gap-3 py-2">
               <span className="num w-9 text-[11.5px] text-ink-3">{[50, 70, 85][i]}%</span>
@@ -277,7 +296,7 @@ function WarmupRamp({ seed }: { seed: string }) {
                 {fmtTrim(s.load)} {unit} × {s.reps}
               </span>
               <span className="num ml-auto min-w-0 text-right text-[11.5px] text-ink-3">
-                {plates.perSide.length === 0 ? 'bar' : `${plates.perSide.map((p) => fmtTrim(p.kg)).join(' + ')} / side`}
+                {plates.perSide.length === 0 ? 'bar' : `${plates.perSide.map((p) => fmtTrim(p.value)).join(' + ')} / side`}
               </span>
             </li>
           );
@@ -296,6 +315,8 @@ function WarmupRamp({ seed }: { seed: string }) {
 }
 
 function Overload() {
+  const units = useUnits();
+  const { small: step, unit } = loadIncrements(units.load_unit);
   const t = useApi('training-overview', (signal) => api.training.overview(signal));
   if (t.initial) return <Skeleton className="h-32 w-full" />;
   if (t.error && !t.data) return <LoadError error={t.error} what="your training history" onRetry={t.reload} compact />;
@@ -309,7 +330,7 @@ function Overload() {
   }
   const rows = [...byExercise.values()].slice(0, 6);
   return (
-    <Frame kicker="Strength" title="Double progression (+2.5 kg)">
+    <Frame title={`Double progression (+${step} ${unit})`}>
       {rows.length === 0 ? (
         <p className="text-[13px] text-ink-3">No personal records yet.</p>
       ) : (
@@ -319,13 +340,13 @@ function Overload() {
               <div className="min-w-0 flex-1">
                 <p className="truncate font-medium text-ink">{r.name}</p>
                 <p className="text-[11.5px] text-ink-3">
-                  best <Num value={r.load} decimals={1} unit="kg" unknownTip="No load PR recorded" /> · e1RM <Num value={r.e1rm} decimals={1} unit="kg" estimated={r.e1rm !== null} why="Epley estimate" />
+                  best <Num value={loadValue(r.load, units)} decimals={1} unit={unit} unknownTip="No load PR recorded" /> · e1RM <Num value={loadValue(r.e1rm, units)} decimals={1} unit={unit} estimated={r.e1rm !== null} why="Epley estimate" />
                 </p>
               </div>
               <div className="text-right">
                 <p className="eyebrow !text-[10px]">next</p>
                 <p className="font-semibold text-accent-ink">
-                  <Num value={r.load !== null ? r.load + 2.5 : null} decimals={1} unit="kg" unknownTip="Needs a load PR first" />
+                  <Num value={r.load !== null ? kgToDisplay(r.load, unit) + step : null} decimals={1} unit={unit} unknownTip="Needs a load PR first" />
                 </p>
               </div>
             </li>
@@ -343,7 +364,7 @@ function CycleInsight() {
   const tpl = t.data?.template ?? null;
   const muscles = Object.entries(t.data?.weekly_sets_by_muscle ?? {}).sort((a, b) => b[1] - a[1]);
   return (
-    <Frame kicker="Strength" title="Rotation">
+    <Frame title="Rotation">
       {tpl ? (
         <dl className="divide-y divide-line border-y border-line text-[13px]">
           <Row label="Template" value={tpl.name} />
@@ -375,66 +396,95 @@ function CycleInsight() {
 
 // ─────────────────────────────────────────────────────────────── TDEE Analyst
 
+function dailyEnergy(kcal: number | null | undefined, units: Units) {
+  return kcal == null ? '—' : `${formatEnergy(kcal, units)}/day`;
+}
+
 function TdeeMath() {
+  const units = useUnits();
   const p = useApi('progress-30', (signal) => api.progress.overview(30, signal));
   if (p.initial) return <Skeleton className="h-32 w-full" />;
   if (p.error && !p.data) return <LoadError error={p.error} what="your expenditure estimate" onRetry={p.reload} compact />;
-  const tdee = p.data?.tdee ?? null;
+  const tdee = p.data?.tdee;
+  if (!tdee) return <Frame title="Expenditure math"><p className="text-sm text-ink-3">An estimate needs weigh-ins and complete intake days.</p></Frame>;
+
+  // The overview's current weight rate can include today. Use the rate from the closed TDEE window.
+  const priorLine = tdee.math?.find((line) => line.startsWith('Prior: Prior kcal/day'));
+  const priorTerms = priorLine?.match(/= ([-+\d.e]+) × ([-+\d.e]+) = ([-+\d.e]+)/i);
+  const fallbackLine = tdee.math?.find((line) => line.startsWith('Prior: height/birth year missing'));
+  const fallbackKg = fallbackLine?.match(/prior = ([-+\d.e]+) kg/i)?.[1];
+  const prior = tdee.prior_kcal ?? (priorTerms ? Number(priorTerms[3]) : fallbackKg ? Number(fallbackKg) * 32 : undefined);
+  const intakeLine = tdee.math?.find((line) => line.startsWith('Weighted intake = '));
+  const intakeTerms = intakeLine?.match(/= ([-+\d.e]+) kcal \/ ([-+\d.e]+) coverage weight =/i);
+  const rateLine = tdee.math?.find((line) => line.startsWith('Filtered weekly rate = '));
+  const rateKg = rateLine ? Number.parseFloat(rateLine.slice('Filtered weekly rate = '.length)) : null;
+  const rate = weightDeltaValue(rateKg, units);
+  const rateUnit = weightDeltaUnit(units);
+  const window = tdee.windows?.at(-1);
+  const previous = tdee.windows?.at(-2)?.updated_kcal ?? prior;
+  const energyPerUnit = formatEnergy(displayToKg(1, rateUnit) * 7700, units);
+  const rows = [
+    ['Starting prior', dailyEnergy(prior, units)],
+    ['14-day weighted intake', dailyEnergy(tdee.mean_intake_kcal, units)],
+    ['Trend weight rate', rate === null ? '—' : `${fmt(rate, 2)} ${rateUnit}/wk`],
+    ['Blended estimate', `~${dailyEnergy(tdee.estimate_kcal, units)}`],
+  ];
   return (
-    <Frame kicker="TDEE" title="Expenditure math">
-      {tdee ? (
-        <>
-          <p className="text-[30px] font-semibold leading-none text-ink">
-            <Num value={tdee.estimate_kcal} unit="kcal / day" estimated why="From your intake and weight trend" />
-          </p>
-          <p className="mt-1.5 text-[12px] text-ink-3">
-            {tdee.method === 'cold_start_mifflin' ? 'Formula prior — still adapting' : tdee.method === 'blended' ? 'Formula prior + your data' : 'From your logs'}
-            {tdee.ci95_low !== undefined && tdee.ci95_high !== undefined ? (
-              <>
-                {' · '}95% <span className="num">{fmt(tdee.ci95_low)}–{fmt(tdee.ci95_high)}</span>
-              </>
-            ) : null}
-          </p>
-          {tdee.math && tdee.math.length > 0 ? (
-            <ol className="num mt-3 space-y-1.5 rounded-xl bg-surface px-3 py-2.5 text-[11.5px] leading-relaxed text-ink-2">
-              {tdee.math.map((line, i) => (
-                <li key={i} className="flex gap-2">
-                  <span className="shrink-0 text-ink-3">{i + 1}</span>
-                  <span className="min-w-0 break-words">{line}</span>
-                </li>
-              ))}
-            </ol>
-          ) : null}
-        </>
-      ) : (
-        <p className="text-[13px] text-ink-3">No estimate yet — needs weigh-ins and complete intake days.</p>
-      )}
+    <Frame title="Expenditure math">
+      <table className="w-full border-y border-line text-[13px]" aria-label="Daily expenditure estimate">
+        <tbody className="divide-y divide-line">
+          {rows.map(([label, value]) => (
+            <tr key={label}>
+              <th scope="row" className="py-2 pr-3 text-left font-normal text-ink-2">{label}</th>
+              <td className="num py-2 text-right font-semibold text-ink">{value}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <details className="mt-2 text-[13px] text-ink-2">
+        <summary className="link-target cursor-pointer font-medium">Show formula details</summary>
+        <ol className="list-decimal space-y-2 pl-5">
+          <li>{priorTerms
+            ? `Resting estimate ${dailyEnergy(Number(priorTerms[1]), units)} × activity factor ${fmtTrim(Number(priorTerms[2]))} ≈ ${dailyEnergy(prior, units)}.`
+            : fallbackKg ? `Weight-based prior for ${formatWeight(Number(fallbackKg), units)} ≈ ${dailyEnergy(prior, units)}.`
+            : 'The starting prior uses body weight and, when available, height, age and activity level.'}</li>
+          {intakeTerms && Number(intakeTerms[2]) > 0 && <li>Weighted intake: {formatEnergy(Number(intakeTerms[1]), units)} ÷ {fmtTrim(Number(intakeTerms[2]))} weighted days ≈ {dailyEnergy(tdee.mean_intake_kcal, units)}.</li>}
+          {window ? <>
+            <li>The 14-day window closed on {window.end_date}. Only reviewed intake days with at least 70% coverage contribute.</li>
+            {window.candidate_kcal != null && rate != null && <li>Candidate ≈ {dailyEnergy(tdee.mean_intake_kcal, units)} − ({fmt(rate, 2)} {rateUnit}/wk ÷ 7) × {energyPerUnit}/{rateUnit} = {dailyEnergy(window.candidate_kcal, units)}.</li>}
+            {window.held ? <li>Held the previous estimate. {window.reasons.join('. ')}.</li> :
+              <li>Blend 80% of the previous estimate ({dailyEnergy(previous, units)}) with 20% of the candidate ({dailyEnergy(window.candidate_kcal, units)}).</li>}
+          </> : <li>{tdee.method === 'cold_start_mifflin' ? 'Using the starting prior until enough reviewed intake days and weigh-ins are available.' : 'Closed-window details are unavailable.'}</li>}
+          {tdee.ci95_low != null && tdee.ci95_high != null && <li>95% interval: {formatEnergy(tdee.ci95_low, units)} to {dailyEnergy(tdee.ci95_high, units)}.</li>}
+        </ol>
+      </details>
     </Frame>
   );
 }
 
 /** Sodium / glycogen spike vs tissue: how large an energy surplus the scale jump would imply if it were fat. */
 function SpikeFilter() {
+  const units = useUnits();
   const p = useApi('progress-30', (signal) => api.progress.overview(30, signal));
   if (p.initial) return <Skeleton className="h-28 w-full" />;
   if (p.error && !p.data) return <LoadError error={p.error} what="your weight trend" onRetry={p.reload} compact />;
   const w = p.data?.weight;
   const latest = w?.observations[w.observations.length - 1] ?? null;
   const trendPoint = latest ? (w?.trend.find((t) => t.date === latest.local_date) ?? w?.trend[w.trend.length - 1] ?? null) : null;
-  const kgFactor = w?.unit === 'lb' ? 0.45359237 : 1;
+  const sourceUnit = w?.unit === 'lb' ? 'lb' : 'kg';
   const gap = latest && trendPoint ? latest.value - trendPoint.value : null;
-  const impliedKcal = gap !== null ? gap * kgFactor * 7700 : null;
+  const impliedKcal = gap !== null ? displayToKg(gap, sourceUnit) * 7700 : null;
   const half = trendPoint && trendPoint.ci95_high !== null && trendPoint.ci95_low !== null ? (trendPoint.ci95_high - trendPoint.ci95_low) / 2 : null;
   const outside = gap !== null && half !== null ? Math.abs(gap) > half : null;
   return (
-    <Frame kicker="TDEE" title="Spike or real change?">
+    <Frame title="Spike or real change?">
       {latest && trendPoint ? (
         <>
           <dl className="divide-y divide-line border-y border-line text-[13px]">
-            <Row label={`Scale · ${latest.local_date}`} value={<Num value={latest.value} decimals={1} unit={w?.unit} />} />
-            <Row label="Trend" value={<Num value={trendPoint.value} decimals={2} unit={w?.unit} estimated why="Filtered trend weight" />} />
-            <Row label="Scale − trend" value={<Delta value={gap} decimals={2} unit={w?.unit} />} />
-            <Row label="Surplus if tissue" value={<Num value={impliedKcal === null ? null : Math.abs(impliedKcal)} unit="kcal" estimated why="gap × 7,700 kcal/kg" />} />
+            <Row label={`Scale · ${latest.local_date}`} value={<span className="num">{formatWeight(displayToKg(latest.value, sourceUnit), units)}</span>} />
+            <Row label="Trend" value={<span className="num">~{formatWeight(displayToKg(trendPoint.value, sourceUnit), units, { decimals: 2 })}</span>} />
+            <Row label="Scale − trend" value={<Delta value={gap === null ? null : weightDeltaValue(displayToKg(gap, sourceUnit), units)} decimals={2} unit={weightDeltaUnit(units)} />} />
+            <Row label="Surplus if tissue" value={<Num value={impliedKcal === null ? null : energyValue(Math.abs(impliedKcal), units)} unit={units.energy_unit} estimated why="Energy equivalent of the scale-to-trend difference" />} />
           </dl>
           <p className="mt-2.5 text-[13px] leading-snug text-ink">
             {outside === true

@@ -4,6 +4,7 @@ import type { GoalDto, GoalOverviewDto } from '@cadence/contracts';
 import { ArrowRight, Check, Loader2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { api, notifyDataChanged } from '../../lib/client/api';
+import { useUnits, formatEnergy, formatWeight, weightDeltaUnit, kgToDisplay, kcalToDisplay, DEFAULT_UNITS, type Units, formatLength, displayToCm } from '../../lib/client/units';
 import { fmt, fmtDate, fmtRelative, fmtTrim, signed, titleCase } from '../../lib/client/format';
 import { ChannelBadge } from '../activity/Receipts';
 import { useCoach } from '../coach/CoachProvider';
@@ -34,11 +35,11 @@ const FIELD: Record<string, { label: string; unit: string; decimals: number }> =
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 /** A goal's stated values as short readable parts. */
-export function goalParts(g: GoalDto): string[] {
+export function goalParts(g: GoalDto, units: Units = DEFAULT_UNITS): string[] {
   const parts: string[] = [];
-  if (g.target_weight_kg !== null) parts.push(`${fmtTrim(g.target_weight_kg, 1)} kg`);
-  if (g.target_rate_kg_per_week !== null) parts.push(`${signed(g.target_rate_kg_per_week, 2)} kg/wk`);
-  if (g.energy_kcal !== null) parts.push(`${fmt(g.energy_kcal)} kcal`);
+  if (g.target_weight_kg !== null) parts.push(formatWeight(g.target_weight_kg, units));
+  if (g.target_rate_kg_per_week !== null) parts.push(`${signed(kgToDisplay(g.target_rate_kg_per_week, weightDeltaUnit(units)), 2)} ${weightDeltaUnit(units)}/wk`);
+  if (g.energy_kcal !== null) parts.push(formatEnergy(g.energy_kcal, units));
   if (g.protein_g !== null) parts.push(`P ${fmt(g.protein_g)} g`);
   if (g.carbohydrate_g !== null) parts.push(`C ${fmt(g.carbohydrate_g)} g`);
   if (g.fat_g !== null) parts.push(`F ${fmt(g.fat_g)} g`);
@@ -47,8 +48,9 @@ export function goalParts(g: GoalDto): string[] {
   const metric = typeof g.target.metric === 'string' ? g.target.metric : null;
   if (metric) {
     const value = num(g.target.target_value) ?? num(g.target.target_cm) ?? num(g.target.target_pct);
-    const unit = typeof g.target.unit === 'string' ? (g.target.unit === 'pct' ? '%' : g.target.unit) : '';
-    parts.push(`${titleCase(metric.replace(/_/g, ' '))}${value !== null ? ` ${fmtTrim(value, 1)} ${unit}` : ''}`.trim());
+    const unit = typeof g.target.unit === 'string' ? (g.target.unit === 'pct' ? '%' : g.target.unit) : num(g.target.target_cm) !== null ? 'cm' : '';
+    const quantity = value !== null && (unit === 'cm' || unit === 'in') ? formatLength(displayToCm(value, unit), units) : value !== null ? `${fmtTrim(value, 1)} ${unit}` : '';
+    parts.push(`${titleCase(metric.replace(/_/g, ' '))}${quantity ? ` ${quantity}` : ''}`.trim());
   }
   return parts;
 }
@@ -68,6 +70,7 @@ export function Proposals({ proposals, highlight }: { proposals: Proposal[]; hig
 }
 
 function ProposalCard({ proposal: p, highlighted }: { proposal: Proposal; highlighted: boolean }) {
+  const units = useUnits();
   const toast = useToast();
   const coach = useCoach();
   const ref = useRef<HTMLLIElement>(null);
@@ -83,7 +86,17 @@ function ProposalCard({ proposal: p, highlighted }: { proposal: Proposal; highli
     const c = raw as Record<string, unknown>;
     const proposed = num(c.proposed);
     if (proposed === null) return [];
-    return [{ key, current: num(c.current), proposed, delta: num(c.delta), meta: FIELD[key] ?? { label: titleCase(key.replace(/_/g, ' ')), unit: '', decimals: 1 } }];
+    const field = FIELD[key] ?? { label: titleCase(key.replace(/_/g, ' ')), unit: '', decimals: 1 };
+    const unit = field.unit === 'kcal' ? units.energy_unit : field.unit === 'kg' ? units.body_weight_unit : field.unit === 'kg/wk' ? `${weightDeltaUnit(units)}/wk` : field.unit;
+    const convert = (value: number) => {
+      if (field.unit === 'kcal') return kcalToDisplay(value, units.energy_unit);
+      if (field.unit === 'kg') return kgToDisplay(value, units.body_weight_unit);
+      if (field.unit === 'kg/wk') return kgToDisplay(value, weightDeltaUnit(units));
+      return value;
+    };
+    const current = num(c.current);
+    const delta = num(c.delta);
+    return [{ key, current: current === null ? null : convert(current), proposed: convert(proposed), delta: delta === null ? null : convert(delta), meta: { ...field, unit } }];
   });
   const changed = rows.filter((r) => r.delta !== null && r.delta !== 0);
 
@@ -158,7 +171,7 @@ function ProposalCard({ proposal: p, highlighted }: { proposal: Proposal; highli
           </table>
         </div>
       ) : (
-        <p className="num mt-3 text-[13px] text-ink-2">{goalParts(p).join(' · ') || 'No values attached'}</p>
+        <p className="num mt-3 text-[13px] text-ink-2">{goalParts(p, units).join(' · ') || 'No values attached'}</p>
       )}
 
       {p.safety_notes.length > 0 ? (
@@ -194,6 +207,7 @@ function ProposalCard({ proposal: p, highlighted }: { proposal: Proposal; highli
 // ─────────────────────────────────────────────────────────────── active + history
 
 export function ActiveGoals({ overview, onNavigate }: { overview: GoalOverviewDto; onNavigate?: (tab: 'pace' | 'targets') => void }) {
+  const units = useUnits();
   const toast = useToast();
   const training = overview.active.find((g) => g.kind === 'training_frequency') ?? null;
   const [busy, setBusy] = useState<number | null>(null);
@@ -228,7 +242,7 @@ export function ActiveGoals({ overview, onNavigate }: { overview: GoalOverviewDt
                   <span className="text-[11px] text-ink-3">Since {fmtDate(g.effective_from, { year: true })}</span>
                 </div>
               </div>
-              <p className="num mt-2 text-[18px] font-semibold leading-snug text-ink sm:text-[19px]">{goalParts(g).join(' · ') || '—'}</p>
+              <p className="num mt-2 text-[18px] font-semibold leading-snug text-ink sm:text-[19px]">{goalParts(g, units).join(' · ') || '—'}</p>
               {g.progress_fraction !== null ? (
                 <div className="mt-3 max-w-[420px]">
                   <div className="mb-1 flex justify-between text-[11px] text-ink-3">
@@ -248,14 +262,14 @@ export function ActiveGoals({ overview, onNavigate }: { overview: GoalOverviewDt
         <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
           <button
             type="button"
-            className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-accent-ink transition-opacity hover:opacity-80"
+            className="btn btn-sm min-h-11 sm:min-h-8"
             onClick={() => onNavigate('pace')}
           >
             Model weight pace <ArrowRight size={14} aria-hidden />
           </button>
           <button
             type="button"
-            className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-accent-ink transition-opacity hover:opacity-80"
+            className="btn btn-sm min-h-11 sm:min-h-8"
             onClick={() => onNavigate('targets')}
           >
             Edit macro targets <ArrowRight size={14} aria-hidden />
@@ -277,7 +291,7 @@ export function ActiveGoals({ overview, onNavigate }: { overview: GoalOverviewDt
               aria-checked={training?.sessions_per_week === n}
               data-on={training?.sessions_per_week === n}
               data-tone="accent"
-              className="pill num tactile !min-h-[40px] !min-w-[40px] justify-center"
+              className="pill num tactile !min-h-11 !min-w-11 sm:!min-h-10 sm:!min-w-10 justify-center"
               disabled={busy !== null}
               onClick={() => void setSessions(n)}
             >
@@ -296,7 +310,7 @@ export function ActiveGoals({ overview, onNavigate }: { overview: GoalOverviewDt
                 <span className="font-semibold text-ink-2">
                   {KIND_LABEL[g.kind]} <span className="chip ml-1">{g.status}</span>
                 </span>
-                <span className="num text-ink-3">{goalParts(g).join(' · ')}</span>
+                <span className="num text-ink-3">{goalParts(g, units).join(' · ')}</span>
                 <span className="num text-ink-3">
                   {fmtDate(g.effective_from, { weekday: false })}
                   {g.effective_to ? ` – ${fmtDate(g.effective_to, { weekday: false })}` : ''}

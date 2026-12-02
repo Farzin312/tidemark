@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../../../lib/client/api';
 import { addDays, fmtDate, localDate } from '../../../lib/client/format';
 import { useApi, useMounted, useNow } from '../../../lib/client/hooks';
-import { InboxRow, ReceiptRow } from '../../../components/activity/Receipts';
+import { InboxRow, matchesScope, ReceiptRow, ReceiptScopeFilter, type ReceiptScope } from '../../../components/activity/Receipts';
 import { DateStepper } from '../../../components/today/DateStepper';
 import { useToast } from '../../../components/ui/Toast';
 import { EmptyState, LoadError, PageHeader, SectionHead, Segmented, SkeletonRows, ViewTabs } from '../../../components/ui/kit';
@@ -49,6 +49,7 @@ export default function ActivityPage() {
   const today = mounted ? localDate() : null;
   const now = useNow(30_000);
   const [tab, setTab] = useState<ActivityTab>('receipts');
+  const [scope, setScope] = useState<ReceiptScope>('athlete');
   const [channel, setChannel] = useState<Channel>('all');
   const [inboxFilter, setInboxFilter] = useState<InboxFilter>('open');
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
@@ -75,30 +76,27 @@ export default function ActivityPage() {
     window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
   }, []);
 
-  const receipts = useApi(
-    selectedDate ? `activity:${channel}:date:${selectedDate}` : `activity:${channel}`,
-    (signal) =>
-      api.activity.list(
-        {
-          limit: selectedDate ? DAY_LIMIT : PAGE,
-          ...(selectedDate ? { before: endOfLocalDayIso(selectedDate) } : {}),
-          ...(channel !== 'all' ? { channel } : {}),
-        },
-        signal,
-      ),
-  );
+  const listKey = `activity:${channel}:${selectedDate ?? 'all'}`;
+  const pageSize = selectedDate ? DAY_LIMIT : PAGE;
+  const receipts = useApi(listKey, async (signal) => ({
+    key: listKey,
+    items: await api.activity.list({
+      limit: pageSize,
+      ...(selectedDate ? { before: endOfLocalDayIso(selectedDate) } : {}),
+      ...(channel !== 'all' ? { channel } : {}),
+    }, signal),
+  }));
   const inbox = useApi('inbox', (signal) => api.inbox.list(signal));
-  const [older, setOlder] = useState<{ channel: Channel; items: ActivityItemDto[]; done: boolean } | null>(null);
+  const [older, setOlder] = useState<{ key: string; items: ActivityItemDto[]; done: boolean } | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
-
-  const items = useMemo(() => {
-    const first = receipts.data ?? [];
-    if (selectedDate) {
-      return first.filter((item) => localDate(new Date(item.occurred_at)) === selectedDate);
-    }
-    const seen = new Set(first.map((i) => i.id));
-    return [...first, ...(older?.channel === channel ? older.items.filter((i) => !seen.has(i.id)) : [])];
-  }, [receipts.data, older, channel, selectedDate]);
+  const loaded = useMemo(() => {
+    const first = receipts.data?.key === listKey ? receipts.data.items : [];
+    const seen = new Set(first.map((item) => item.id));
+    return [...first, ...(older?.key === listKey ? older.items.filter((item) => !seen.has(item.id)) : [])];
+  }, [listKey, receipts.data, older]);
+  const items = useMemo(() => loaded.filter((item) =>
+    (!selectedDate || localDate(new Date(item.occurred_at)) === selectedDate) && matchesScope(item, scope)
+  ), [loaded, scope, selectedDate]);
 
   const groups = useMemo(() => {
     const by = new Map<string, ActivityItemDto[]>();
@@ -115,14 +113,15 @@ export default function ActivityPage() {
     return counts;
   }, [items]);
 
-  const exhausted = selectedDate !== null ? true : older?.channel === channel ? older.done : (receipts.data?.length ?? 0) < PAGE;
+  const last = loaded.at(-1);
+  const exhausted = !last || (selectedDate !== null && localDate(new Date(last.occurred_at)) < selectedDate)
+    || (older?.key === listKey ? older.done : loaded.length < pageSize);
   const loadMore = async () => {
-    const last = items[items.length - 1];
-    if (!last || selectedDate !== null) return;
+    if (!last || exhausted) return;
     setLoadingMore(true);
     try {
-      const next = await api.activity.list({ limit: PAGE, before: last.occurred_at, ...(channel !== 'all' ? { channel } : {}) });
-      setOlder((prev) => ({ channel, items: [...(prev?.channel === channel ? prev.items : []), ...next], done: next.length < PAGE }));
+      const next = await api.activity.list({ limit: pageSize, before: last.occurred_at, ...(channel !== 'all' ? { channel } : {}) });
+      setOlder((prev) => ({ key: listKey, items: [...(prev?.key === listKey ? prev.items : []), ...next], done: next.length < pageSize }));
     } catch (error) {
       toast.fail("Couldn't load older receipts", error);
     } finally {
@@ -152,12 +151,7 @@ export default function ActivityPage() {
   return (
     <div>
       <PageHeader
-        eyebrow="Activity"
-        title={
-          <>
-            Every change, <span className="display-italic">on the record</span>.
-          </>
-        }
+        title="Activity"
         lede="Audit log of every change, with quick Undo."
         actions={
           today ? (
@@ -197,16 +191,13 @@ export default function ActivityPage() {
               </div>
             }
           />
-          <div className="no-scrollbar -mx-1 mb-4 overflow-x-auto px-1 md:hidden">
-            <Segmented
-              label="Filter by channel"
-              size="sm"
-              className="!flex-nowrap [&_.seg-opt]:!min-h-[36px]"
-              value={channel}
-              onChange={setChannel}
-              options={CHANNELS.map((c) => ({ value: c.value, label: c.label, tip: c.tip }))}
-            />
-          </div>
+          <ReceiptScopeFilter scope={scope} onChange={setScope} />
+          <label className="mb-4 flex items-center gap-2 text-[12px] text-ink-2 md:hidden">
+            Source
+            <select className="input input-sm !w-auto" value={channel} onChange={(e) => setChannel(e.target.value as Channel)}>
+              {CHANNELS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </select>
+          </label>
 
           {items.length > 0 && channel === 'all' ? (
             <div className="mb-5">
@@ -225,35 +216,18 @@ export default function ActivityPage() {
             </div>
           ) : null}
 
-          {receipts.initial ? (
+          {receipts.initial || (receipts.data?.key !== listKey && !receipts.error) ? (
             <SkeletonRows rows={8} />
-          ) : receipts.data === null ? (
+          ) : receipts.data?.key !== listKey ? (
             <LoadError error={receipts.error} what="your receipts" onRetry={receipts.reload} />
           ) : items.length === 0 ? (
             <EmptyState
-              title={
-                selectedDate
-                  ? `No receipts on ${selectedDate === todayStr ? 'today' : fmtDate(selectedDate, { year: selectedDate.slice(0, 4) !== todayStr.slice(0, 4) })}`
-                  : channel === 'all'
-                    ? 'No receipts yet'
-                    : `Nothing via ${CHANNELS.find((c) => c.value === channel)?.label}`
-              }
-              action={
-                selectedDate ? (
-                  <button type="button" className="btn btn-sm" onClick={() => updateDate(null)}>
-                    Show all dates
-                  </button>
-                ) : undefined
-              }
+              title="No matching receipts"
             >
-              {selectedDate
-                ? 'Step to another day or switch back to All dates to browse your full record.'
-                : channel === 'all'
-                  ? 'Logged meals, sets, and weigh-ins appear here.'
-                  : 'Switch back to All to see every channel.'}
+              {exhausted ? 'Try another scope, channel, or date.' : 'Load older receipts to continue searching this scope.'}
             </EmptyState>
           ) : (
-            <div className={receipts.loading ? 'opacity-70 transition-opacity' : 'transition-opacity'}>
+            <div className={receipts.loading ? ' transition-opacity' : 'transition-opacity'}>
               {groups.map(([day, list]) => (
                 <div key={day} className="mb-6">
                   <h3 className="sticky top-[56px] z-[1] -mx-1 flex items-baseline justify-between bg-bg/92 px-1 py-1.5 backdrop-blur">
@@ -267,17 +241,15 @@ export default function ActivityPage() {
                   </ul>
                 </div>
               ))}
-              {exhausted ? (
-                <p className="py-3 text-center text-[12px] text-ink-3">{selectedDate ? 'End of day.' : 'End of record.'}</p>
-              ) : (
-                <div className="flex justify-center py-2">
-                  <button type="button" className="btn tactile" disabled={loadingMore} onClick={() => void loadMore()}>
-                    {loadingMore ? <Loader2 size={14} className="animate-spin" /> : null} Load older
-                  </button>
-                </div>
-              )}
             </div>
           )}
+          {receipts.data?.key === listKey && !exhausted ? (
+            <div className="flex justify-center py-2">
+              <button type="button" className="btn tactile" disabled={loadingMore} onClick={() => void loadMore()}>
+                {loadingMore ? <Loader2 size={14} className="animate-spin" /> : null} Load older
+              </button>
+            </div>
+          ) : null}
         </section>
       ) : null}
 

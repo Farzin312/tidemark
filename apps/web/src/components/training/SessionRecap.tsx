@@ -4,13 +4,18 @@ import { Bookmark, Check, Loader2 } from 'lucide-react';
 import { useState, useSyncExternalStore } from 'react';
 import type { WorkoutSessionDto } from '@cadence/contracts';
 import { api, notifyDataChanged, type TrainingOverviewDto, type WorkoutFinishedDto } from '../../lib/client/api';
-import { fmt, fmtDate, fmtDuration, fmtTrim } from '../../lib/client/format';
+import { fmtDate, fmtDuration } from '../../lib/client/format';
+import { useApi } from '../../lib/client/hooks';
 import { groupsForExercise, MUSCLE_LABEL, type Muscle } from '../../lib/client/muscles';
-import { describeLoad } from '../../lib/client/training-math';
+import { formatVolume, useUnits } from '../../lib/client/units';
+import { useSession } from '../shell/ShellFrame';
 import { PR_LABEL, PrMedal } from '../ui/CadenceIcons';
 import { Num } from '../ui/Num';
 import { useToast } from '../ui/Toast';
 import { cx, InlineError, Sheet } from '../ui/kit';
+import { AdherenceSummary } from './Adherence';
+import { kgText, setLoadText, setQuantityText } from './live';
+import { readPlan } from './plan';
 
 // ─────────────────────────────────────────────────────────────── saved templates (quick-start refs)
 
@@ -27,7 +32,7 @@ export interface SavedTemplateRef {
   saved_at: string;
 }
 
-const SAVED_KEY = 'cadence.saved-templates.v1';
+const savedKey = (userId: string) => `cadence.saved-templates.v1:${userId}`;
 const SAVED_EVENT = 'cadence:saved-templates';
 const SAVED_MAX = 12;
 const EMPTY: SavedTemplateRef[] = [];
@@ -49,10 +54,11 @@ function asRef(v: unknown): SavedTemplateRef | null {
   return { id, name, template_day_id: dayId, source_session_id: str(r.source_session_id), saved_at: str(r.saved_at) ?? str(r.created_at) ?? '' };
 }
 
-function readSaved(): SavedTemplateRef[] {
+function readSaved(userId?: string): SavedTemplateRef[] {
+  if (!userId) return EMPTY;
   let raw: string | null = null;
   try {
-    raw = window.localStorage.getItem(SAVED_KEY);
+    raw = window.localStorage.getItem(savedKey(userId));
   } catch {
     raw = null;
   }
@@ -77,19 +83,21 @@ function subscribeSaved(listener: () => void): () => void {
   };
 }
 
-export function rememberSavedTemplate(ref: SavedTemplateRef): void {
+export function rememberSavedTemplate(userId: string | undefined, ref: SavedTemplateRef): void {
+  if (!userId) return;
   try {
-    const next = [ref, ...readSaved().filter((t) => t.id !== ref.id)].slice(0, SAVED_MAX);
-    window.localStorage.setItem(SAVED_KEY, JSON.stringify(next));
+    const next = [ref, ...readSaved(userId).filter((t) => t.id !== ref.id)].slice(0, SAVED_MAX);
+    window.localStorage.setItem(savedKey(userId), JSON.stringify(next));
   } catch {
     /* storage unavailable: the template is still saved on the server */
   }
   window.dispatchEvent(new CustomEvent(SAVED_EVENT));
 }
 
-export function forgetSavedTemplate(id: string): void {
+export function forgetSavedTemplate(userId: string | undefined, id: string): void {
+  if (!userId) return;
   try {
-    window.localStorage.setItem(SAVED_KEY, JSON.stringify(readSaved().filter((t) => t.id !== id)));
+    window.localStorage.setItem(savedKey(userId), JSON.stringify(readSaved(userId).filter((t) => t.id !== id)));
   } catch {
     /* storage unavailable */
   }
@@ -98,7 +106,9 @@ export function forgetSavedTemplate(id: string): void {
 
 /** Saved templates: any the server lists on the overview (optional field), then this device's, de-duplicated. */
 export function useSavedTemplates(overview?: TrainingOverviewDto): SavedTemplateRef[] {
-  const local = useSyncExternalStore(subscribeSaved, readSaved, () => EMPTY);
+  const { user } = useSession();
+  const local = useSyncExternalStore(subscribeSaved, () => readSaved(user?.user_id), () => EMPTY);
+  if (!user) return EMPTY;
   const extra = overview as (TrainingOverviewDto & { saved_templates?: unknown; templates?: unknown }) | undefined;
   const rawServer = extra?.saved_templates ?? extra?.templates;
   const server = Array.isArray(rawServer) ? rawServer.flatMap((x) => asRef(x) ?? []) : EMPTY;
@@ -118,6 +128,7 @@ export function useSavedTemplates(overview?: TrainingOverviewDto): SavedTemplate
 
 export function SaveTemplateInline({ session, compact = false }: { session: Pick<WorkoutSessionDto, 'id' | 'title' | 'local_date'>; compact?: boolean }) {
   const toast = useToast();
+  const { user } = useSession();
   const [name, setName] = useState(session.title ? `${session.title}` : `Session ${fmtDate(session.local_date, { weekday: false })}`);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState<string | null>(null);
@@ -131,7 +142,7 @@ export function SaveTemplateInline({ session, compact = false }: { session: Pick
     try {
       const res = await api.workouts.saveAsTemplate(session.id, { name: name.trim() });
       const ref = asRef(res.template);
-      rememberSavedTemplate({
+      rememberSavedTemplate(user?.user_id, {
         id: res.template.id,
         name: res.template.name,
         template_day_id: ref?.template_day_id ?? null,
@@ -167,7 +178,7 @@ export function SaveTemplateInline({ session, compact = false }: { session: Pick
         }}
       >
         <input
-          className="input min-h-[44px] min-w-0 flex-1"
+          className="input min-h-[44px] min-w-0 flex-1 text-[16px] sm:text-[14px]"
           aria-label="Template name"
           placeholder="Template name"
           value={name}
@@ -211,6 +222,10 @@ export function sessionRecapStats(session: WorkoutSessionDto) {
 export function SessionRecapSheet({ result, onClose }: { result: WorkoutFinishedDto | null; onClose: () => void }) {
   const session = result?.session ?? null;
   const stats = session ? sessionRecapStats(session) : null;
+  const units = useUnits();
+  // Finishing returns the bare session; adherence against the plan comes with the session view. Optional: the recap never waits on it.
+  const view = useApi(session ? `workout-recap:${session.id}` : null, (signal) => api.workouts.get(session?.id ?? '', signal));
+  const adherence = view.data && view.data.id === session?.id ? (view.data.adherence ?? null) : null;
   return (
     <Sheet
       open={result !== null}
@@ -218,9 +233,8 @@ export function SessionRecapSheet({ result, onClose }: { result: WorkoutFinished
       eyebrow="Workout complete"
       title={session?.title ?? 'Workout'}
       width={560}
-      kinetic
       footer={
-        <button type="button" className="btn btn-primary tactile min-h-[48px] w-full" onClick={onClose}>
+        <button type="button" className="btn btn-primary btn-lg tactile w-full" onClick={onClose}>
           Done
         </button>
       }
@@ -228,7 +242,7 @@ export function SessionRecapSheet({ result, onClose }: { result: WorkoutFinished
       {session && stats ? (
         <div className="space-y-6">
           <dl className="grid grid-cols-2 gap-x-4 gap-y-4 border-y border-line py-4 sm:grid-cols-4">
-            <RecapStat label="Volume" value={fmt(session.summary.volume_kg)} unit="kg" />
+            <RecapStat label="Volume" value={formatVolume(session.summary.volume_kg, units, { unit: false })} unit={units.load_unit} />
             <RecapStat label="Working sets" value={String(stats.workingSets)} />
             <RecapStat label="Duration" value={session.summary.duration_s ? fmtDuration(session.summary.duration_s) : null} />
             <RecapStat label="PRs" value={String(session.summary.pr_count)} gold={session.summary.pr_count > 0} />
@@ -240,7 +254,7 @@ export function SessionRecapSheet({ result, onClose }: { result: WorkoutFinished
               <ul className="mt-2 flex flex-wrap gap-1.5">
                 {stats.muscles.map(([m, n]) => (
                   <li key={m} className="chip num !h-auto !py-1">
-                    {MUSCLE_LABEL[m]} <span className="opacity-70">{n}</span>
+                    {MUSCLE_LABEL[m]} <span>{n}</span>
                   </li>
                 ))}
               </ul>
@@ -248,6 +262,8 @@ export function SessionRecapSheet({ result, onClose }: { result: WorkoutFinished
               <p className="mt-1.5 text-[13px] text-ink-3">— Not matched to a muscle group.</p>
             )}
           </section>
+
+          {adherence ? <AdherenceSummary adherence={adherence} plan={readPlan(session.plan)} /> : null}
 
           {stats.prs.length > 0 ? (
             <section>
@@ -258,8 +274,8 @@ export function SessionRecapSheet({ result, onClose }: { result: WorkoutFinished
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-[14px] font-semibold text-ink">{exercise}</span>
                       <span className="num block text-[12.5px] text-ink-2">
-                        {describeLoad(set.load_mode, set.input_load, set.input_unit)} × {set.reps ?? '—'}
-                        {set.e1rm_kg !== null ? <span className="text-ink-3"> · e1RM ~{fmtTrim(set.e1rm_kg, 1)} kg</span> : null}
+                        {setLoadText(set, units.load_unit)} × {setQuantityText(set)}
+                        {set.e1rm_kg !== null ? <span className="text-ink-3"> · e1RM ~{kgText(set.e1rm_kg, units.load_unit)}</span> : null}
                       </span>
                     </span>
                     {set.pr_flags.map((f) => (
@@ -308,7 +324,7 @@ function RecapStat({ label, value, unit, gold }: { label: string; value: string 
       <dt className="eyebrow !text-[10px]">{label}</dt>
       <dd className={cx('kin mt-1 truncate text-[34px] leading-none', gold && 'text-gold')} style={{ fontVariantNumeric: 'tabular-nums' }}>
         {value === null ? <Num value={null} unknownTip="No duration recorded" /> : value}
-        {unit && value !== null ? <span className="ml-1 text-[13px] text-ink-3">{unit}</span> : null}
+        {unit && value !== null ? <span className="text-[13px] text-ink-3"> {unit}</span> : null}
       </dd>
     </div>
   );

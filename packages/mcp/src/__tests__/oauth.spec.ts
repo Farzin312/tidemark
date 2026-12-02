@@ -14,6 +14,10 @@ import {
   createOAuthRoutes,
   hashToken,
   redirectUriMatches,
+  buildMcpInstructions,
+  mcpResourceDocumentationUrl,
+  webPath,
+  webUrl,
   type McpToolExecutorPort,
   type ToolExecutionRequest,
 } from '../index';
@@ -104,6 +108,38 @@ describe('discovery metadata (RFC 9728 / RFC 8414)', () => {
     expect(as.grant_types_supported).toEqual(['authorization_code', 'refresh_token']);
     expect(as.registration_endpoint).toBe(`${PUBLIC_URL}/oauth/register`);
     expect(as.revocation_endpoint).toBe(`${PUBLIC_URL}/oauth/revoke`);
+  });
+
+  it('publishes resource_documentation derived from the canonical public URL', () => {
+    expect(oauth.protectedResourceMetadata()).not.toHaveProperty('resource_documentation');
+    const documentation = mcpResourceDocumentationUrl('HTTPS://Cadence.Example.Home:443/');
+    expect(documentation).toBe(`${PUBLIC_URL}/settings#apps`);
+    const documented = new OAuthService({ publicUrl: PUBLIC_URL, resourceDocumentation: documentation! }, { store, rateLimiter: new InMemoryRateLimiter() });
+    expect(documented.protectedResourceMetadata()).toMatchObject({ resource: RESOURCE, resource_documentation: `${PUBLIC_URL}/settings#apps` });
+    // Never derived from credentials-bearing or non-http(s) URLs.
+    expect(mcpResourceDocumentationUrl('https://user:pw@cadence.example.home')).toBeUndefined();
+    expect(mcpResourceDocumentationUrl('javascript:alert(1)')).toBeUndefined();
+  });
+
+  it('builds canonical web deep links and instructions without leaking query data', () => {
+    expect(webPath('nutrition', { date: '2026-12-01' })).toBe('/nutrition?date=2026-12-01');
+    expect(webPath('nutrition', { date: '2026-12-01&token=x' })).toBe('/nutrition');
+    expect(webUrl(`${PUBLIC_URL}/`, 'training')).toBe(`${PUBLIC_URL}/training`);
+    expect(webUrl(null, 'settings_apps')).toBe('/settings#apps');
+    const instructions = buildMcpInstructions(PUBLIC_URL);
+    for (const route of ['/nutrition?date=YYYY-MM-DD', '/training', '/goals', '/progress', '/activity', '/settings#apps']) {
+      expect(instructions).toContain(`${PUBLIC_URL}${route}`);
+      expect(DEFAULT_MCP_INSTRUCTIONS).toContain(route);
+    }
+    expect(instructions).toContain(`The Tidemark web app is ${PUBLIC_URL}.`);
+    expect(buildMcpInstructions('https://user:secret@cadence.example.home')).not.toContain('secret');
+    for (const text of [DEFAULT_MCP_INSTRUCTIONS, instructions]) {
+      expect(text).toContain('match_quality');
+      expect(text).toContain('light does not make tuna a Light + Fit Greek yogurt');
+      expect(text).toContain('Never create a custom food with foods_manage until the user confirms it');
+      expect(text).toContain('action defer with defer_days');
+      expect(text).toContain('AMBIGUOUS_INPUT');
+    }
   });
 
   it('canonicalises resource URIs (case, default port, trailing slash)', () => {
@@ -504,6 +540,20 @@ describe('Streamable HTTP resource server', () => {
       name: 'training_program_manage',
       inputSchema: expect.objectContaining({ type: 'object', required: ['action'] }),
     }));
+    const program = list.result.tools.find((t: { name: string }) => t.name === 'training_program_manage');
+    expect(program.inputSchema.properties.action.enum).toEqual(expect.arrayContaining(['advance', 'defer']));
+    expect(program.inputSchema.properties).toHaveProperty('defer_days');
+    expect(program.inputSchema.properties).toHaveProperty('anchor_date');
+    const planned = JSON.stringify(program.inputSchema.properties.days);
+    for (const field of ['optional', 'alternatives', 'is_unilateral', 'progression_rule', 'is_deload', 'resolution_mode']) expect(planned).toContain(`"${field}"`);
+    for (const tool of list.result.tools as { name: string; description: string; inputSchema: Record<string, unknown> }[]) {
+      const json = JSON.stringify(tool.inputSchema);
+      expect(json).not.toContain('"$schema"');
+      expect('oneOf' in tool.inputSchema && 'properties' in tool.inputSchema).toBe(false);
+    }
+    const search = list.result.tools.find((t: { name: string }) => t.name === 'foods_search');
+    expect(search.description).toContain('generic_fallback');
+    expect(search.description).toContain('external_candidates');
     const call = await (await rpc(11, 'tools/call', { name: 'training_program_manage', arguments: { action: 'list' } })).json();
     expect(call.result.isError).toBeFalsy();
     expect(executor.calls[0]).toMatchObject({ toolName: 'training_program_manage', baseTier: 0 });

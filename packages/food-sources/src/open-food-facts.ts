@@ -1,5 +1,5 @@
 /**
- * Open Food Facts API v2 client — barcode lookup.
+ * Open Food Facts API client — barcode lookup (API v2) and read-only free-text search (`/cgi/search.pl`).
  *
  * Licence: database ODbL 1.0, product content DbCL. OFF rows are a per-instance runtime cache (license 'odbl',
  * `cache_expires_at` set) and every text field is untrusted (`is_untrusted_text = true`): it is sanitised here and
@@ -95,6 +95,10 @@ export interface OpenFoodFactsOptions {
   timeoutMs?: number;
   /** Max product reads per minute (default 90, under OFF's 100/min guidance). */
   requestsPerMinute?: number;
+  /** Max text searches per minute (default 8, under OFF's 10/min search guidance). Excess fails fast (RATE_LIMITED). */
+  searchesPerMinute?: number;
+  /** Timeout for text searches (default 4 s): search is an optional, fail-soft enrichment. */
+  searchTimeoutMs?: number;
   fetcher?: HttpFetcher;
   clock?: Clock;
 }
@@ -117,7 +121,9 @@ export class OpenFoodFactsClient {
   readonly #ua: string;
   readonly #base: string;
   readonly #fetch: HttpFetcher;
+  readonly #searchFetch: HttpFetcher;
   readonly #limiter: RateLimiter;
+  readonly #searchLimiter: RateLimiter;
 
   constructor(opts: OpenFoodFactsOptions) {
     const ua = (opts.userAgent ?? '').trim();
@@ -127,10 +133,52 @@ export class OpenFoodFactsClient {
     this.#ua = ua;
     this.#base = (opts.baseUrl ?? OFF_BASE_URL).replace(/\/+$/, '');
     this.#limiter = new RateLimiter(opts.requestsPerMinute ?? 90, 60_000, opts.clock ?? systemClock);
+    this.#searchLimiter = new RateLimiter(opts.searchesPerMinute ?? 8, 60_000, opts.clock ?? systemClock, 0);
     const timeoutMs = opts.timeoutMs ?? 8_000;
+    const searchTimeoutMs = opts.searchTimeoutMs ?? 4_000;
     this.#fetch =
       opts.fetcher ??
       ((url, init) => safeFetch(url, { profile: 'strict_public', method: init.method, headers: init.headers, timeoutMs, maxBytes: 2 * 1024 * 1024 }));
+    this.#searchFetch =
+      opts.fetcher ??
+      ((url, init) => safeFetch(url, { profile: 'strict_public', method: init.method, headers: init.headers, timeoutMs: searchTimeoutMs, maxBytes: 2 * 1024 * 1024 }));
+  }
+
+  /**
+   * Free-text product search (read-only candidates; nothing is persisted here). Same SSRF-guarded egress profile,
+   * a short timeout and a fail-fast client-side rate limit. Products without a valid code are skipped.
+   */
+  async searchFoods(query: string, limit = 5, now: Date = new Date()): Promise<NormalizedFood[]> {
+    const q = sanitizeFoodText(query, { maxLength: 120 });
+    if (!q) throw new FoodSourceError('INVALID_INPUT', 'empty query');
+    const pageSize = Math.min(Math.max(Math.trunc(limit) || 5, 1), 20);
+    await this.#searchLimiter.acquire();
+    const url =
+      `${this.#base}/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1` +
+      `&page_size=${pageSize}&fields=${OFF_PRODUCT_FIELDS.join(',')}`;
+    let res;
+    try {
+      res = await this.#searchFetch(url, { method: 'GET', headers: { 'user-agent': this.#ua, accept: 'application/json' } });
+    } catch (err) {
+      throw new FoodSourceError('UPSTREAM_ERROR', `Open Food Facts search failed: ${(err as Error).message}`, { cause: err });
+    }
+    if (res.status === 429) throw new FoodSourceError('RATE_LIMITED', 'Open Food Facts rate limit reached', { status: 429 });
+    if (res.status < 200 || res.status >= 300) throw new FoodSourceError('UPSTREAM_ERROR', `Open Food Facts responded ${res.status}`, { status: res.status });
+    let data: { products?: OffProduct[] };
+    try {
+      data = res.json();
+    } catch (err) {
+      throw new FoodSourceError('INVALID_RESPONSE', 'Open Food Facts returned invalid JSON', { cause: err });
+    }
+    const out: NormalizedFood[] = [];
+    for (const product of Array.isArray(data?.products) ? data.products.slice(0, pageSize) : []) {
+      try {
+        out.push(normalizeOffProduct(product, now));
+      } catch {
+        /* skip products without a valid code */
+      }
+    }
+    return out;
   }
 
   get userAgent(): string {

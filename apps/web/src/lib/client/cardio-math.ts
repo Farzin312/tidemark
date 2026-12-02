@@ -5,12 +5,23 @@
 import { cardioPace, distanceMeters, heartRateSummary, type DistanceUnit } from '@cadence/domain';
 import type { CardioActivityDto } from '@cadence/contracts';
 
+/**
+ * Label colour for text drawn on a zone fill (`Z2` inside a bar): white on the light theme's fills, obsidian on
+ * the dark theme's. Always pair a zone fill with this, never with a fixed `text-white`.
+ */
+export const ZONE_INK = 'var(--zone-ink)';
+
+/**
+ * Heart-rate zones. `color` is a theme-aware CSS variable (`--zone-1`..`--zone-5` in `globals.css`), so it works
+ * in `style={{ background }}` and in SVG `fill` / `stroke`, and every fill carries a `ZONE_INK` label at 5:1 or
+ * better in both themes.
+ */
 export const ZONES = [
-  { zone: 1, name: 'Recovery', range: '< 60%', color: '#8fa3ad' },
-  { zone: 2, name: 'Aerobic base', range: '60–70%', color: '#4f9d8b' },
-  { zone: 3, name: 'Tempo', range: '70–80%', color: '#d9a441' },
-  { zone: 4, name: 'Threshold', range: '80–90%', color: '#d97706' },
-  { zone: 5, name: 'VO₂max', range: '≥ 90%', color: '#c84b31' },
+  { zone: 1, name: 'Recovery', range: '< 60%', color: 'var(--zone-1)', ink: ZONE_INK },
+  { zone: 2, name: 'Aerobic base', range: '60–70%', color: 'var(--zone-2)', ink: ZONE_INK },
+  { zone: 3, name: 'Tempo', range: '70–80%', color: 'var(--zone-3)', ink: ZONE_INK },
+  { zone: 4, name: 'Threshold', range: '80–90%', color: 'var(--zone-4)', ink: ZONE_INK },
+  { zone: 5, name: 'VO₂max', range: '≥ 90%', color: 'var(--zone-5)', ink: ZONE_INK },
 ] as const;
 
 export interface ZoneSummary {

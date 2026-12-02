@@ -1,10 +1,9 @@
 'use client';
 
-import { Minus, Pause, Play, Plus, RotateCcw, Timer, Volume2, VolumeX } from 'lucide-react';
-import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { ChevronDown, Play, RotateCcw, SkipForward, Timer, Volume2, VolumeX } from 'lucide-react';
+import { useId } from 'react';
 import { fmtClock } from '../../lib/client/format';
-import { polar } from '../../lib/client/geometry';
-import { useLocalState, useNow } from '../../lib/client/hooks';
+import { useNow } from '../../lib/client/hooks';
 import { cx } from '../ui/kit';
 
 export interface RestState {
@@ -84,232 +83,156 @@ export function playRestChime(): void {
 }
 
 export const REST_PRESETS = [60, 90, 120, 180] as const;
-const C = 110;
-const R = 90;
-const LEN = 2 * Math.PI * R;
 
-/** Rest countdown ring with luminous field, 12 refined hour markers, rounded arc cap, and 44px controls. */
-export function RestTimer({
-  rest,
-  onChange,
-  preset,
-  onPreset,
-  muted: controlledMuted,
-  onToggleMute,
-  suppressAlert = false,
-  autoStart,
-  onAutoStart,
-}: {
-  rest: RestState;
-  onChange: (next: RestState) => void;
-  preset: number;
-  onPreset: (seconds: number) => void;
-  muted?: boolean;
-  onToggleMute?: () => void;
-  /** Set true when a parent (e.g. LiveSession) already handles the single-fire audio/vibration alert. */
-  suppressAlert?: boolean;
-  /** Optional "Auto-start rest" switch; rendered only when both are provided. */
-  autoStart?: boolean;
-  onAutoStart?: (next: boolean) => void;
-}) {
-  const gradId = useId();
-  const [localMuted, setLocalMuted] = useLocalState<boolean>(REST_MUTED_KEY, false);
-  const muted = controlledMuted ?? localMuted;
-  const toggleMute = () => {
-    if (muted) primeRestAudio();
-    if (onToggleMute) onToggleMute();
-    else setLocalMuted(!localMuted);
-  };
+interface RestClock {
+  running: boolean;
+  done: boolean;
+  /** Whole seconds left while running; the preset while idle. */
+  remaining: number;
+  /** 1 → 0 across the countdown; 0 while idle. */
+  frac: number;
+}
 
+function useRestClock(rest: RestState, preset: number): RestClock {
   const running = rest.endsAt !== null;
-  const now = useNow(200, running);
+  const now = useNow(250, running);
   const remainingMs = rest.endsAt === null ? 0 : Math.max(0, rest.endsAt - now);
-  const remaining = running ? Math.ceil(remainingMs / 1000) : preset;
-  const frac = running && rest.totalS > 0 ? Math.min(1, Math.max(0, remainingMs / (rest.totalS * 1000))) : 1;
-  const done = running && remainingMs === 0;
-  const buzzed = useRef<number | null>(null);
-  const [flash, setFlash] = useState(false);
-
-  useEffect(() => {
-    if (!done || rest.endsAt === null || buzzed.current === rest.endsAt) return;
-    buzzed.current = rest.endsAt;
-    if (!suppressAlert) {
-      try {
-        navigator.vibrate?.([120, 60, 120]);
-      } catch {
-        /* vibration is a nicety */
-      }
-      if (!muted) playRestChime();
-    }
-    setFlash(true);
-    const t = window.setTimeout(() => setFlash(false), 1400);
-    return () => window.clearTimeout(t);
-  }, [done, rest.endsAt, muted, suppressAlert]);
-
-  const start = (seconds: number) => {
-    if (!muted) primeRestAudio();
-    onChange({ endsAt: Date.now() + seconds * 1000, totalS: seconds });
+  return {
+    running,
+    done: running && remainingMs === 0,
+    remaining: running ? Math.ceil(remainingMs / 1000) : preset,
+    frac: running && rest.totalS > 0 ? Math.min(1, Math.max(0, remainingMs / (rest.totalS * 1000))) : 0,
   };
-  const nudge = (delta: number) => {
-    if (!muted) primeRestAudio();
-    if (!running || rest.endsAt === null) return onPreset(Math.max(15, preset + delta));
-    const base = Math.max(Date.now(), rest.endsAt);
-    const nextEnd = Math.max(Date.now() + 1000, base + delta * 1000);
-    onChange({ endsAt: nextEnd, totalS: Math.max(rest.totalS + delta, Math.ceil((nextEnd - Date.now()) / 1000)) });
-  };
+}
 
-  const capOrigin = polar(C, C, R, 0);
-  const ringColor = done ? 'var(--ok)' : 'var(--accent)';
+/**
+ * The rest timer at rest: one compact pill in the session header (`1:30`). It never takes more room than
+ * this while idle; tapping it opens `RestBar`, and a running countdown shows the bar on its own.
+ */
+export function RestPill({ rest, preset, open, controls, onToggle }: { rest: RestState; preset: number; open: boolean; controls: string; onToggle: () => void }) {
+  const clock = useRestClock(rest, preset);
+  return (
+    <button
+      type="button"
+      className={cx(
+        'tactile inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full border px-3 transition-colors [@media(pointer:fine)]:md:min-h-[36px]',
+        clock.done ? 'border-ok text-ok' : clock.running ? 'border-accent text-accent-ink' : open ? 'border-ink-3 text-ink' : 'border-line text-ink-2 hover:border-ink-3 hover:text-ink',
+      )}
+      aria-expanded={open || clock.running}
+      aria-controls={controls}
+      aria-label={clock.running ? (clock.done ? 'Rest finished. Show the rest timer' : `Rest: ${fmtClock(clock.remaining)} remaining. Show the rest timer`) : `Rest timer, ${fmtClock(preset)}. Show the rest timer`}
+      title="Rest timer"
+      onClick={onToggle}
+    >
+      <Timer size={14} aria-hidden />
+      <span className="num kin text-[17px] leading-none">{clock.done ? 'Go' : fmtClock(clock.remaining)}</span>
+    </button>
+  );
+}
+
+/**
+ * The rest timer in use: a slim bar under the session header with the countdown, ±15 s and Skip. `expanded`
+ * adds the rest lengths, auto-start and the chime switch. The parent renders it only while a rest is running or
+ * the pill was tapped.
+ */
+export function RestBar({
+  id,
+  rest,
+  preset,
+  expanded,
+  muted,
+  autoStart,
+  onStart,
+  onStop,
+  onNudge,
+  onPreset,
+  onToggleMute,
+  onAutoStart,
+  onToggleExpanded,
+}: {
+  id: string;
+  rest: RestState;
+  preset: number;
+  expanded: boolean;
+  muted: boolean;
+  autoStart: boolean;
+  onStart: () => void;
+  onStop: () => void;
+  onNudge: (deltaSeconds: number) => void;
+  onPreset: (seconds: number) => void;
+  onToggleMute: () => void;
+  onAutoStart: (next: boolean) => void;
+  onToggleExpanded: () => void;
+}) {
+  const optionsId = useId();
+  const clock = useRestClock(rest, preset);
+  const tone = clock.done ? 'text-ok' : clock.running ? 'text-ink' : 'text-ink-2';
 
   return (
-    <div className="flex flex-col items-center">
-      <div
-        className="surface-luminous relative w-full max-w-[236px]"
-        style={
-          {
-            ['--glow' as string]: ringColor,
-            ['--glow-strength' as string]: running ? '22%' : '14%',
-            ['--glow-inset' as string]: '-6%',
-          } as CSSProperties
-        }
-      >
-        <svg
-          viewBox="0 0 220 220"
-          className="block w-full overflow-visible"
-          role="timer"
-          aria-label={running ? `Rest: ${fmtClock(remaining)} remaining` : `Rest timer set to ${fmtClock(preset)}`}
-        >
-          <defs>
-            <linearGradient id={gradId} gradientUnits="userSpaceOnUse" x1="30" y1="20" x2="190" y2="200">
-              <stop offset="0%" stopColor={ringColor} stopOpacity="0.65" />
-              <stop offset="100%" stopColor={ringColor} />
-            </linearGradient>
-          </defs>
-          {/* 12 subtle hour markers */}
-          {Array.from({ length: 12 }, (_, i) => {
-            const a = (i / 12) * Math.PI * 2 - Math.PI / 2;
-            const quarter = i % 3 === 0;
-            const r1 = 103;
-            const r2 = quarter ? 109 : 106.5;
-            return (
-              <line
-                key={i}
-                x1={C + r1 * Math.cos(a)}
-                y1={C + r1 * Math.sin(a)}
-                x2={C + r2 * Math.cos(a)}
-                y2={C + r2 * Math.sin(a)}
-                stroke="var(--ink-3)"
-                strokeWidth={quarter ? 1.5 : 1}
-                strokeLinecap="round"
-                opacity={quarter ? 0.75 : 0.4}
-              />
-            );
-          })}
-          <circle cx={C} cy={C} r={R} fill="none" stroke="var(--line)" strokeWidth={10} />
-          <circle
-            className="arc-draw"
-            cx={C}
-            cy={C}
-            r={R}
-            fill="none"
-            stroke={`url(#${gradId})`}
-            strokeWidth={10}
-            strokeLinecap="round"
-            strokeDasharray={`${LEN} ${LEN}`}
-            strokeDashoffset={LEN * (1 - frac)}
-            transform={`rotate(-90 ${C} ${C})`}
-            opacity={frac <= 0.002 ? 0 : 1}
-            style={
-              {
-                ['--len' as string]: LEN,
-                transition: running ? 'stroke-dashoffset 220ms linear, stroke 200ms ease-out' : 'stroke-dashoffset 500ms var(--ease-out), stroke 200ms ease-out',
-              } as CSSProperties
-            }
-          />
-          {frac > 0.01 ? (
-            <g
-              style={{
-                transform: `rotate(${frac * 360}deg)`,
-                transformOrigin: `${C}px ${C}px`,
-                transition: running ? 'transform 220ms linear' : 'transform 500ms var(--ease-out)',
-              }}
-            >
-              <circle cx={capOrigin.x} cy={capOrigin.y} r={10} fill={ringColor} opacity={0.22} />
-              <circle cx={capOrigin.x} cy={capOrigin.y} r={3.5} fill="var(--bg)" />
-            </g>
-          ) : null}
-        </svg>
-        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-          <p className="eyebrow !text-[10px]">{done ? 'Go' : running ? 'Rest' : 'Ready'}</p>
-          <p className={cx('kin text-[76px] leading-[0.86] text-ink', flash && 'pop', done && '!text-ok')} style={{ fontVariantNumeric: 'tabular-nums' }}>
-            {fmtClock(remaining)}
-          </p>
-          {running && !done ? <p className="num mt-1 text-[10.5px] text-ink-3">of {fmtClock(rest.totalS)}</p> : null}
-        </div>
-      </div>
-
-      <div className="mt-3 flex items-center gap-1.5">
-        <button type="button" className="btn btn-icon !h-11 !min-h-[44px] !w-11" aria-label="15 seconds less" onClick={() => nudge(-15)}>
-          <Minus size={16} />
-        </button>
-        {running ? (
-          <button type="button" className="btn btn-primary !min-h-[44px] min-w-[112px]" onClick={() => onChange({ endsAt: null, totalS: rest.totalS })}>
-            {done ? <RotateCcw size={15} /> : <Pause size={15} />} {done ? 'Reset' : 'Stop'}
+    <div id={id} className="rise relative border-t border-line" role="group" aria-label="Rest timer">
+      {clock.running ? (
+        <span
+          className="pointer-events-none absolute inset-x-0 top-[-1px] h-[2px] origin-left transition-transform duration-300 ease-linear"
+          style={{ background: clock.done ? 'var(--ok)' : 'var(--accent)', transform: `scaleX(${clock.done ? 1 : clock.frac})` }}
+          aria-hidden
+        />
+      ) : null}
+      <div className="flex items-center justify-between gap-2 py-1.5">
+        <p className="flex min-w-0 items-baseline gap-2" role="timer" aria-label={clock.running ? `Rest: ${fmtClock(clock.remaining)} remaining` : `Rest timer ready, ${fmtClock(preset)}`}>
+          <span className={cx('eyebrow !text-[10px]', clock.done ? '!text-ok' : clock.running ? '!text-accent-ink' : undefined)}>{clock.done ? 'Go' : clock.running ? 'Rest' : 'Ready'}</span>
+          <span className={cx('num kin text-[28px] leading-none', tone)}>{fmtClock(clock.remaining)}</span>
+          {clock.running && !clock.done ? <span className="num hidden text-[11.5px] text-ink-3 min-[420px]:inline">of {fmtClock(rest.totalS)}</span> : null}
+        </p>
+        <div className="flex shrink-0 items-center gap-1">
+          <button type="button" className="btn btn-quiet btn-sm num !px-2" onClick={() => onNudge(-15)} aria-label="15 seconds less rest">
+            −15s
           </button>
-        ) : (
-          <button type="button" className="btn btn-primary !min-h-[44px] min-w-[112px]" onClick={() => start(preset)}>
-            <Play size={15} /> Start
+          <button type="button" className="btn btn-quiet btn-sm num !px-2" onClick={() => onNudge(15)} aria-label="15 seconds more rest">
+            +15s
           </button>
-        )}
-        <button type="button" className="btn btn-icon !h-11 !min-h-[44px] !w-11" aria-label="15 seconds more" onClick={() => nudge(15)}>
-          <Plus size={16} />
-        </button>
-      </div>
-      <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
-        <div role="radiogroup" aria-label="Rest length" className="flex flex-wrap justify-center gap-1.5">
-          {REST_PRESETS.map((s) => (
-            <button
-              key={s}
-              type="button"
-              role="radio"
-              aria-checked={preset === s}
-              data-on={preset === s}
-              className="pill num"
-              onClick={() => {
-                onPreset(s);
-                if (running) start(s);
-              }}
-            >
-              {s}s
+          {clock.running ? (
+            <button type="button" className="btn btn-sm !px-2.5" onClick={onStop} aria-label={clock.done ? 'Reset the rest timer' : 'Skip the rest'}>
+              {clock.done ? <RotateCcw size={13} aria-hidden /> : <SkipForward size={13} aria-hidden />} {clock.done ? 'Reset' : 'Skip'}
             </button>
-          ))}
+          ) : (
+            <button type="button" className="btn btn-sm !px-2.5" onClick={onStart} aria-label={`Start a ${preset} second rest`}>
+              <Play size={12} aria-hidden /> Start
+            </button>
+          )}
+          <button type="button" className="btn btn-quiet btn-icon btn-sm" aria-expanded={expanded} aria-controls={optionsId} aria-label="Rest length, auto-start and chime" onClick={onToggleExpanded}>
+            <ChevronDown size={15} className={cx('transition-transform', expanded && 'rotate-180')} aria-hidden />
+          </button>
         </div>
-        <button
-          type="button"
-          className="btn btn-quiet btn-icon btn-sm !h-9 !w-9"
-          aria-label={muted ? 'Unmute rest chime' : 'Mute rest chime'}
-          aria-pressed={muted}
-          title={muted ? 'Chime muted — tap to enable' : 'Chime on — tap to mute'}
-          onClick={toggleMute}
-        >
-          {muted ? <VolumeX size={15} className="text-ink-3" /> : <Volume2 size={15} />}
-        </button>
       </div>
-      {autoStart !== undefined && onAutoStart ? (
-        <button
-          type="button"
-          role="switch"
-          aria-checked={autoStart}
-          data-on={autoStart}
-          className="pill mt-2 min-h-[44px] lg:min-h-[38px]"
-          title="Start the countdown automatically after each working set"
-          onClick={() => {
-            if (!autoStart && !muted) primeRestAudio();
-            onAutoStart(!autoStart);
-          }}
-        >
-          <Timer size={13} aria-hidden /> Auto-start rest {autoStart ? 'on' : 'off'}
-        </button>
+      {expanded ? (
+        <div id={optionsId} className="-mx-1 flex items-center gap-1.5 overflow-x-auto px-1 pb-2">
+          <div role="radiogroup" aria-label="Rest length" className="flex shrink-0 gap-1.5">
+            {REST_PRESETS.map((sec) => (
+              <button key={sec} type="button" role="radio" aria-checked={preset === sec} data-on={preset === sec} data-tone="quiet" className="pill num shrink-0" onClick={() => onPreset(sec)}>
+                {fmtClock(sec)}
+              </button>
+            ))}
+          </div>
+          <span className="mx-0.5 h-5 w-px shrink-0 bg-line" aria-hidden />
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoStart}
+            data-on={autoStart}
+            data-tone="quiet"
+            className="pill shrink-0"
+            title="Start the countdown automatically after each working set"
+            onClick={() => {
+              if (!autoStart && !muted) primeRestAudio();
+              onAutoStart(!autoStart);
+            }}
+          >
+            Auto-start {autoStart ? 'on' : 'off'}
+          </button>
+          <button type="button" role="switch" aria-checked={!muted} data-on={!muted} data-tone="quiet" className="pill shrink-0" title={muted ? 'Chime muted' : 'Chime on'} onClick={onToggleMute}>
+            {muted ? <VolumeX size={13} aria-hidden /> : <Volume2 size={13} aria-hidden />} Chime {muted ? 'off' : 'on'}
+          </button>
+        </div>
       ) : null}
     </div>
   );

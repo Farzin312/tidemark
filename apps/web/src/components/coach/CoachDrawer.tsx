@@ -2,7 +2,7 @@
 
 import { Eraser, Maximize2, PanelRightClose, PanelRightOpen, X } from 'lucide-react';
 import Link from 'next/link';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { IconCoach } from '../ui/CadenceIcons';
 import { cx } from '../ui/kit';
 import { EngineBadge } from './Cards';
@@ -27,6 +27,12 @@ export function CoachDrawer() {
     return () => window.removeEventListener('keydown', onKey);
   }, [open, setOpen]);
 
+  // Mount on first use. Hiding the landmark on close preserves drafts and reviewed cards.
+  const [visited, setVisited] = useState(false);
+  useEffect(() => {
+    if (open) setVisited(true);
+  }, [open]);
+  if (!open && !visited) return null;
   const empty = thread.length === 0;
 
   return (
@@ -34,17 +40,18 @@ export function CoachDrawer() {
       {open ? <button type="button" aria-label="Close coach" tabIndex={-1} className={cx('fade-in fixed inset-0 z-[55] cursor-default', docked ? 'xl:hidden' : '')} style={{ background: 'var(--scrim)' }} onClick={close} /> : null}
       <aside
         aria-label="Tidemark AI Coach"
-        inert={!open}
+        hidden={!open}
         className={cx(
-          'fixed inset-y-0 right-0 z-[60] flex w-full flex-col border-l border-line bg-bg transition-transform duration-300 ease-out sm:max-w-[460px] lg:max-w-[500px] xl:max-w-[440px] 2xl:max-w-[500px]',
-          open ? 'translate-x-0' : 'pointer-events-none translate-x-full',
+          'fixed inset-y-0 right-0 z-[60] w-full flex-col border-l border-line bg-bg sm:max-w-[460px] lg:max-w-[500px] xl:max-w-[440px] 2xl:max-w-[500px]',
+          open ? 'flex' : 'hidden',
         )}
         style={{ boxShadow: open ? 'var(--shadow-sheet)' : 'none' }}
       >
         <header className="safe-t flex items-center gap-1 border-b border-line/70 py-2 pl-5 pr-2">
           <IconCoach size={19} className="shrink-0 text-ink" />
           <p className="ml-1 text-[15px] font-semibold tracking-[-0.015em] text-ink">Coach</p>
-          <div className="ml-1.5 min-w-0 flex-1">
+          {!engine.loading && <span aria-hidden className="text-ink-3">{' · '}</span>}
+          <div className="ml-1 min-w-0 flex-1">
             <EngineBadge engine={engine} />
           </div>
           <Link href="/coach" onClick={close} className="btn btn-quiet btn-icon shrink-0" title="Open full Coach" aria-label="Open the full Coach page">

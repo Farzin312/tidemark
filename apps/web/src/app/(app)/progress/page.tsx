@@ -1,18 +1,20 @@
 'use client';
 
-import { Plus } from 'lucide-react';
+import { Camera, Plus } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { api, type ProgressOverviewDto } from '../../../lib/client/api';
-import { fmt, fmtDate, titleCase } from '../../../lib/client/format';
+import { useUnits, kgToDisplay } from '../../../lib/client/units';
+import { addDays, fmt, fmtDate, titleCase } from '../../../lib/client/format';
 import { useApi } from '../../../lib/client/hooks';
-import { QuickLogBar } from '../../../components/coach/QuickLogBar';
+import { useCoach } from '../../../components/coach/CoachProvider';
+import { AttachButton } from '../../../components/coach/VisionAttach';
 import { Backfill } from '../../../components/progress/Backfill';
-import { MeasurementHistory, type MeasurementHistoryRow } from '../../../components/progress/MeasurementHistory';
+import { measurementDisplay, MeasurementHistory, type MeasurementHistoryRow } from '../../../components/progress/MeasurementHistory';
 import { TdeeMath } from '../../../components/progress/TdeeMath';
 import { WeightChart } from '../../../components/progress/WeightChart';
 import { StreakStrip } from '../../../components/today/StreakStrip';
-import { PrMedal } from '../../../components/ui/CadenceIcons';
+import { IconSpark, PrMedal } from '../../../components/ui/CadenceIcons';
 import { Delta, Num } from '../../../components/ui/Num';
 import { LoadError, Meter, PageHeader, SectionHead, Segmented, Sheet, Skeleton, SkeletonRows, ViewTabs } from '../../../components/ui/kit';
 
@@ -40,6 +42,8 @@ export default function ProgressPage() {
   const overview = useApi(`progress:${zoom}`, (signal) => api.progress.overview(Number(zoom), signal));
   // The calendar summary carries the streaks (and the server's own "today") on servers that compute them.
   const calendar = useApi('calendar:current', (signal) => api.calendar.month(undefined, signal));
+  const coach = useCoach();
+  const units = useUnits();
   const router = useRouter();
   const data = overview.data;
   const streaks = calendar.data?.streaks ?? null;
@@ -71,12 +75,7 @@ export default function ProgressPage() {
   return (
     <div>
       <PageHeader
-        eyebrow="Progress"
-        title={
-          <>
-            The trend, <span className="display-italic">not the noise</span>.
-          </>
-        }
+        title="Progress"
         lede="Weight trend, expenditure, and body measurements."
         actions={
           <>
@@ -94,11 +93,14 @@ export default function ProgressPage() {
             <button type="button" className="btn btn-primary tactile" onClick={() => setLogOpen(true)}>
               <Plus size={15} /> Log measurement
             </button>
+            <button type="button" className="btn btn-sm rounded-full" onClick={() => coach.compose('Explain my weight trend and expenditure.', 'tdee')}><IconSpark size={14} /> Ask Coach why</button>
+            <AttachButton className="btn btn-sm rounded-full" label="Read a scale photo with Coach" disabled={coach.busy} onFile={(file) => {
+              coach.setOpen(true);
+              void coach.sendImage(file, 'Read this scale photo.');
+            }}><Camera size={14} /> Read scale photo</AttachButton>
           </>
         }
       />
-
-      <QuickLogBar context="progress" className="-mt-1 mb-6" />
 
       {overview.initial ? (
         <div className="space-y-6">
@@ -127,10 +129,12 @@ export default function ProgressPage() {
                   title="Weight trend"
                   aside={<span className="num text-[11.5px] text-ink-3">{`${fmtDate(data.range.from, { weekday: false })} – ${fmtDate(data.range.to, { weekday: false })}`}</span>}
                 />
-                <div className={overview.loading ? 'opacity-60 transition-opacity' : 'transition-opacity'}>
+                <div aria-busy={overview.loading}>
                   <WeightChart weight={data.weight} onOpenLog={() => setLogOpen(true)} />
                 </div>
               </section>
+
+              <LatestBodyMetrics data={data} />
 
               <section className="band">
                 <SectionHead
@@ -163,13 +167,52 @@ export default function ProgressPage() {
       )}
 
       <Sheet open={logOpen} onClose={() => setLogOpen(false)} eyebrow="Log & backfill" title="Log measurements" width={640}>
-        {logOpen ? <Backfill defaultUnits={data?.weight.unit === 'lb' ? 'imperial' : 'metric'} onSaved={() => setLogOpen(false)} /> : null}
+        {logOpen && units.ready ? (
+          <Backfill onSaved={() => setLogOpen(false)} />
+        ) : <SkeletonRows rows={3} />}
       </Sheet>
     </div>
   );
 }
 
+function LatestBodyMetrics({ data }: { data: ProgressOverviewDto }) {
+  const units = useUnits();
+  const weights = [...data.weight.observations].sort((a, b) => b.measured_at.localeCompare(a.measured_at));
+  const latest = weights[0];
+  const prior = latest && weights.find((w) => w.local_date <= addDays(latest.local_date, -30));
+  const weight = latest && {
+    latest_value: latest.value, unit: data.weight.unit, local_date: latest.local_date,
+    change_30d: prior ? latest.value - prior.value : null,
+  };
+
+  return (
+    <section className="band">
+      <SectionHead title="Latest body metrics" />
+      <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+        {['body_weight', 'body_fat_pct', 'waist', 'resting_heart_rate'].map((key) => {
+          const metric = key === 'body_weight' ? weight : data.measurements.find((m) => m.metric === key);
+          const reading = metric && measurementDisplay(metric.latest_value, metric.unit, units);
+          const delta = metric?.change_30d != null ? measurementDisplay(metric.change_30d, metric.unit, units) : null;
+          const decimals = reading?.unit === 'bpm' ? 0 : 1;
+          return (
+            <div key={key}>
+              <dt className="text-[13px] font-medium text-ink-2">{METRIC_LABEL[key]}</dt>
+              <dd className="mt-1 text-[22px] font-semibold leading-tight">
+                {units.ready ? <Num value={reading?.value} unit={reading?.unit} decimals={decimals} unknownTip="No reading available" /> : <Skeleton className="h-6 w-16" />}
+              </dd>
+              {metric && <dd className="num mt-1 text-xs text-ink-3">{fmtDate(metric.local_date, { weekday: false })}</dd>}
+              {units.ready && delta && <dd className="mt-1 text-xs text-ink-2"><Delta value={delta.value} decimals={decimals} unit={delta.unit === '%' ? 'pp' : delta.unit} /> over 30d</dd>}
+            </div>
+          );
+        })}
+      </dl>
+    </section>
+  );
+}
+
 function Glance({ data, onOpenLog }: { data: ProgressOverviewDto; onOpenLog: () => void }) {
+  const units = useUnits();
+  const volume = kgToDisplay(data.training.total_volume_kg, units.load_unit);
   const n = data.nutrition;
   const t = data.training;
   return (
@@ -185,22 +228,25 @@ function Glance({ data, onOpenLog }: { data: ProgressOverviewDto; onOpenLog: () 
           </div>
         ) : (
           <ul className="mt-3 divide-y divide-line border-t border-line">
-            {data.measurements.map((m) => (
-              <li key={m.metric} className="flex items-baseline justify-between gap-3 py-2.5">
-                <span className="min-w-0">
-                  <span className="block truncate text-[13.5px] font-semibold text-ink">{METRIC_LABEL[m.metric] ?? titleCase(m.metric.replace(/_/g, ' '))}</span>
-                  <span className="block text-[11px] text-ink-3">{fmtDate(m.local_date)}</span>
-                </span>
-                <span className="shrink-0 text-right">
-                  <span className="block text-[18px] font-semibold text-ink">
-                    <Num value={m.latest_value} decimals={m.unit === 'bpm' ? 0 : 1} unit={m.unit === 'pct' ? '%' : m.unit} />
+            {data.measurements.map((m) => {
+              const display = measurementDisplay(m.latest_value, m.unit, units);
+              return (
+                <li key={m.metric} className="flex items-baseline justify-between gap-3 py-2.5">
+                  <span className="min-w-0">
+                    <span className="block truncate text-[13.5px] font-semibold text-ink">{METRIC_LABEL[m.metric] ?? titleCase(m.metric.replace(/_/g, ' '))}</span>
+                    <span className="block text-[11px] text-ink-3">{fmtDate(m.local_date)}</span>
                   </span>
-                  <span className="block text-[11px] text-ink-3">
-                    30d <Delta value={m.change_30d} decimals={1} />
+                  <span className="shrink-0 text-right">
+                    <span className="block text-[18px] font-semibold text-ink">
+                      <Num value={display.value} decimals={m.unit === 'bpm' ? 0 : 1} unit={display.unit} />
+                    </span>
+                    <span className="block text-[11px] text-ink-3">
+                      30d <Delta value={m.change_30d === null ? null : measurementDisplay(m.change_30d, m.unit, units).value} decimals={1} />
+                    </span>
                   </span>
-                </span>
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
@@ -245,7 +291,7 @@ function Glance({ data, onOpenLog }: { data: ProgressOverviewDto; onOpenLog: () 
           <div>
             <dt className="text-[10.5px] font-bold uppercase tracking-[0.1em] text-ink-3">Volume</dt>
             <dd className="mt-0.5 text-[17px] font-semibold text-ink">
-              <Num value={t.total_volume_kg / 1000} decimals={1} unit="t" />
+              <Num value={volume >= 1000 ? volume / 1000 : volume} decimals={volume >= 1000 ? 1 : 0} unit={volume < 1000 ? units.load_unit : units.load_unit === 'lb' ? 'klb' : 't'} />
             </dd>
           </div>
           <div>

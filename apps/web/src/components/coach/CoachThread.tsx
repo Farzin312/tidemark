@@ -4,12 +4,14 @@ import { ArrowUpRight, RotateCcw } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useRef, type ReactNode } from 'react';
 import type { CommandResultDto } from '@cadence/contracts';
-import { notifyDataChanged, runUndo } from '../../lib/client/api';
-import { StagingList } from '../nutrition/StagingList';
+import { api, notifyDataChanged, runUndo } from '../../lib/client/api';
+import { localDate } from '../../lib/client/format';
+import { useApi } from '../../lib/client/hooks';
+import { formatEnergy, useUnits } from '../../lib/client/units';
 import { SetStaging } from '../training/SetStaging';
-import { IconCoach, IconNutritionist, IconSpark, IconStrength, IconTdee, type CadenceIcon, type IconTone } from '../ui/CadenceIcons';
+import { IconCoach, IconNutritionist, IconSpark, IconStrength, IconTdee, type CadenceIcon } from '../ui/CadenceIcons';
 import { cx } from '../ui/kit';
-import { ClarificationCard, ConfirmationCard, diffSpecFrom, ReceiptCard, RevisionDiffCard } from './Cards';
+import { CoachMealPreview, ExerciseChoices, ClarificationCard, ConfirmationCard, diffSpecFrom, ReceiptCard, RevisionDiffCard, UndoButton, type OnMealCommitted } from './Cards';
 import { useCoach, type CoachMode, type InstrumentKind, type ThreadItem } from './CoachProvider';
 import { Instrument } from './Instruments';
 import { VisionGateNotice, VisionResultCard } from './VisionAttach';
@@ -99,7 +101,13 @@ function Turn({
   /** Called when a link inside a turn leaves the page (the drawer closes itself). */
   onNavigate?: () => void;
 }) {
-  const { engine } = useCoach();
+  const { engine, replace } = useCoach();
+  const mealCommitted: OnMealCommitted = ({ items, meals, undo, unresolved }) => {
+    replace(item.id, {
+      id: item.id, kind: 'note', title: items ? `Logged ${items} meal item${items === 1 ? '' : 's'}` : 'No items logged',
+      tone: unresolved.length ? 'attn' : 'info', text: unresolved.length ? `Still unresolved: ${unresolved.join(', ')}` : `Saved to ${meals} meal${meals === 1 ? '' : 's'}.`, undo,
+    });
+  };
   switch (item.kind) {
     case 'user':
       return (
@@ -151,10 +159,11 @@ function Turn({
               <ClarificationCard
                 result={item.result}
                 disabled={busy}
+                onMealCommitted={mealCommitted}
                 onChoose={(choice) => (item.result.run_id ? onChoose(item.result.run_id, choice, item.text) : onRetry(`${item.text} (${choice})`))}
               />
             ) : (
-              <ReceiptCard result={item.result} engine={engine} />
+              <ReceiptCard result={item.result} engine={engine} onMealCommitted={mealCommitted} />
             )}
             {diff && !failed ? <RevisionDiffCard spec={diff} result={item.result} /> : null}
             {failed ? (
@@ -174,7 +183,7 @@ function Turn({
             <p className="mb-3 mt-1 text-[15px] font-semibold tracking-[-0.01em] text-ink">
               <span className="num">{item.rows.length}</span> meal items
             </p>
-            <StagingList initialRows={item.rows} date={item.date} compact onUndo={(ref) => runUndo(ref).then(() => notifyDataChanged())} />
+            <CoachMealPreview initialRows={item.rows} date={item.date} onCommitted={mealCommitted} onUndo={(ref) => runUndo(ref).then(() => notifyDataChanged())} />
           </section>
         </Assistant>
       );
@@ -203,6 +212,8 @@ function Turn({
           >
             <p className="text-[13.5px] font-semibold text-ink">{item.title}</p>
             <p className="mt-0.5 break-words text-[13px] leading-snug text-ink-2">{item.text}</p>
+            {item.undo && <UndoButton undo={item.undo} onDone={() => replace(item.id, { ...item, undo: null, tone: 'info', title: 'Meal log reverted', text: '' })} />}
+            <ExerciseChoices data={item.details} />
             {item.retry ? (
               <button type="button" className="btn btn-sm mt-2.5 bg-bg" onClick={() => onRetry(item.retry ?? '')}>
                 <RotateCcw size={13} /> Retry
@@ -223,25 +234,34 @@ interface Starter {
   tool: InstrumentKind;
   seed: string;
   icon: CadenceIcon;
-  tone: IconTone;
 }
 
 /** Each starter runs a local instrument straight away — read-only arithmetic, so it works with no model. */
 const STARTERS: Starter[] = [
-  { label: 'Fill my protein gap', hint: 'Foods that close it today', mode: 'nutritionist', tool: 'macro_gap', seed: 'Fill my protein gap', icon: IconNutritionist, tone: 'terracotta' },
-  { label: 'Build a 20-min finisher', hint: 'EMOM, AMRAP or intervals', mode: 'strength', tool: 'finisher', seed: '20', icon: IconStrength, tone: 'amber' },
-  { label: 'Show my TDEE math', hint: 'Why expenditure moved', mode: 'tdee', tool: 'tdee_math', seed: '', icon: IconTdee, tone: 'cobalt' },
-  { label: 'Recap my week', hint: 'Hype reel or gentle roast', mode: 'tdee', tool: 'week_recap', seed: 'hype', icon: IconSpark, tone: 'gold' },
+  { label: 'Fill my protein gap', hint: 'Foods that close it today', mode: 'nutritionist', tool: 'macro_gap', seed: 'Fill my protein gap', icon: IconNutritionist },
+  { label: 'Build a 20-min finisher', hint: 'EMOM, AMRAP or intervals', mode: 'strength', tool: 'finisher', seed: '20', icon: IconStrength },
+  { label: 'Show my TDEE math', hint: 'Why expenditure moved', mode: 'tdee', tool: 'tdee_math', seed: '', icon: IconTdee },
+  { label: 'Recap my week', hint: 'Hype reel or gentle roast', mode: 'tdee', tool: 'week_recap', seed: 'hype', icon: IconSpark },
 ];
 
 /** Calm empty state: one question, four hairline-divided starters, and a one-line tip. */
 export function CoachEmptyState({ onNavigate, compact = false, className }: { onNavigate?: () => void; compact?: boolean; className?: string }) {
   const { setMode, runInstrument, engine } = useCoach();
-  const linkClass = 'font-medium text-ink-2 underline decoration-line-strong underline-offset-4 transition-colors hover:text-ink';
+  const units = useUnits();
+  const date = localDate();
+  const today = useApi(`coach-today:${date}`, (signal) => api.today(date, signal));
+  const remaining = today.data?.nutrition.remaining?.energy_kcal;
+  const next = today.data?.training.next_planned?.day_name;
+  const context = [
+    units.ready && remaining != null ? `${formatEnergy(Math.abs(remaining), units)} ${remaining < 0 ? 'over target' : 'left today'}` : null,
+    today.data?.training.active_session ? 'Workout in progress' : next ? `${next} next` : null,
+  ].filter(Boolean).join(' · ');
+  const linkClass = 'link-target font-medium text-ink-2 underline decoration-line-strong underline-offset-4 transition-colors hover:text-ink';
   return (
     <div className={cx('animate-enter', className)}>
       <h2 className={cx('display text-ink', compact ? 'text-[22px]' : 'text-[30px] sm:text-[34px]')}>What are we working on?</h2>
       <p className={cx('mt-2 max-w-[46ch] text-ink-3', compact ? 'text-[13px]' : 'text-[14.5px]')}>Log a meal, a set or a weigh-in in plain words — or ask about your numbers.</p>
+      {context && <p className="num mt-2 text-[12px] text-ink-2">{context}</p>}
       <ul className={cx('grid grid-cols-2 border-y border-line', compact ? 'mt-5' : 'mt-7')}>
         {STARTERS.map((s, i) => (
           <li key={s.label} className={cx('border-line', i % 2 === 1 && 'border-l', i >= 2 && 'border-t')}>
@@ -250,11 +270,11 @@ export function CoachEmptyState({ onNavigate, compact = false, className }: { on
               className={cx('group flex h-full w-full flex-col items-start gap-2 text-left transition-colors duration-150 hover:bg-surface/50', compact ? 'p-3' : 'p-4')}
               onClick={() => {
                 setMode(s.mode);
-                runInstrument(s.tool, s.seed);
+                runInstrument(s.tool, s.seed, s.label, s.mode);
               }}
             >
               <span className="flex w-full items-center justify-between">
-                <s.icon size={compact ? 18 : 20} tone={s.tone} />
+                <s.icon size={compact ? 18 : 20} tone="ink" className="text-ink-2 group-hover:text-accent-ink group-focus-visible:text-accent-ink" />
                 <ArrowUpRight size={14} className="text-ink-3 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100" aria-hidden />
               </span>
               <span className="min-w-0">
@@ -266,13 +286,14 @@ export function CoachEmptyState({ onNavigate, compact = false, className }: { on
         ))}
       </ul>
       <p className="mt-4 text-[12px] leading-relaxed text-ink-3">
-        Tip: talk to Tidemark from ChatGPT, with voice and analytics, in{' '}
+        Quick Log parses offline. The 11 local instruments cost $0 and can calculate with data already loaded.
+        Optionally connect ChatGPT or Claude in{' '}
         <Link href="/settings#apps" onClick={onNavigate} className={linkClass}>
           Settings → Apps
         </Link>
         {!engine.hasModel && !engine.loading ? (
           <>
-            {' '}· running on local grammar —{' '}
+            {' '}or{' '}
             <Link href="/settings#models" onClick={onNavigate} className={linkClass}>
               connect a model
             </Link>

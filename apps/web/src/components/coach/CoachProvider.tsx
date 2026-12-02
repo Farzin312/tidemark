@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { parseOfflineCommand, type OfflineCommand } from '@cadence/domain';
 import type { CommandResultDto, ModelConnectionDto } from '@cadence/contracts';
-import { api, ApiError, errorMessage, notifyDataChanged, type ServerCoachMode, type VisionAnalysisDto } from '../../lib/client/api';
+import { api, ApiError, errorMessage, notifyDataChanged, type CommandResponse, type ServerCoachMode, type UndoAction, type VisionAnalysisDto } from '../../lib/client/api';
 import { localDate, slotForHour, uuid } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
 import { stageFromText, type StagedRow } from '../../lib/client/staging';
@@ -37,11 +37,11 @@ export type ThreadItem =
   | { id: string; kind: 'user'; text: string; mode: CoachMode; via: 'text' | 'voice' | 'photo'; /** Object URL of an attached photo. */ image?: string }
   | { id: string; kind: 'pending'; label: string }
   | VisionThreadItem
-  | { id: string; kind: 'result'; text: string; result: CommandResultDto; preview: OfflineCommand | null }
+  | { id: string; kind: 'result'; text: string; result: CommandResponse; preview: OfflineCommand | null }
   | { id: string; kind: 'staging'; rows: StagedRow[]; date: string; source: string }
   | { id: string; kind: 'sets'; lines: RoutineLine[] }
   | { id: string; kind: 'instrument'; tool: InstrumentKind; seed: string }
-  | { id: string; kind: 'note'; tone: 'info' | 'attn' | 'err'; title: string; text: string; retry?: string };
+  | { id: string; kind: 'note'; tone: 'info' | 'attn' | 'err'; title: string; text: string; retry?: string; details?: Record<string, unknown>; undo?: UndoAction };
 
 /**
  * A photo sent to the vision model. The file stays in memory so a consent grant or a retry can replay the
@@ -85,7 +85,7 @@ interface CoachApi {
   retryImage: (id: string, opts?: { grant?: boolean }) => Promise<void>;
   /** Deep link from any screen: opens the Coach in a mode and submits a prompt ("Ask Coach why"). */
   ask: (text: string, mode?: CoachMode) => void;
-  runInstrument: (tool: InstrumentKind, seed?: string) => void;
+  runInstrument: (tool: InstrumentKind, seed?: string, prompt?: string, turnMode?: CoachMode) => void;
   /** Opens the Coach with text placed in the composer but not sent (e.g. "dinner: "). */
   compose: (text: string, mode?: CoachMode) => void;
   replace: (id: string, item: ThreadItem) => void;
@@ -227,8 +227,9 @@ export function CoachProvider({ children, enabled }: { children: ReactNode; enab
           kind: 'note',
           tone: offline || api404 ? 'attn' : 'err',
           title: offline ? "You're offline" : api404 ? 'Coach unreachable' : "Didn't go through",
-          text: offline ? 'Saved locally — retry when back online.' : errorMessage(error),
+          text: offline ? 'Your message is in this thread. Retry when you reconnect.' : errorMessage(error),
           retry: text,
+          details: error instanceof ApiError ? error.details : undefined,
         });
       } finally {
         setBusy(false);
@@ -300,11 +301,15 @@ export function CoachProvider({ children, enabled }: { children: ReactNode; enab
   );
 
   const runInstrument = useCallback<CoachApi['runInstrument']>(
-    (tool, seed = '') => {
+    (tool, seed = '', prompt, turnMode = mode) => {
       setOpen(true);
+      const label = tool.replaceAll('_', ' ');
+      const finisher = seed && !/^\d+$/.test(seed) ? `Build a ${seed.replaceAll('_', ' ')} finisher` : `Build a ${seed || '20'}-minute finisher`;
+      const text = prompt ?? (tool === 'finisher' ? finisher : `Show my ${tool === 'tdee_math' ? 'TDEE math' : label}`);
+      append({ id: uuid(), kind: 'user', text, mode: turnMode, via: 'text' });
       append({ id: uuid(), kind: 'instrument', tool, seed });
     },
-    [append, setOpen],
+    [append, mode, setOpen],
   );
 
   const compose = useCallback<CoachApi['compose']>(

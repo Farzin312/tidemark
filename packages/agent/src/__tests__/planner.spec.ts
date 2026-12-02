@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { parseToolInput, TOOLS } from '@cadence/contracts';
 import {
   AGENT_PROMPT_VERSION,
+  buildSystemPrompt,
   calculateRunCostMicros,
   CircuitBreaker,
   containsUntrustedContent,
@@ -86,7 +88,7 @@ const reviseSchema = z
 const searchSchema = z.object({ query: z.string().min(1).max(200) }).strict();
 
 const obj = { type: 'object' as const, additionalProperties: false };
-const TOOLS: AgentToolDefinition[] = [
+const TOOLS_LIST: AgentToolDefinition[] = [
   {
     name: 'foods_search',
     description: 'Search foods',
@@ -127,7 +129,7 @@ const TOOLS: AgentToolDefinition[] = [
       (args as z.infer<typeof reviseSchema>).changes.some((c) => c.op === 'delete_entry' || c.op === 'remove_item'),
   },
 ];
-const registry = createToolRegistry(TOOLS, '1.0.0');
+const registry = createToolRegistry(TOOLS_LIST, '1.0.0');
 
 const CONTEXT = (autoExecuteTier1: boolean): PlannerContext => ({
   now: '2026-11-30T12:31:00+01:00',
@@ -566,5 +568,134 @@ describe('calculateRunCostMicros (02 §5.5)', () => {
     const unknownUsage = new ScriptedProvider([{ message: { content: 'hi', toolCalls: [] }, finishReason: 'stop', usage: null }]);
     const res2 = await runAgentPlanner({ runId: 'run-d2', provider: unknownUsage, registry, dispatcher: new FakeMealDispatcher(), userText: 'x', context: CONTEXT(true) });
     expect(res2.cost).toEqual({ costUsdMicros: null, costBasis: 'unknown' });
+  });
+});
+
+// ─────────────────────────────────────────── (e) Wave 3 parity: food precision, training identity/defer, deep links
+
+const TEMPLATE = '0193f1c0-0000-7000-8000-00000000b001';
+const NORDIC = '0193f1c0-0000-7000-8000-00000000b002';
+const REVERSE_NORDIC = '0193f1c0-0000-7000-8000-00000000b003';
+const PROGRAM_TOOL: AgentToolDefinition = {
+  name: 'training_program_manage',
+  description: TOOLS.training_program_manage.description,
+  inputSchema: { ...obj, required: ['action'], properties: {} },
+  requiredScopes: ['training:write'],
+  readOnly: false,
+  // Validated with the real application contract (zod v4 from @cadence/contracts).
+  validate: (args) => {
+    const r = parseToolInput('training_program_manage', args);
+    return r.success
+      ? { ok: true, value: r.data }
+      : { ok: false, issues: r.issues.map((i) => ({ path: `/${i.path}`, expected: 'valid', received: 'invalid', message: i.message })) };
+  },
+  baseTier: () => 1,
+};
+const programRegistry = createToolRegistry([...TOOLS_LIST, PROGRAM_TOOL], '1.0.0');
+
+class ProgramDispatcher extends FakeMealDispatcher {
+  override async execute(req: DispatchRequest): Promise<DispatchResult> {
+    if (req.toolName !== 'training_program_manage') return super.execute(req);
+    this.calls.push(req);
+    const args = req.args as Record<string, unknown>;
+    if (args.action === 'create') {
+      return {
+        ok: false,
+        error: {
+          code: 'AMBIGUOUS_INPUT', message: 'Choose catalog entries or provide custom exercise anatomy', retryable: false,
+          details: { unresolved: [{ day_index: 0, exercise_name: 'Nordic Curl', reason: 'ambiguous_exercise', candidates: [
+            { exercise_id: NORDIC, exercise_name: 'Nordic Hamstring Curl' }, { exercise_id: REVERSE_NORDIC, exercise_name: 'Reverse Nordic Curl' },
+          ] }] },
+        },
+      };
+    }
+    return { ok: true, status: 'committed', data: { status: 'committed', action: args.action, template_id: TEMPLATE, web_url: 'https://tidemark.example/training' } };
+  }
+}
+
+describe('Wave 3 parity: planner prompt, food precision and training identity', () => {
+  it('prompt v1.2 forbids flavour/diet substitutes and silent custom foods, covers defer and canonical deep links', () => {
+    expect(AGENT_PROMPT_VERSION).toBe('agent-system@1.2.0');
+    const prompt = buildSystemPrompt({ ...CONTEXT(true), appUrl: 'https://Tidemark.Example/' }, registry, false);
+    expect(prompt).toContain('chocolate does not make dark chocolate a chocolate croissant');
+    expect(prompt).toContain('light does not make tuna a Light + Fit Greek yogurt');
+    expect(prompt).toContain('call foods_manage create only after the user confirms');
+    expect(prompt).toContain('Never create a custom food on your own');
+    expect(prompt).toContain('generic_fallback, ambiguous or unresolved');
+    expect(prompt).toContain('quote substitute_reason');
+    expect(prompt).toContain('push it later (action defer with defer_days)');
+    expect(prompt).toContain('AMBIGUOUS_INPUT with unresolved exercises or variants');
+    expect(prompt).toContain('Never substitute a different lift or variant');
+    expect(prompt).toContain('"base_url":"https://tidemark.example"');
+    for (const route of ['/nutrition?date=YYYY-MM-DD', '/training', '/goals', '/progress', '/activity', '/settings#apps']) expect(prompt).toContain(route);
+    // Credentials-bearing or non-http URLs never reach the model.
+    expect(buildSystemPrompt({ ...CONTEXT(true), appUrl: 'https://u:secret@tidemark.example' }, registry, false)).not.toContain('secret');
+    expect(buildSystemPrompt(CONTEXT(true), registry, false)).toContain('"base_url":null');
+  });
+
+  it('a "ready" preview with a generic_fallback item can never auto-commit at Tier 1', async () => {
+    const provider = new ScriptedProvider([
+      toolTurn(['meals_preview_log', { items: [{ text: 'chocolate mini croissant', quantity: 1, unit: 'piece' }] }]),
+      toolTurn(['meals_commit_log', COMMIT_ARGS]),
+      summary('Only a generic croissant matched; confirm or pick the exact product.'),
+    ]);
+    const dispatcher = new FakeMealDispatcher({
+      items: [{
+        item_index: 0, resolution: 'resolved', food_id: RICE, grams: 45, confidence: 0.9,
+        match_quality: 'generic_fallback', missing_brand_or_product: true,
+        substitute_reason: 'Generic croissant — the catalogue entry lacks "chocolate mini"; confirm or pick the exact product',
+      }],
+    });
+    const res = await runAgentPlanner({ runId: 'run-w3a', provider, registry, dispatcher, userText: 'had a chocolate mini croissant', context: CONTEXT(true) });
+    const commit = res.invocations.find((i) => i.toolName === 'meals_commit_log')!;
+    expect(commit).toMatchObject({ baseTier: 1, effectiveTier: 2, mode: 'preview', status: 'awaiting_confirmation' });
+    expect(dispatcher.entries.size).toBe(0);
+    const toolMsg = res.messages.find((m) => m.role === 'tool' && m.name === 'meals_preview_log');
+    expect(toolMsg && 'content' in toolMsg ? toolMsg.content : '').toContain('generic_fallback');
+  });
+
+  it('unresolved exercise diagnostics reach the model as choices; defer is a first-class validated action', async () => {
+    const provider = new ScriptedProvider([
+      toolTurn(['training_program_manage', { action: 'create', name: 'Posterior', days: [{ name: 'A', planned_exercises: [{ exercise_name: 'Nordic Curl', sets: 3 }] }] }]),
+      toolTurn(['ask_clarification', { question: 'Which Nordic curl?', options: ['Nordic Hamstring Curl', 'Reverse Nordic Curl'] }]),
+    ]);
+    const dispatcher = new ProgramDispatcher();
+    const res = await runAgentPlanner({ runId: 'run-w3b', provider, registry: programRegistry, dispatcher, userText: 'make me a routine with nordic curls', context: CONTEXT(true) });
+    expect(res.status).toBe('awaiting_clarification');
+    expect(res.invocations[0]).toMatchObject({ toolName: 'training_program_manage', status: 'failed', error: { code: 'AMBIGUOUS_INPUT' } });
+    const toolMsg = res.messages.find((m) => m.role === 'tool' && m.name === 'training_program_manage');
+    const content = toolMsg && 'content' in toolMsg ? String(toolMsg.content) : '';
+    expect(content).toContain('Reverse Nordic Curl');
+    expect(content).toContain('Nordic Hamstring Curl');
+    expect(res.clarification?.options).toEqual(['Nordic Hamstring Curl', 'Reverse Nordic Curl']);
+
+    const deferRun = await runAgentPlanner({
+      runId: 'run-w3c',
+      provider: new ScriptedProvider([
+        toolTurn(['training_program_manage', { action: 'defer', template_id: TEMPLATE, defer_days: 2, idempotency_key: '01JDXK7Q2M3N4P5R6S7T8V9W0C' }]),
+        summary('Pushed your next workout back two days.'),
+      ]),
+      registry: programRegistry, dispatcher, userText: 'push my workout back 2 days', context: CONTEXT(true),
+    });
+    expect(deferRun.status).toBe('completed');
+    expect(deferRun.invocations[0]).toMatchObject({ toolName: 'training_program_manage', status: 'committed', mode: 'commit' });
+    expect(dispatcher.calls.at(-1)!.args).toMatchObject({ action: 'defer', defer_days: 2 });
+  });
+
+  it('the training_program_manage contract enforces defer/advance separation', () => {
+    const base = { template_id: TEMPLATE };
+    expect(parseToolInput('training_program_manage', { ...base, action: 'defer', defer_days: 3 }).success).toBe(true);
+    expect(parseToolInput('training_program_manage', { ...base, action: 'defer', anchor_date: '2026-12-07' }).success).toBe(true);
+    expect(parseToolInput('training_program_manage', { ...base, action: 'defer' }).success).toBe(false);
+    expect(parseToolInput('training_program_manage', { ...base, action: 'defer', defer_days: 1, anchor_date: '2026-12-07' }).success).toBe(false);
+    expect(parseToolInput('training_program_manage', { ...base, action: 'advance', defer_days: 2 }).success).toBe(false);
+    expect(parseToolInput('training_program_manage', { ...base, action: 'advance' }).success).toBe(true);
+    const flexible = parseToolInput('training_program_manage', {
+      action: 'create', name: 'Flex', days: [{ name: 'A', is_deload: true, planned_exercises: [{
+        exercise_name: 'Bulgarian Split Squat', sets: 3, reps_min: 8, reps_max: 12, optional: true, is_unilateral: true,
+        alternatives: ['Reverse Lunge'], progression_rule: { type: 'double_progression' },
+      }] }],
+    });
+    expect(flexible.success).toBe(true);
   });
 });

@@ -26,13 +26,13 @@ export function ExportPanel() {
   const bad = from !== '' && to !== '' && from > to;
 
   return (
-    <div>
+    <div className="min-w-0">
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
-        <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2 sm:flex sm:items-end">
-          <Field label="From · optional">
+        <div className="grid min-w-0 grid-cols-1 gap-3 min-[420px]:grid-cols-2 sm:flex sm:items-end">
+          <Field label="From · optional" className="min-w-0">
             <input className="input input-sm num w-full sm:!w-[160px]" type="date" max={to || today} value={from} onChange={(e) => setFrom(e.target.value)} />
           </Field>
-          <Field label="To · optional">
+          <Field label="To · optional" className="min-w-0">
             <input className="input input-sm num w-full sm:!w-[160px]" type="date" min={from || undefined} max={today} value={to} onChange={(e) => setTo(e.target.value)} />
           </Field>
         </div>
@@ -45,7 +45,7 @@ export function ExportPanel() {
             <button
               key={label}
               type="button"
-              className="pill !min-h-[32px] !text-[11.5px]"
+              className="pill text-[12px]"
               onClick={() => {
                 setFrom(days === -1 ? `${today.slice(0, 4)}-01-01` : addDays(today, -Number(days)));
                 setTo(today);
@@ -57,7 +57,7 @@ export function ExportPanel() {
           {from || to ? (
             <button
               type="button"
-              className="pill !min-h-[32px] !text-[11.5px]"
+              className="pill text-[12px]"
               onClick={() => {
                 setFrom('');
                 setTo('');
@@ -75,9 +75,15 @@ export function ExportPanel() {
           <li key={k.kind} className="flex items-center justify-between gap-3 py-3">
             <span className="min-w-0">
               <span className="block text-[13.5px] font-medium text-ink">{k.label}</span>
-              <span className="block text-[11.5px] text-ink-3">{k.note}</span>
+              <span className="block text-[12px] text-ink-3">{k.note}</span>
             </span>
-            <a className={cx('btn btn-sm tactile shrink-0', bad && 'pointer-events-none opacity-50')} href={api.exportUrl.csv(k.kind, range)} download aria-disabled={bad}>
+            <a
+              className={cx('btn btn-sm tactile shrink-0', bad && 'pointer-events-none !border-line !bg-surface !text-ink-3')}
+              href={api.exportUrl.csv(k.kind, range)}
+              download
+              aria-disabled={bad}
+              tabIndex={bad ? -1 : undefined}
+            >
               <Download size={13} /> CSV
             </a>
           </li>
@@ -89,7 +95,13 @@ export function ExportPanel() {
           <span className="block text-[13.5px] font-medium text-ink">Full backup</span>
           <span className="block max-w-[54ch] text-[12px] leading-snug text-ink-3">Everything as JSON: meals, workouts, body, cardio, goals, recipes. Keys and passwords excluded.</span>
         </span>
-        <a className={cx('btn btn-ink tactile shrink-0', bad && 'pointer-events-none opacity-50')} href={api.exportUrl.json(range)} download aria-disabled={bad}>
+        <a
+          className={cx('btn btn-ink tactile shrink-0', bad && 'pointer-events-none !border-line !bg-surface !text-ink-3')}
+          href={api.exportUrl.json(range)}
+          download
+          aria-disabled={bad}
+          tabIndex={bad ? -1 : undefined}
+        >
           <Download size={14} /> Download JSON
         </a>
       </div>
@@ -133,7 +145,7 @@ export function OutboxInspector() {
   };
 
   return (
-    <div>
+    <div className="min-w-0">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <span className={cx('chip', online ? 'chip-ok' : 'chip-attn')}>
           {online ? null : <WifiOff size={11} aria-hidden />} {online ? 'Online' : 'Offline'}

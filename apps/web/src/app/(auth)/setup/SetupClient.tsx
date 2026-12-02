@@ -95,7 +95,7 @@ export function SetupClient({ initialStatus, token: linkToken, email: linkEmail 
   }
 
   const inviteApplied = invite && fromLink && cleanToken !== '' && !editToken;
-  const quietLink = 'text-[12.5px] font-medium text-ink-3 underline decoration-line-strong underline-offset-4 transition-colors hover:text-ink';
+  const quietLink = 'link-target text-[12.5px] font-medium text-ink-2 underline decoration-line-strong underline-offset-4 transition-colors hover:text-ink';
 
   return (
     <AuthFrame env={status.env}>
@@ -107,7 +107,7 @@ export function SetupClient({ initialStatus, token: linkToken, email: linkEmail 
       {invite ? (
         <div className="mt-6 space-y-4">
           {inviteApplied ? (
-            <p className="flex items-center justify-between gap-3 border-y border-line py-3 text-[13px] text-ink-2">
+            <p className="flex items-center justify-between gap-3 border-y border-line py-1.5 text-[13px] text-ink-2">
               <span className="inline-flex items-center gap-2 font-medium text-ink">
                 <Check size={14} strokeWidth={2.6} className="text-ok" aria-hidden /> Invite applied
               </span>

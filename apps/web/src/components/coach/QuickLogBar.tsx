@@ -3,7 +3,7 @@
 import { ArrowUp, Check, CloudOff, Loader2, MessageCircle, Undo2, X } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { notifyDataChanged, runUndo, type ServerCoachMode, type VisionKind } from '../../lib/client/api';
-import { localDate, slotForHour } from '../../lib/client/format';
+import { fmtTrim, localDate, slotForHour } from '../../lib/client/format';
 import { useDebounced } from '../../lib/client/hooks';
 import {
   combineOutcomeUndo,
@@ -17,13 +17,16 @@ import {
   type QuickKind,
   type QuickOutcome,
 } from '../../lib/client/quicklog';
+import {
+  displayToKcal, displayToKg, fluidPours, formatDistance, formatEnergy, formatFluid, formatLength,
+  formatWeight, useUnits, weightDeltaUnit, weightDeltaValue, type Units,
+} from '../../lib/client/units';
 import { stageFromText } from '../../lib/client/staging';
-import { StagingList } from '../nutrition/StagingList';
 import { SetStaging } from '../training/SetStaging';
 import { CardioIcon, IconCoach, IconDrop, IconFuel, IconGoals, IconScale, IconSpark, IconTrain, type CadenceIcon } from '../ui/CadenceIcons';
 import { useToast } from '../ui/Toast';
 import { cx } from '../ui/kit';
-import { ClarificationCard, ConfirmationCard } from './Cards';
+import { CoachMealPreview, ClarificationCard, ConfirmationCard, ProposalCard } from './Cards';
 import { useCoach, type CoachMode } from './CoachProvider';
 import { AttachButton, AttachmentPreview, usePhotoAttachment, useVisionRun, VisionGateNotice, VisionResultCard } from './VisionAttach';
 import { MicButton, useVoiceRecorder, VoicePanel } from './VoiceRecorder';
@@ -40,14 +43,49 @@ interface Preset {
   photoKind?: VisionKind;
 }
 
-const PRESETS: Record<QuickLogContext, Preset> = {
-  today: { placeholder: 'Log anything…', chips: ['500ml water', 'Log eggs & oats', 'Ran 5km in 24:30'], coachMode: 'quick_log', drawerMode: 'quick' },
-  nutrition: { placeholder: 'What did you eat?', chips: ['200g cooked chicken, 150g rice', '500ml water', "Copy yesterday's lunch"], coachMode: 'nutritionist', drawerMode: 'nutritionist' },
-  training: { placeholder: 'Log sets…', chips: ['Bench 4x8 @ 85kg', 'Squat 5x5 @ 100kg', 'Pull-ups 3x8 BW'], coachMode: 'strength', drawerMode: 'strength', photoKind: 'workout' },
-  cardio: { placeholder: 'Log cardio…', chips: ['Ran 5km in 24:30', 'Rowed 2000m in 8:10', 'Walked 40 min'], coachMode: 'quick_log', drawerMode: 'quick' },
-  progress: { placeholder: 'Log a check-in…', chips: ['Weight 77.8kg', 'Waist 81.5cm', 'Resting HR 52'], coachMode: 'analyst', drawerMode: 'tdee', photoKind: 'scale' },
-  goals: { placeholder: 'Set a target…', chips: ['Target 2350 kcal & 180g protein', 'Goal weight 75kg at -0.4 kg/week', 'Train 4 sessions per week'], coachMode: 'nutritionist', drawerMode: 'nutritionist' },
-};
+export function quickLogPresets(units: Units): Record<QuickLogContext, Preset> {
+  const water = `${fluidPours(units)[1]!.label.slice(1)} water`;
+  const run = `Ran ${formatDistance(5000, units, { decimals: 0 })} in 24:30`;
+  const weight = (kg: number) => formatWeight(kg, units, { decimals: units.body_weight_unit === 'kg' && !Number.isInteger(kg) ? 1 : 0 });
+  const load = (kg: number, lb: number) => `${units.load_unit === 'kg' ? kg : lb} ${units.load_unit}`;
+  const waist = formatLength(81.5, units, { decimals: units.length_unit === 'cm' ? 1 : 0 });
+  const rate = `${fmtTrim(weightDeltaValue(-0.4, units)!, 1)} ${weightDeltaUnit(units)}/week`;
+  return {
+    today: { placeholder: 'Log anything…', chips: [`Weighed ${weight(78.4)}`, 'Log eggs & oats', run], coachMode: 'quick_log', drawerMode: 'quick' },
+    nutrition: { placeholder: 'What did you eat?', chips: ['200g cooked chicken, 150g rice', water, "Copy yesterday's lunch"], coachMode: 'nutritionist', drawerMode: 'nutritionist' },
+    training: { placeholder: 'Log sets…', chips: [`Bench 4x8 @ ${load(85, 185)}`, `Squat 5x5 @ ${load(100, 225)}`, 'Pull-ups 3x8 BW'], coachMode: 'strength', drawerMode: 'strength', photoKind: 'workout' },
+    cardio: { placeholder: 'Log cardio…', chips: [run, `Rowed ${formatDistance(2000, units, { decimals: units.distance_unit === 'mi' ? 2 : 0 })} in 8:10`, 'Walked 40 min'], coachMode: 'quick_log', drawerMode: 'quick' },
+    progress: { placeholder: 'Log a check-in…', chips: [`Weight ${units.body_weight_unit === 'lb' ? '172 lb' : weight(77.8)}`, `Waist ${waist}`, 'Resting HR 52'], coachMode: 'analyst', drawerMode: 'tdee', photoKind: 'scale' },
+    goals: { placeholder: 'Set a target…', chips: [`Target ${formatEnergy(2350, units).replaceAll(',', '')} & 180g protein`, `Goal weight ${weight(75)} at ${rate}`, 'Train 4 sessions per week'], coachMode: 'nutritionist', drawerMode: 'nutritionist' },
+  };
+}
+
+/** Feed display-unit goal amounts to the existing metric goal parser. A normal weigh-in accepts pounds. */
+export function planCoachQuickLog(raw: string) {
+  let text = raw.trim();
+  if (/^(?:weight|weighed|goal weight)\b/i.test(text)) {
+    text = text.replace(/(\d+)\s*st\s+(\d+(?:\.\d+)?)\s*lb\b/i, (_, st, lb) => `${Number(st) * 14 + Number(lb)} lb`);
+  }
+  if (/^(?:set\s+)?(?:my\s+)?(?:new\s+)?(?:goal|target)s?\b/i.test(text)) {
+    text = text.replace(/(\d+(?:\.\d+)?)\s*lb(?:s)?\b/gi, (_, value) => `${Number(displayToKg(Number(value), 'lb').toFixed(4))} kg`)
+      .replace(/(\d+(?:\.\d+)?)\s*kj\b/gi, (_, value) => `${Math.round(displayToKcal(Number(value), 'kJ'))} kcal`);
+  }
+  return planQuickLog(text);
+}
+
+function actionLabel(action: QuickAction, units: Units) {
+  const label = describeAction(action);
+  if (action.kind === 'water') return { ...label, detail: formatFluid(action.ml, units) };
+  if (action.kind === 'weight') return { ...label, detail: formatWeight(displayToKg(action.value, action.unit), units) };
+  if (action.kind === 'goal') {
+    const detail = label.detail
+      .replace(/([\d,]+) kcal/g, (_, n) => formatEnergy(Number(n.replaceAll(',', '')), units))
+      .replace(/(-?[\d.]+) kg\/week/g, (_, n) => `${fmtTrim(weightDeltaValue(Number(n), units)!, 2)} ${weightDeltaUnit(units)}/week`)
+      .replace(/reach ([\d.]+) kg/g, (_, n) => `reach ${formatWeight(Number(n), units)}`);
+    return { ...label, detail };
+  }
+  return label;
+}
 
 function iconFor(action: QuickAction): ReactNode {
   const props = { size: 17 } as const;
@@ -88,6 +126,10 @@ const KIND_ICON: Record<QuickKind, CadenceIcon | null> = {
 
 type View = { kind: 'idle' } | { kind: 'review'; actions: QuickAction[]; source: string } | { kind: 'receipts'; outcomes: QuickOutcome[] } | { kind: 'photo' };
 
+function onlyProposals(result?: QuickOutcome['result']) {
+  return Boolean(result?.proposals.length && result.tool_calls.every((c) => c.status === 'proposal_created'));
+}
+
 /**
  * Inline quick-log capsule: one sentence and a mic. Enter logs it and leaves a receipt with Undo;
  * `Review` (Shift+Enter) opens an editable preview first. Idle, it is one row of input and one row of examples.
@@ -96,7 +138,8 @@ type View = { kind: 'idle' } | { kind: 'review'; actions: QuickAction[]; source:
  * it, and the reading shows up as a draft with one action — nothing is logged until that action is pressed.
  */
 export function QuickLogBar({ context, date, className }: { context: QuickLogContext; date?: string; className?: string }) {
-  const preset = PRESETS[context];
+  const units = useUnits();
+  const preset = quickLogPresets(units)[context];
   const coach = useCoach();
   const toast = useToast();
   const inputId = useId();
@@ -113,7 +156,7 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
 
   const ctx = useMemo<QuickContext>(() => ({ date: date ?? localDate(), coachMode: preset.coachMode, hasModel: coach.engine.hasModel }), [date, preset.coachMode, coach.engine.hasModel]);
   const live = useDebounced(text, 140);
-  const livePlan = useMemo(() => planQuickLog(live), [live]);
+  const livePlan = useMemo(() => planCoachQuickLog(live), [live]);
 
   const voice = useVoiceRecorder((t) => {
     setText((prev) => (prev.trim() ? `${prev.trim()}, ${t.text}` : t.text));
@@ -124,7 +167,7 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
 
   const finishRun = (outcomes: QuickOutcome[]) => {
     setView({ kind: 'receipts', outcomes });
-    const wrote = outcomes.filter((o) => o.state === 'ok' || o.state === 'queued');
+    const wrote = outcomes.filter((o) => (o.state === 'ok' || o.state === 'queued') && !onlyProposals(o.result));
     const failed = outcomes.filter((o) => o.state === 'failed');
     if (wrote.some((o) => o.kind !== 'ask')) notifyDataChanged();
     const logged = wrote.filter((o) => o.kind !== 'ask');
@@ -144,7 +187,7 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
   const logNow = async (override?: { actions: QuickAction[]; source: string }) => {
     const source = (override?.source ?? text).trim();
     if (!source || busy) return;
-    const actions = override?.actions ?? planQuickLog(source);
+    const actions = override?.actions ?? planCoachQuickLog(source);
     setBusy(true);
     try {
       let outcomes: QuickOutcome[];
@@ -193,7 +236,7 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
       inputRef.current?.focus();
       return;
     }
-    setView({ kind: 'review', actions: planQuickLog(trimmed), source: trimmed });
+    setView({ kind: 'review', actions: planCoachQuickLog(trimmed), source: trimmed });
   };
 
   const pickChip = (chip: string) => {
@@ -295,20 +338,20 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
                 Review
               </button>
               {livePlan.map((a) => {
-                const label = describeAction(a);
+                const label = actionLabel(a, units);
                 const Icon = KIND_ICON[a.kind];
                 const blocked = a.kind === 'unsupported' || Boolean(a.problem);
                 return (
                   <span key={a.id} className={cx('chip !h-7 shrink-0', blocked ? 'chip-dashed' : 'chip-accent')} title={a.problem ?? (a.kind === 'unsupported' ? a.reason : undefined)}>
                     {Icon ? <Icon size={12} /> : null}
                     {label.title}
-                    {!blocked && a.kind !== 'ask' ? <span className="num max-w-[160px] truncate font-normal opacity-80">{label.detail}</span> : null}
+                    {!blocked && a.kind !== 'ask' ? <span className="num max-w-[160px] truncate font-normal">{label.detail}</span> : null}
                   </span>
                 );
               })}
             </>
           ) : (
-            preset.chips.map((chip) => (
+            units.ready && preset.chips.map((chip) => (
               <button key={chip} type="button" className="pill shrink-0 !min-h-8 !border-line/80 !font-medium !text-ink-3 hover:!text-ink" onClick={() => pickChip(chip)}>
                 {chip}
               </button>
@@ -355,6 +398,7 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
             <Receipt
               key={o.id}
               outcome={o}
+              date={ctx.date}
               busy={busy}
               onReplace={(next) => replaceOutcome(o.id, next)}
               onChoose={async (choice) => {
@@ -407,6 +451,7 @@ function Review({
   onLog: (actions: QuickAction[]) => void;
   onDone: () => void;
 }) {
+  const units = useUnits();
   const [removed, setRemoved] = useState<Set<string>>(() => new Set());
   const kept = actions.filter((a) => !removed.has(a.id));
   const staged = kept.filter((a) => a.kind === 'meal' || a.kind === 'sets');
@@ -430,10 +475,10 @@ function Review({
       {direct.length > 0 ? (
         <ul className="divide-y divide-line/70 border-y border-line/70">
           {direct.map((a) => {
-            const label = describeAction(a);
+            const label = actionLabel(a, units);
             const blocked = a.kind === 'unsupported' || Boolean(a.problem);
             return (
-              <li key={a.id} className={cx('flex items-center gap-3 py-2', blocked && 'opacity-80')}>
+              <li key={a.id} className={cx('flex items-center gap-3 py-2', blocked && '')}>
                 <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-surface">{iconFor(a)}</span>
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[13.5px] font-semibold text-ink">{label.title}</p>
@@ -459,7 +504,7 @@ function Review({
         a.kind === 'meal' ? (
           <div key={a.id} className="mt-3">
             <p className="label">Meal items</p>
-            <StagingList initialRows={stageFromText(a.text, slot)} date={date} compact onUndo={(ref) => runUndo(ref).then(() => notifyDataChanged())} onCommitted={() => (direct.length === 0 && staged.length === 1 ? window.setTimeout(onDone, 2600) : undefined)} />
+            <CoachMealPreview initialRows={stageFromText(a.text, slot)} date={date} onUndo={(ref) => runUndo(ref).then(() => notifyDataChanged())} onCommitted={() => (direct.length === 0 && staged.length === 1 ? window.setTimeout(onDone, 2600) : undefined)} />
           </div>
         ) : a.kind === 'sets' ? (
           <div key={a.id} className="mt-3">
@@ -474,7 +519,7 @@ function Review({
 
 // ─────────────────────────────────────────────────────────────── receipts
 
-function Receipt({ outcome, busy, onReplace, onChoose }: { outcome: QuickOutcome; busy: boolean; onReplace: (next: QuickOutcome) => void; onChoose: (choice: string) => void | Promise<void> }) {
+function Receipt({ outcome, date, busy, onReplace, onChoose }: { date: string; outcome: QuickOutcome; busy: boolean; onReplace: (next: QuickOutcome) => void; onChoose: (choice: string) => void | Promise<void> }) {
   const toast = useToast();
   const [undone, setUndone] = useState(false);
   const [undoing, setUndoing] = useState(false);
@@ -496,18 +541,23 @@ function Receipt({ outcome, busy, onReplace, onChoose }: { outcome: QuickOutcome
     );
   }
   if (r && r.status === 'awaiting_clarification' && r.clarification) {
-    return <ClarificationCard result={r} disabled={busy} onChoose={(choice) => void onChoose(choice)} />;
+    return <ClarificationCard result={r} date={date} disabled={busy} onMealCommitted={({ items, unresolved, undo }) => onReplace({
+      id: outcome.id, kind: 'meal', state: items > 0 ? 'ok' : 'skipped', title: `${items} meal items logged`,
+      detail: unresolved.length ? `Still unresolved: ${unresolved.join(', ')}` : null, undo,
+    })} onChoose={(choice) => void onChoose(choice)} />;
   }
 
-  const tone = outcome.state === 'ok' ? 'ok' : outcome.state === 'failed' ? 'err' : 'attn';
+  const reviewing = onlyProposals(r);
+  const tone = reviewing ? 'attn' : outcome.state === 'ok' ? 'ok' : outcome.state === 'failed' ? 'err' : 'attn';
   return (
     <div className={cx('flex items-start gap-2.5 rounded-xl border bg-surface/40 py-2 pl-3 pr-1.5', tone === 'err' ? 'border-err/35' : 'border-line/80')}>
       <span className={cx('mt-[3px] grid h-4 w-4 shrink-0 place-items-center rounded-full', tone === 'ok' ? 'bg-ok text-bg' : tone === 'err' ? 'bg-err text-bg' : 'bg-sunken text-ink-2')}>
-        {outcome.state === 'ok' ? <Check size={10} strokeWidth={3} /> : outcome.state === 'queued' ? <CloudOff size={9} /> : <X size={10} strokeWidth={3} />}
+        {reviewing ? <IconSpark size={12} /> : outcome.state === 'ok' ? <Check size={10} strokeWidth={3} /> : outcome.state === 'queued' ? <CloudOff size={9} /> : <X size={10} strokeWidth={3} />}
       </span>
       <div className="min-w-0 flex-1">
-        <p className={cx('text-[13.5px] font-medium', undone ? 'text-ink-3 line-through' : 'text-ink')}>{outcome.title}</p>
+        <p className={cx('text-[13.5px] font-medium', undone ? 'text-ink-3 line-through' : 'text-ink')}>{reviewing ? 'Review proposed changes' : outcome.title}</p>
         {outcome.detail ? <p className="mt-0.5 whitespace-pre-line text-[12.5px] leading-snug text-ink-2">{outcome.detail}</p> : null}
+        {r?.proposals.map((proposal) => <ProposalCard key={proposal.id} proposal={proposal} runId={r.run_id} />)}
         {r?.warnings.length ? <p className="mt-1 text-[11.5px] text-attn">{r.warnings.map((w) => w.message).join(' ')}</p> : null}
         {r?.coach_cards?.map((card, i) => (
           <div key={i} className="mt-2 border-l-2 border-line-strong pl-2.5">
@@ -570,7 +620,7 @@ export function AiPrefill({
   const apply = (source: string) => {
     const trimmed = source.trim();
     if (!trimmed) return;
-    if (onPlan(planQuickLog(trimmed), trimmed)) {
+    if (onPlan(planCoachQuickLog(trimmed), trimmed)) {
       setOpen(false);
       setText('');
       setMiss(false);

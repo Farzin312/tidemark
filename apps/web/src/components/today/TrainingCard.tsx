@@ -4,7 +4,7 @@ import { ArrowRight, Play } from 'lucide-react';
 import Link from 'next/link';
 import type { CardioOverviewDto, TodayDashboardDto, TrainingOverviewDto } from '@cadence/contracts';
 import { ZONES, zoneSummary } from '../../lib/client/cardio-math';
-import { addDays, fmtDate, fmtDuration, weekdayShort } from '../../lib/client/format';
+import { addDays, fmtDate, fmtDuration, localDate, weekdayShort } from '../../lib/client/format';
 import type { ApiState } from '../../lib/client/hooks';
 import { useMaxHr } from '../../lib/client/maxhr';
 import { CycleWheel } from '../training/CycleWheel';
@@ -16,6 +16,9 @@ import { cx, Skeleton } from '../ui/kit';
  * Next up: the active or next planned session with its Start / Resume action, then the week's cardio.
  * `surface="bare"` (default) is the open hero slot on Today — no frame, the rotation drawn as a slim rail.
  * `surface="panel"` keeps the framed card with the full cycle wheel.
+ *
+ * Until the day (or the training overview) has answered, every line is a placeholder: it never says
+ * "Nothing planned", "— sessions" or "Cardio could not be loaded" about something it has not read yet.
  */
 export function TrainingCard({
   training,
@@ -46,7 +49,7 @@ export function TrainingCard({
   const span = template?.cycle_span_days ?? null;
   const cycle = next?.cycle_number ?? template?.cycle_number ?? null;
   const framed = surface === 'panel';
-  const loading = overview.initial && !training;
+  const loading = !training && overview.data === null && !overview.error;
 
   const body = (
     <div className="min-w-0">
@@ -56,40 +59,50 @@ export function TrainingCard({
       ) : (
         <p className="display mt-1.5 text-[26px] leading-[1.04] text-ink sm:text-[30px]">{active ? (active.title ?? 'Workout') : (next?.day_name ?? 'Nothing planned')}</p>
       )}
-      <p className="mt-1.5 text-[13px] leading-snug text-ink-2">
-        {active ? (
-          <>Started {fmtDate(active.started_at.slice(0, 10))}</>
-        ) : next ? (
-          <>
-            {next.focus ? <span>{next.focus} · </span> : null}
-            <span className="num">{next.planned_exercise_count}</span> exercises
-            {next.estimated_duration_min ? (
+      {loading ? (
+        <Skeleton className="mt-2.5 h-4 w-2/5" />
+      ) : (
+        <p className="mt-1.5 text-[13px] leading-snug text-ink-2">
+          {active ? (
+            <>Started {fmtDate(localDate(new Date(active.started_at)))}</>
+          ) : next ? (
+            <>
+              {next.focus ? <span>{next.focus} · </span> : null}
+              <span className="num">{next.planned_exercise_count}</span> exercises
+              {next.estimated_duration_min ? (
+                <>
+                  {' '}
+                  · <Num value={next.estimated_duration_min} unit="min" estimated why="Planned duration" />
+                </>
+              ) : null}
+            </>
+          ) : (
+            'Set up a rotation in Training.'
+          )}
+        </p>
+      )}
+      <div className="mt-3.5 flex flex-wrap items-center gap-x-4 gap-y-2">
+        {loading ? (
+          <Skeleton className="h-10 w-36 !rounded-full" />
+        ) : (
+          <Link href={active ? '/training?session=active' : '/training?start=1'} className="btn btn-ink max-w-full">
+            <Play size={14} className="shrink-0" aria-hidden /> <span className="truncate">{active ? 'Resume workout' : next ? `Start ${next.day_name}` : 'Open Training'}</span>
+          </Link>
+        )}
+        {training ? (
+          <p className="text-[12px] text-ink-3">
+            <span className="num text-ink-2">{training.sessions_this_week}</span>
+            {training.sessions_target_per_week ? (
               <>
                 {' '}
-                · <Num value={next.estimated_duration_min} unit="min" estimated why="Planned duration" />
+                of <span className="num">{training.sessions_target_per_week}</span>
               </>
-            ) : null}
-          </>
+            ) : null}{' '}
+            {training.sessions_this_week === 1 && !training.sessions_target_per_week ? 'session' : 'sessions'} this week
+          </p>
         ) : loading ? (
-          'Loading…'
-        ) : (
-          'Set up a rotation in Training.'
-        )}
-      </p>
-      <div className="mt-3.5 flex flex-wrap items-center gap-x-4 gap-y-2">
-        <Link href={active ? '/training?session=active' : '/training?start=1'} className="btn btn-ink max-w-full">
-          <Play size={14} className="shrink-0" aria-hidden /> <span className="truncate">{active ? 'Resume workout' : next ? `Start ${next.day_name}` : 'Open Training'}</span>
-        </Link>
-        <p className="text-[12px] text-ink-3">
-          <span className="num text-ink-2">{training?.sessions_this_week ?? '—'}</span>
-          {training?.sessions_target_per_week ? (
-            <>
-              {' '}
-              of <span className="num">{training.sessions_target_per_week}</span>
-            </>
-          ) : null}{' '}
-          sessions this week
-        </p>
+          <Skeleton className="h-3.5 w-32" />
+        ) : null}
       </div>
     </div>
   );
@@ -171,20 +184,40 @@ function CardioMini({ cardio, week, date }: { cardio: TodayDashboardDto['cardio'
   const totalS = cardio?.week_moving_s ?? (week.data ? perDay.reduce((a, b) => a + b, 0) : null);
   const zones = maxHr ? zoneSummary(acts, maxHr) : null;
   const zoneTotal = zones ? zones.coveredSeconds + zones.uncoveredSeconds : 0;
+  // Nothing has answered yet (neither the day nor the week): placeholders, not an error and not zeros.
+  const loading = cardio === null && week.data === null && !week.error;
+
+  const head = (
+    <div className="flex items-center justify-between gap-3">
+      <p className="eyebrow flex items-center gap-1.5">
+        <IconCardio size={15} /> Cardio · 7 days
+      </p>
+      <Link href="/cardio" className="link-target text-[12px] font-semibold text-ink-2 hover:text-ink">
+        Cardio <ArrowRight size={12} aria-hidden />
+      </Link>
+    </div>
+  );
+
+  if (loading) {
+    return (
+      <div className="mt-5 border-t border-line pt-2.5">
+        {head}
+        <div className="mt-2 grid grid-cols-[auto_1fr] items-end gap-5" role="status" aria-label="Loading cardio">
+          <Skeleton className="h-6 w-20" />
+          <Skeleton className="h-[46px] w-full" />
+        </div>
+        <Skeleton className="mt-3 h-2.5 w-full !rounded-full" />
+        <Skeleton className="mt-2 h-3 w-40" />
+      </div>
+    );
+  }
 
   return (
-    <div className="mt-5 border-t border-line pt-4">
-      <div className="flex items-baseline justify-between gap-3">
-        <p className="eyebrow flex items-center gap-1.5">
-          <IconCardio size={15} /> Cardio · 7 days
-        </p>
-        <Link href="/cardio" className="inline-flex items-center gap-1 text-[12px] font-semibold text-ink-2 hover:text-ink">
-          Cardio <ArrowRight size={12} aria-hidden />
-        </Link>
-      </div>
-      <div className="mt-3 grid grid-cols-[auto_1fr] items-end gap-5">
+    <div className="mt-5 border-t border-line pt-2.5">
+      {head}
+      <div className="mt-2 grid grid-cols-[auto_1fr] items-end gap-5">
         <p className="text-[24px] font-medium leading-none tracking-[-0.03em] text-ink">
-          {totalS === null ? <Num value={null} unknownTip="Cardio could not be loaded" /> : <span className="num">{fmtDuration(totalS)}</span>}
+          {totalS === null ? <Num value={null} unknownTip="Cardio could not be loaded" /> : <span className="num num-display">{fmtDuration(totalS)}</span>}
         </p>
         <div className="flex h-[46px] items-end gap-1.5" role="img" aria-label="Cardio minutes per day, last 7 days">
           {perDay.map((s, i) => (
@@ -212,23 +245,17 @@ function CardioMini({ cardio, week, date }: { cardio: TodayDashboardDto['cardio'
         ) : (
           <div className="hatch h-2.5 w-full rounded-full" />
         )}
-        <p className="mt-1.5 text-[11px] text-ink-3">
-          {zones && zoneTotal > 0 ? (
-            <>
-              <span className="text-accent-ink">~</span> Zones (max <span className="num">{maxHr}</span> bpm)
-            </>
-          ) : maxHr ? (
-            'No heart-rate data this week.'
-          ) : (
-            <>
-              Set max heart rate in{' '}
-              <Link href="/cardio" className="font-semibold text-ink-2 underline decoration-dotted underline-offset-2">
-                Cardio
-              </Link>{' '}
-              to see zones.
-            </>
-          )}
-        </p>
+        {zones && zoneTotal > 0 ? (
+          <p className="mt-1.5 text-[11px] text-ink-3">
+            <span className="text-accent-ink">~</span> Zones (max <span className="num">{maxHr}</span> bpm)
+          </p>
+        ) : maxHr ? (
+          <p className="mt-1.5 text-[11px] text-ink-3">No heart-rate data this week.</p>
+        ) : (
+          <Link href="/cardio" className="link-target text-[11.5px] font-semibold text-ink-2 underline decoration-dotted underline-offset-2 hover:text-ink">
+            Set max heart rate to see zones
+          </Link>
+        )}
       </div>
     </div>
   );

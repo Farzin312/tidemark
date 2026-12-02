@@ -2,6 +2,7 @@
 
 import type { ReactNode } from 'react';
 import type { ProgressOverviewDto } from '../../lib/client/api';
+import { useUnits, kcalToDisplay, formatEnergy, kgToDisplay, displayToKg, weightDeltaUnit } from '../../lib/client/units';
 import { addDays, fmt, fmtDate, signed } from '../../lib/client/format';
 import { Num } from '../ui/Num';
 import { cx, EmptyState, Meter } from '../ui/kit';
@@ -22,6 +23,9 @@ const tidy = (line: string) => line.replace(/-?\d+\.\d{3,}/g, (m) => String(Numb
  * Stacks label/value over a full-width kcal axis on <sm to prevent column crush on 360px phones.
  */
 export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto['tdee']; weight: ProgressOverviewDto['weight']; warnings: ProgressOverviewDto['warnings'] }) {
+  const units = useUnits();
+  const energy = (kcal: number) => kcalToDisplay(kcal, units.energy_unit);
+  const rateUnit = weightDeltaUnit(units);
   if (!tdee) {
     return (
       <EmptyState title="No expenditure estimate yet">
@@ -64,11 +68,11 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
           <div className="min-w-0">
             <p className="eyebrow">Estimated daily expenditure</p>
             <p className="mt-1 text-[38px] font-semibold leading-none text-ink sm:text-[44px]">
-              <Num value={updated} unit="kcal/day" estimated why="Adaptive estimate from intake and weight trend" />
+              <Num value={energy(updated)} className="num-display" unit={`${units.energy_unit}/day`} estimated why="Adaptive estimate from intake and weight trend" />
             </p>
             {tdee.ci95_low !== undefined && tdee.ci95_high !== undefined ? (
               <p className="num mt-2 text-[12px] text-ink-3">
-                95% {fmt(tdee.ci95_low)} – {fmt(tdee.ci95_high)} kcal
+                95% CI · {fmt(energy(tdee.ci95_low))} – {formatEnergy(tdee.ci95_high, units)}
               </p>
             ) : null}
           </div>
@@ -80,42 +84,42 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
         {hasLadder && intake !== null && candidate !== null && before !== null ? (
           <div className="mt-6">
             {/* axis header: full width on <sm, middle column on sm+ */}
-            <div className="mb-1.5 flex justify-between px-1 text-[10.5px] text-ink-3 sm:grid sm:grid-cols-[minmax(140px,190px)_1fr_68px] sm:gap-3 sm:px-0">
+            <div className="mb-1.5 flex justify-between px-1 text-[10.5px] text-ink-3 sm:grid sm:grid-cols-[minmax(140px,190px)_1fr_92px] sm:gap-3 sm:px-0">
               <span className="hidden sm:block" />
               <span className="num flex w-full justify-between">
-                <span>{fmt(lo)}</span>
-                <span>{fmt(Math.round((lo + hi) / 2))}</span>
-                <span>{fmt(hi)} kcal</span>
+                <span>{fmt(energy(lo))}</span>
+                <span>{fmt(energy((lo + hi) / 2))}</span>
+                <span>{formatEnergy(hi, units)}</span>
               </span>
               <span className="hidden sm:block" />
             </div>
             <ol className="space-y-2 sm:space-y-0.5">
-              <Row label="Mean intake" sub={windowDays !== null ? `${usable ?? '—'} of ${windowDays} usable days` : undefined} value={intake}>
+              <Row label="Mean intake" sub={windowDays !== null ? `${usable ?? '—'} of ${windowDays} usable days` : undefined} value={energy(intake)}>
                 <Dot at={pct(intake)} />
               </Row>
               <Row
-                label="Weight slope × 7700"
-                sub={slope ? `${signed(slope.value, 2)} ${slope.unit || 'kg/wk'}` : 'Stored or released energy/day'}
-                value={candidate - intake}
+                label="Weight trend adjustment"
+                sub={slope ? `${signed(kgToDisplay(displayToKg(slope.value, weight.unit), rateUnit), 2)} ${rateUnit}/wk` : 'Stored or released energy/day'}
+                value={energy(candidate - intake)}
                 delta
               >
                 <Segment from={pct(intake)} to={pct(candidate)} tone="cobalt" />
               </Row>
-              <Row label="Candidate" sub="This window alone" value={candidate}>
+              <Row label="Candidate" sub="This window alone" value={energy(candidate)}>
                 <Dot at={pct(candidate)} tone="cobalt" />
               </Row>
-              <Row label={windows.length > 1 ? 'Previous' : 'Prior'} sub={windows.length > 1 ? 'Before this window' : 'Mifflin-St Jeor prior'} value={before}>
+              <Row label={windows.length > 1 ? 'Previous' : 'Prior'} sub={windows.length > 1 ? 'Before this window' : 'Mifflin-St Jeor prior'} value={energy(before)}>
                 <Dot at={pct(before)} />
               </Row>
               <Row
                 label="Damping"
                 sub={latest?.held ? 'Held' : damping !== null ? `${fmt(damping * 100)}% step` : 'Unchanged'}
-                value={updated - before}
+                value={energy(updated - before)}
                 delta
               >
                 <Segment from={pct(before)} to={pct(updated)} tone="accent" />
               </Row>
-              <Row label="Updated estimate" sub={latest ? `Ending ${fmtDate(latest.end_date, { weekday: false })}` : undefined} value={updated} strong>
+              <Row label="Updated estimate" sub={latest ? `Ending ${fmtDate(latest.end_date, { weekday: false })}` : undefined} value={energy(updated)} strong>
                 {tdee.ci95_low !== undefined && tdee.ci95_high !== undefined ? <Whisker from={pct(tdee.ci95_low)} to={pct(tdee.ci95_high)} /> : null}
                 <Dot at={pct(updated)} tone="accent" big />
               </Row>
@@ -129,8 +133,8 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
 
         {tdee.math && tdee.math.length > 0 ? (
           <details className="mt-6 border-t border-line pt-3.5">
-            <summary className="cursor-pointer text-[12.5px] font-semibold text-ink-2">Calculation steps · {tdee.math.length}</summary>
-            <ol className="mt-3 space-y-1.5">
+            <summary className="cursor-pointer text-[12.5px] font-semibold text-ink-2">Calculation steps (kg, cm, kcal) · {tdee.math.length}</summary>
+            <ol className="mt-3 space-y-2">
               {tdee.math.map((line, i) => (
                 <li key={i} className="flex gap-2.5 text-[12px] leading-snug text-ink-2">
                   <span className="idx shrink-0">{String(i + 1).padStart(2, '0')}</span>
@@ -167,7 +171,7 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
             <ul className="mt-4 space-y-1.5 border-t border-line pt-3">
               {warnings.map((w) => (
                 <li key={w.code} className="text-[12px] leading-snug text-attn">
-                  {w.message}
+                  {tidy(w.message)}
                 </li>
               ))}
             </ul>
@@ -182,14 +186,14 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
               </span>
               <span className="text-[10.5px] font-medium normal-case tracking-normal text-ink-3">Show</span>
             </summary>
-            <ul className="mt-3 space-y-1.5">
+            <ul className="mt-3 space-y-2">
               {excluded.map((d, i) => {
                 const date = typeof d.date === 'string' ? d.date : null;
                 const reason = typeof d.reason === 'string' ? d.reason : 'excluded';
                 return (
                   <li key={date ?? i} className="flex items-baseline justify-between gap-3 text-[12.5px]">
                     <span className="num text-ink">{date ? fmtDate(date) : '—'}</span>
-                    <span className="text-right text-ink-3">{reason}</span>
+                    <span className="text-right text-ink-3">{tidy(reason)}</span>
                   </li>
                 );
               })}
@@ -205,12 +209,12 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
               </span>
               <span className="text-[10.5px] font-medium normal-case tracking-normal text-ink-3">Show</span>
             </summary>
-            <ul className="mt-3 space-y-1.5">
+            <ul className="mt-3 space-y-2">
               {[...windows].reverse().map((w) => (
                 <li key={w.end_date} className="flex items-baseline justify-between gap-3 text-[12.5px]">
                   <span className="num text-ink">{fmtDate(w.end_date, { weekday: false })}</span>
                   <span className="text-right text-ink-3">
-                    {w.held ? `held${w.reasons[0] ? ` · ${w.reasons[0]}` : ''}` : <span className="num text-ink-2">{fmt(w.updated_kcal)} kcal</span>}
+                    {w.held ? `held${w.reasons[0] ? ` · ${tidy(w.reasons[0])}` : ''}` : <span className="num text-ink-2">{formatEnergy(w.updated_kcal, units)}</span>}
                   </span>
                 </li>
               ))}
@@ -223,20 +227,22 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
 }
 
 function Row({ label, sub, value, delta = false, strong = false, children }: { label: string; sub?: string; value: number; delta?: boolean; strong?: boolean; children: ReactNode }) {
+  const { energy_unit } = useUnits();
+  const reading = <>{delta ? signed(value) : fmt(value)} <span className="text-[11px] font-medium text-ink-3">{energy_unit}</span></>;
   return (
-    <li className={cx('rounded-lg px-2 py-2 sm:grid sm:grid-cols-[minmax(140px,190px)_1fr_68px] sm:items-center sm:gap-3 sm:px-1 sm:py-1.5', strong && 'bg-accent-soft/45')}>
+    <li className={cx('rounded-lg px-2 py-2 sm:grid sm:grid-cols-[minmax(140px,190px)_1fr_92px] sm:items-center sm:gap-3 sm:px-1 sm:py-1.5', strong && 'bg-accent-soft/45')}>
       <div className="flex items-baseline justify-between gap-2 sm:block sm:min-w-0 sm:pl-1">
         <div className="min-w-0">
           <p className={cx('truncate text-[13px] leading-tight', strong ? 'font-bold text-ink' : delta ? 'font-medium text-ink-2' : 'font-semibold text-ink')}>{label}</p>
           {sub ? <p className="mt-0.5 truncate text-[11px] leading-tight text-ink-3">{sub}</p> : null}
         </div>
-        <p className={cx('num shrink-0 text-right text-[13.5px] sm:hidden', strong ? 'font-bold text-ink' : delta ? 'text-ink-2' : 'font-semibold text-ink')}>{delta ? signed(value) : fmt(value)}</p>
+        <p className={cx('num shrink-0 text-right text-[13.5px] sm:hidden', strong ? 'font-bold text-ink' : delta ? 'text-ink-2' : 'font-semibold text-ink')}>{reading}</p>
       </div>
       <div className="relative mt-1 h-7 w-full sm:mt-0">
         <span className="absolute inset-x-0 top-1/2 h-px bg-line" aria-hidden />
         {children}
       </div>
-      <p className={cx('num hidden pr-1 text-right text-[13.5px] sm:block', strong ? 'font-bold text-ink' : delta ? 'text-ink-2' : 'font-semibold text-ink')}>{delta ? signed(value) : fmt(value)}</p>
+      <p className={cx('num hidden pr-1 text-right text-[13.5px] sm:block', strong ? 'font-bold text-ink' : delta ? 'text-ink-2' : 'font-semibold text-ink')}>{reading}</p>
     </li>
   );
 }

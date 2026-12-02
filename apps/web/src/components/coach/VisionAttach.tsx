@@ -129,9 +129,8 @@ export function AttachButton({
         type="file"
         accept="image/*"
         {...(capture ? { capture: 'environment' as const } : {})}
-        className="sr-only"
-        tabIndex={-1}
-        aria-hidden
+        hidden
+        aria-label={label}
         onChange={(e) => {
           const file = e.target.files?.[0];
           // Reset so picking the same photo twice still fires `change`.

@@ -2,8 +2,10 @@
 
 import { useEffect, useState } from 'react';
 import { api } from '../../../lib/client/api';
+import { displayToKg } from '../../../lib/client/units';
 import { useApi } from '../../../lib/client/hooks';
-import { QuickLogBar } from '../../../components/coach/QuickLogBar';
+import { IconSpark } from '../../../components/ui/CadenceIcons';
+import { useCoach } from '../../../components/coach/CoachProvider';
 import { ActiveGoals, Proposals } from '../../../components/goals/GoalCards';
 import { draftFromGoal, MacroBuilder, type MacroDraft } from '../../../components/goals/MacroBuilder';
 import { WeightCone } from '../../../components/goals/WeightCone';
@@ -22,10 +24,11 @@ export default function GoalsPage() {
     setHighlight(new URLSearchParams(window.location.search).get('proposal'));
   }, []);
 
+  const coach = useCoach();
   const data = goals.data;
   const weight = progress.data?.weight ?? null;
-  const trendKg = weight && weight.trend.length > 0 ? (weight.trend[weight.trend.length - 1]?.value ?? null) : null;
-  const weightKg = trendKg !== null && weight?.unit === 'lb' ? trendKg / 2.20462 : trendKg;
+  const trendValue = weight && weight.trend.length > 0 ? (weight.trend[weight.trend.length - 1]?.value ?? null) : null;
+  const weightKg = trendValue !== null && weight ? displayToKg(trendValue, weight.unit) : null;
   const nutrition = data?.active.find((g) => g.kind === 'nutrition_targets') ?? null;
   const body = data?.active.find((g) => g.kind === 'body_weight') ?? null;
   const draft = edited ?? draftFromGoal(nutrition, weightKg);
@@ -33,16 +36,10 @@ export default function GoalsPage() {
   return (
     <div>
       <PageHeader
-        eyebrow="Goals"
-        title={
-          <>
-            Where you&apos;re <span className="display-italic">headed</span>.
-          </>
-        }
+        title="Goals"
         lede="Weight pace, daily macros, and pending Coach proposals."
+        actions={<button type="button" className="btn btn-sm rounded-full" onClick={() => coach.compose('Propose an adjustment to my goals.', 'tdee')}><IconSpark size={14} /> Propose adjustment</button>}
       />
-
-      <QuickLogBar context="goals" className="-mt-1 mb-6" />
 
       {goals.initial ? (
         <div className="space-y-6">
@@ -53,13 +50,6 @@ export default function GoalsPage() {
         <LoadError error={goals.error} what="your goals" onRetry={goals.reload} />
       ) : (
         <div className="space-y-8">
-          {data.proposals.length > 0 ? (
-            <section aria-label="Proposals awaiting your decision">
-              <SectionHead title="Waiting on you" aside={<span className="chip chip-attn num">{data.proposals.length}</span>} />
-              <Proposals proposals={data.proposals} highlight={highlight} />
-            </section>
-          ) : null}
-
           <div>
             <ViewTabs
               label="Goals views"
@@ -74,6 +64,12 @@ export default function GoalsPage() {
 
             {tab === 'active' ? (
               <section role="tabpanel" aria-label="Active goals" className="animate-enter pt-6">
+                {data.proposals.length > 0 ? (
+                  <section className="mb-6" aria-label="Proposals awaiting your decision">
+                    <SectionHead title="Waiting on you" aside={<span className="chip chip-attn num">{data.proposals.length}</span>} />
+                    <Proposals proposals={data.proposals} highlight={highlight} />
+                  </section>
+                ) : null}
                 <SectionHead title="In effect now" aside={<span className="num text-[11.5px] text-ink-3">{data.active.length} active</span>} />
                 <ActiveGoals overview={data} onNavigate={setTab} />
               </section>

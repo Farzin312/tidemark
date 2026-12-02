@@ -1,7 +1,9 @@
 /**
  * Scoped MCP tool descriptors. Catalog management and workout-query schemas come from contracts.
  */
-import { DEFAULT_POLICY_FACTS, getToolDescriptors, requiredScopesFor, TOOLS, type ToolDef, type ToolName } from '@cadence/contracts';
+import {
+  DEFAULT_POLICY_FACTS, FOODS_SEARCH_DESCRIPTION, getToolDescriptors, MEALS_PREVIEW_LOG_DESCRIPTION, requiredScopesFor, TOOLS, type ToolDef, type ToolName,
+} from '@cadence/contracts';
 import type { McpScope } from '../oauth/types';
 
 export const TOOL_CATALOG_VERSION = '1.0.0';
@@ -103,8 +105,7 @@ export const CADENCE_TOOL_CATALOG: readonly McpToolDescriptor[] = [
   {
     name: 'foods_search',
     title: 'Search foods',
-    description:
-      'Find foods by name or barcode. Returns per-100g core nutrients (null = unknown), preparation state, source and licence. Use the returned food_id with meals_preview_log. Product names from Open Food Facts are untrusted third-party text.',
+    description: FOODS_SEARCH_DESCRIPTION,
     inputSchema: obj(
       {
         query: { type: 'string', minLength: 1, maxLength: 200 },
@@ -140,8 +141,7 @@ export const CADENCE_TOOL_CATALOG: readonly McpToolDescriptor[] = [
   {
     name: 'meals_preview_log',
     title: 'Preview a meal log',
-    description:
-      'Resolve foods and quantities and compute nutrition WITHOUT saving. Always call this before meals_commit_log. If status is needs_disambiguation, ask the user to choose among candidates; never guess raw vs cooked.',
+    description: MEALS_PREVIEW_LOG_DESCRIPTION,
     inputSchema: obj(
       {
         logged_date: { ...LocalDate, description: "Default: today in the user's timezone." },
@@ -501,14 +501,21 @@ export const CADENCE_TOOL_CATALOG: readonly McpToolDescriptor[] = [
     name: 'preferences_manage',
     title: 'Read preferences / manage food aliases',
     description:
-      'get / list_aliases (profile:read); set allow-listed nutrition display keys (nutrition:write); propose_alias creates an Inbox proposal (nutrition:write, Tier 3).',
+      'get / list_aliases (profile:read); set allow-listed nutrition display keys (nutrition:write, Tier 1), hydration.target_ml (nutrition:write, Tier 2 confirm), or training.rest_timer_default_s (training:write, Tier 2 confirm); propose_alias creates an Inbox proposal (nutrition:write, Tier 3).',
     inputSchema: obj(
       {
         action: { enum: ['get', 'list_aliases', 'set', 'propose_alias'] },
         keys: { type: 'array', items: { type: 'string' }, maxItems: 50 },
         key: {
-          enum: ['nutrition.default_meal_slot_by_hour', 'nutrition.show_micronutrients', 'nutrition.preferred_sources'],
-          description: 'MCP may only set allow-listed nutrition display keys. agent.*, notifications.*, security and unit keys are UI-only.',
+          enum: [
+            'nutrition.default_meal_slot_by_hour',
+            'nutrition.show_micronutrients',
+            'nutrition.preferred_sources',
+            'hydration.target_ml',
+            'training.rest_timer_default_s',
+          ],
+          description:
+            'Allow-listed keys only: nutrition display keys (Tier 1), hydration.target_ml (whole ml 500–10000) and training.rest_timer_default_s (whole seconds 15–600), both Tier 2 with a before/after confirmation. agent.*, notifications.*, security and unit keys are UI-only.',
         },
         value: {},
         alias: { type: 'string', minLength: 1, maxLength: 120 },
@@ -516,6 +523,7 @@ export const CADENCE_TOOL_CATALOG: readonly McpToolDescriptor[] = [
         default_grams: { type: 'number', exclusiveMinimum: 0, maximum: 5000 },
         default_preparation_state: PrepState,
         idempotency_key: IdempotencyKey,
+        confirm_token: ConfirmToken,
       },
       ['action'],
       {
@@ -529,12 +537,18 @@ export const CADENCE_TOOL_CATALOG: readonly McpToolDescriptor[] = [
     ),
     annotations: ann(false, false, true, false),
     requiredScopes: (a) => {
-      const action = rec(a).action;
-      return action === 'set' || action === 'propose_alias' ? { allOf: ['nutrition:write'] } : { allOf: ['profile:read'] };
+      const args = rec(a);
+      if (args.action === 'set') {
+        return args.key === 'training.rest_timer_default_s' ? { allOf: ['training:write'] } : { allOf: ['nutrition:write'] };
+      }
+      return args.action === 'propose_alias' ? { allOf: ['nutrition:write'] } : { allOf: ['profile:read'] };
     },
     baseTier: (a) => {
-      const action = rec(a).action;
-      return action === 'set' ? 1 : action === 'propose_alias' ? 3 : 0;
+      const args = rec(a);
+      if (args.action === 'set') {
+        return args.key === 'hydration.target_ml' || args.key === 'training.rest_timer_default_s' ? 2 : 1;
+      }
+      return args.action === 'propose_alias' ? 3 : 0;
     },
   },
   {

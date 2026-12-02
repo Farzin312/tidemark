@@ -10,6 +10,27 @@ import { useToast } from '../ui/Toast';
 
 type Channel = ActivityItemDto['source_channel'];
 
+export type ReceiptScope = 'athlete' | 'system' | 'all';
+
+const ATHLETE_DOMAINS = new Set(['meal_entry', 'food', 'food_alias', 'recipe', 'diary_day', 'hydration', 'biometrics', 'workout_session', 'workout_template', 'exercise', 'exercise_variant', 'exercise_set', 'exercise_history', 'cardio_activity', 'body_measurement', 'goal']);
+
+export function matchesScope(item: Pick<ActivityItemDto, 'kind' | 'action' | 'entity_type'>, scope: ReceiptScope) {
+  if (scope === 'all') return true;
+  // Historic receipts can use a short action such as cardio.logged with the canonical cardio_activity entity.
+  const athlete = item.kind !== 'security_event' && (ATHLETE_DOMAINS.has(item.entity_type ?? '') || ATHLETE_DOMAINS.has(item.action.split('.', 1)[0] ?? ''));
+  return scope === 'athlete' ? athlete : !athlete;
+}
+
+export function ReceiptScopeFilter({ scope, onChange }: { scope: ReceiptScope; onChange: (scope: ReceiptScope) => void }) {
+  return (
+    <div className="mb-3 flex flex-wrap gap-1.5" role="group" aria-label="Receipt scope">
+      {([['athlete', 'Training & fuel'], ['system', 'Security & system'], ['all', 'All']] as const).map(([value, label]) => (
+        <button key={value} type="button" className="pill" data-tone="quiet" data-on={scope === value} aria-pressed={scope === value} onClick={() => onChange(value)}>{label}</button>
+      ))}
+    </div>
+  );
+}
+
 const CHANNEL: Record<Channel, { label: string; icon: typeof Hand; cls: string }> = {
   manual: { label: 'Manual', icon: Hand, cls: '' },
   agent: { label: 'AI Coach', icon: Bot, cls: 'chip-accent' },
@@ -24,9 +45,19 @@ export function ChannelBadge({ channel, client }: { channel: Channel; client?: s
     <span className={cx('chip', c.cls)} data-tip={channel === 'mcp' && client ? `Connected app "${client}" (self-reported)` : `Written via ${c.label}`}>
       <c.icon size={11} aria-hidden />
       {c.label}
-      {channel === 'mcp' && client ? <span className="max-w-[9ch] truncate font-medium opacity-80">· {client}</span> : null}
+      {channel === 'mcp' && client ? <span className="max-w-[9ch] truncate font-medium">· {client}</span> : null}
     </span>
   );
+}
+
+function receiptTitle(item: ActivityItemDto) {
+  const clean = (item.title.trim() || item.action).replace(/\s*\(\s*\)$/, '').trim();
+  const words = clean.replace(/[._]/g, ' ');
+  switch (words.toLowerCase()) {
+    case 'hydration log': return 'Hydration logged';
+    case 'meal created': return 'Meal logged';
+    default: return clean === clean.toLowerCase() ? words.charAt(0).toUpperCase() + words.slice(1) : clean;
+  }
 }
 
 /** One audit receipt: expandable metadata and quick Undo while available. */
@@ -44,7 +75,7 @@ export function ReceiptRow({ item, now, dense = false }: { item: ActivityItemDto
       await api.undo(item.undo);
       setState('undone');
       notifyDataChanged();
-      toast.push({ title: 'Undone', detail: item.title, tone: 'ok' });
+      toast.push({ title: 'Undone', detail: receiptTitle(item), tone: 'ok' });
     } catch (error) {
       setState('idle');
       toast.fail("Couldn't undo that", error);
@@ -59,7 +90,7 @@ export function ReceiptRow({ item, now, dense = false }: { item: ActivityItemDto
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <p className={cx('min-w-0 break-words text-[14px] font-semibold text-ink', state === 'undone' && 'line-through decoration-ink-3')}>{item.title}</p>
+            <p className={cx('min-w-0 break-words text-[14px] font-semibold text-ink', state === 'undone' && 'line-through decoration-ink-3')}>{receiptTitle(item)}</p>
             <ChannelBadge channel={item.source_channel} client={item.mcp_client_name} />
             {item.outcome !== 'success' ? (
               <span className="chip chip-err">
@@ -71,7 +102,7 @@ export function ReceiptRow({ item, now, dense = false }: { item: ActivityItemDto
           {item.detail ? <p className="mt-0.5 break-words text-[12.5px] leading-snug text-ink-2">{item.detail}</p> : null}
           {canUndo ? (
             <div className="mt-2 sm:hidden">
-              <button type="button" className="btn btn-sm !min-h-[36px]" onClick={() => void undo()} disabled={state === 'busy'}>
+              <button type="button" className="btn btn-sm min-h-11 sm:min-h-9" onClick={() => void undo()} disabled={state === 'busy'}>
                 {state === 'busy' ? <Loader2 size={13} className="animate-spin" /> : <Undo2 size={13} />} Undo
               </button>
             </div>
@@ -90,11 +121,11 @@ export function ReceiptRow({ item, now, dense = false }: { item: ActivityItemDto
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {canUndo ? (
-            <button type="button" className="btn btn-sm hidden !min-h-[36px] sm:inline-flex" onClick={() => void undo()} disabled={state === 'busy'}>
+            <button type="button" className="btn btn-sm hidden min-h-11 sm:min-h-9 sm:inline-flex" onClick={() => void undo()} disabled={state === 'busy'}>
               {state === 'busy' ? <Loader2 size={13} className="animate-spin" /> : <Undo2 size={13} />} Undo
             </button>
           ) : null}
-          <button type="button" className="btn btn-quiet btn-icon btn-sm !min-h-[36px] !w-9" aria-expanded={open} aria-label={open ? 'Hide receipt details' : 'Show receipt details'} onClick={() => setOpen((v) => !v)}>
+          <button type="button" className="btn btn-quiet btn-icon btn-sm min-h-11 sm:min-h-9 !w-9" aria-expanded={open} aria-label={open ? 'Hide receipt details' : 'Show receipt details'} onClick={() => setOpen((v) => !v)}>
             <ChevronDown size={15} className={cx('transition-transform duration-150', open && 'rotate-180')} />
           </button>
         </div>
@@ -179,13 +210,13 @@ export function InboxRow({
       ) : null}
       {actionable ? (
         <div className="mt-2.5 flex flex-wrap gap-1.5">
-          <button type="button" className="btn btn-primary btn-sm !min-h-[36px]" disabled={busy !== null} onClick={() => void act('accept')}>
+          <button type="button" className="btn btn-primary btn-sm min-h-11 sm:min-h-9" disabled={busy !== null} onClick={() => void act('accept')}>
             {busy === 'accept' ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />} Accept
           </button>
-          <button type="button" className="btn btn-sm !min-h-[36px]" disabled={busy !== null} onClick={() => void act('snooze')}>
+          <button type="button" className="btn btn-sm min-h-11 sm:min-h-9" disabled={busy !== null} onClick={() => void act('snooze')}>
             {busy === 'snooze' ? <Loader2 size={13} className="animate-spin" /> : <Clock size={13} />} Snooze
           </button>
-          <button type="button" className="btn btn-quiet btn-sm !min-h-[36px]" disabled={busy !== null} onClick={() => void act('dismiss')}>
+          <button type="button" className="btn btn-quiet btn-sm min-h-11 sm:min-h-9" disabled={busy !== null} onClick={() => void act('dismiss')}>
             {busy === 'dismiss' ? <Loader2 size={13} className="animate-spin" /> : <X size={13} />} Dismiss
           </button>
         </div>

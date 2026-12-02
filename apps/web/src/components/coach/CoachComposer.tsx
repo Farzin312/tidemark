@@ -2,6 +2,7 @@
 
 import { ArrowUp, Check, ChevronDown, Loader2, SlidersHorizontal } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { formatEnergy, formatWeight, useUnits } from '../../lib/client/units';
 import { IconNutritionist, IconPrep, IconQuick, IconStrength, IconTdee, type CadenceIcon, type IconTone } from '../ui/CadenceIcons';
 import { cx, Kbd } from '../ui/kit';
 import { COACH_MODES, useCoach, type CoachMode, type InstrumentKind } from './CoachProvider';
@@ -142,8 +143,8 @@ function MenuSurface({ menu, label, children, className }: { menu: ReturnType<ty
 }
 
 const TOOLBAR_BTN =
-  'inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[12.5px] font-medium text-ink-2 transition-colors duration-150 hover:bg-surface hover:text-ink disabled:opacity-50 aria-expanded:bg-surface aria-expanded:text-ink sm:h-9';
-const ICON_BTN = 'btn btn-icon btn-quiet !h-10 !w-10 !min-h-0 shrink-0 !rounded-full !border-transparent sm:!h-9 sm:!w-9';
+  'inline-flex h-11 shrink-0 items-center gap-1 rounded-full px-2 sm:gap-1.5 sm:px-2.5 text-[12.5px] font-medium text-ink-2 transition-colors duration-150 hover:bg-surface hover:text-ink disabled:opacity-50 aria-expanded:bg-surface aria-expanded:text-ink sm:h-9';
+const ICON_BTN = 'btn btn-icon btn-quiet !h-11 !w-11 shrink-0 !rounded-full !border-transparent sm:!h-9 sm:!w-9';
 
 // ─────────────────────────────────────────────────────────────── composer
 
@@ -153,6 +154,7 @@ const ICON_BTN = 'btn btn-icon btn-quiet !h-10 !w-10 !min-h-0 shrink-0 !rounded-
  */
 export function CoachComposer({ variant = 'drawer', className }: { variant?: 'drawer' | 'page'; className?: string }) {
   const { mode, setMode, busy, engine, send, sendImage, runInstrument, focusRef, draftRef } = useCoach();
+  const units = useUnits();
   const attachment = usePhotoAttachment();
   const [draft, setDraft] = useState('');
   const [voiceMeta, setVoiceMeta] = useState<{ confidence?: number } | null>(null);
@@ -217,7 +219,14 @@ export function CoachComposer({ variant = 'drawer', className }: { variant?: 'dr
 
   const current = COACH_MODES.find((m) => m.id === mode) ?? COACH_MODES[0]!;
   const ModeIcon = MODE_ICON[mode];
-  const placeholder = photo ? 'Add a note (optional)' : engine.hasModel || mode !== 'quick' ? current.placeholder : 'rice 250g · w 78.9kg · 3x8 bench';
+  const examples: Record<CoachMode, string> = {
+    quick: engine.hasModel ? current.placeholder : `rice 250g · w ${formatWeight(78.9, units, { decimals: units.body_weight_unit === 'kg' ? 1 : 0 })} · 3x8 bench`,
+    strength: `Warm-up ramp to ${units.load_unit === 'lb' ? 225 : 100} ${units.load_unit}`,
+    nutritionist: `45g protein under ${formatEnergy(420, units)}?`,
+    prep: current.placeholder,
+    tdee: current.placeholder,
+  };
+  const placeholder = photo ? 'Add a note (optional)' : units.ready ? examples[mode] : 'Message Coach';
 
   return (
     <div className={cx('relative', className)} {...attachment.dropProps}>
@@ -270,7 +279,7 @@ export function CoachComposer({ variant = 'drawer', className }: { variant?: 'dr
                   className="flex min-h-9 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium text-ink outline-none transition-colors hover:bg-surface focus-visible:bg-surface focus-visible:!outline-none"
                   onClick={() => {
                     toolMenu.close(false);
-                    runInstrument(t.tool, t.seed);
+                    runInstrument(t.tool, t.seed, t.label);
                   }}
                 >
                   <group.icon size={15} tone={group.tone} className="shrink-0" />
@@ -334,7 +343,7 @@ export function CoachComposer({ variant = 'drawer', className }: { variant?: 'dr
             onClick={() => toolMenu.setOpen(!toolMenu.open)}
           >
             <SlidersHorizontal size={15} aria-hidden />
-            <span className="hidden min-[400px]:inline">Tools</span>
+            <span className="hidden min-[360px]:inline">Tools</span>
           </button>
           <AttachButton
             onFile={(file) => {
@@ -344,7 +353,7 @@ export function CoachComposer({ variant = 'drawer', className }: { variant?: 'dr
             label="Attach a photo"
             className={ICON_BTN}
           />
-          <MicButton voice={voice} className="!h-10 !w-10 !min-h-0 shrink-0 !rounded-full !border-transparent sm:!h-9 sm:!w-9" />
+          <MicButton voice={voice} className="!h-11 !w-11 shrink-0 !rounded-full !border-transparent sm:!h-9 sm:!w-9" />
           <span className="flex-1" />
           <button
             type="button"
@@ -352,7 +361,7 @@ export function CoachComposer({ variant = 'drawer', className }: { variant?: 'dr
             disabled={!canSend}
             aria-label={photo ? 'Send photo' : 'Send'}
             title="Send (Enter)"
-            className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-accent text-on-accent transition-[background-color,color,transform] duration-150 active:scale-95 disabled:bg-line/80 disabled:text-ink-3 sm:h-9 sm:w-9"
+            className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-accent text-on-accent transition-[background-color,color,transform] duration-150 active:scale-95 disabled:bg-line/80 disabled:text-ink-3 sm:h-9 sm:w-9"
           >
             {busy ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <ArrowUp size={17} strokeWidth={2.5} aria-hidden />}
           </button>
@@ -362,7 +371,7 @@ export function CoachComposer({ variant = 'drawer', className }: { variant?: 'dr
       {voiceMeta ? (
         <p className="mt-1.5 px-1 text-[11.5px] text-ink-3">Voice transcript — review, then send.</p>
       ) : variant === 'page' ? (
-        <p className="mt-1.5 hidden items-center justify-center gap-1.5 text-[11px] text-ink-3/80 sm:flex">
+        <p className="mt-1.5 hidden items-center justify-center gap-1.5 text-[11px] text-ink-3 sm:flex">
           <Kbd>↵</Kbd> send <span aria-hidden>·</span> <Kbd>⇧↵</Kbd> new line
         </p>
       ) : null}

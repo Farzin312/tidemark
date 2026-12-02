@@ -4,6 +4,7 @@ import type { ActivityItemDto } from '@cadence/contracts';
 import { Loader2, Plus, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { api, notifyDataChanged, type ProgressOverviewDto } from '../../lib/client/api';
+import { useUnits, type Units, cmToDisplay, displayToCm, kgToDisplay, displayToKg } from '../../lib/client/units';
 import { fmtDate, fmtTrim, localDate, titleCase } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
 import { ChannelBadge } from '../activity/Receipts';
@@ -59,6 +60,17 @@ function isKnownChannel(value: string | null | undefined): value is SourceChanne
   return typeof value === 'string' && KNOWN_CHANNELS.has(value as SourceChannel);
 }
 
+/** Convert readings at render time so deletion and receipt matching keep the original values. */
+export function measurementDisplay(value: number, unit: string, units: Units) {
+  if (unit === 'kg' || unit === 'lb' || unit === 'st') {
+    return { value: kgToDisplay(displayToKg(value, unit), units.body_weight_unit), unit: units.body_weight_unit };
+  }
+  if (unit === 'cm' || unit === 'in') {
+    return { value: cmToDisplay(displayToCm(value, unit), units.length_unit), unit: units.length_unit };
+  }
+  return { value, unit: unit === 'pct' ? '%' : unit };
+}
+
 function parseMeasurementActivity(
   item: ActivityItemDto,
   weightUnit: 'kg' | 'lb',
@@ -72,10 +84,9 @@ function parseMeasurementActivity(
   let unit = (detailMatch[2] ?? '').toLowerCase();
   let value = rawValue;
   if (rawMetric === 'body_weight') {
-    if (weightUnit === 'lb' && (unit === 'kg' || unit === '')) {
-      value = Number((rawValue / 0.45359237).toFixed(2));
-      unit = 'lb';
-    } else if (!unit) {
+    const source = unit || 'kg';
+    if (source === 'kg' || source === 'lb' || source === 'st') {
+      value = kgToDisplay(displayToKg(rawValue, source), weightUnit);
       unit = weightUnit;
     }
   } else if (rawMetric === 'body_fat_pct') {
@@ -102,6 +113,7 @@ export function MeasurementHistory({
   onRemoved?: (row: MeasurementHistoryRow) => void;
   onOpenLog?: () => void;
 }) {
+  const units = useUnits();
   const toast = useToast();
   const activity = useApi('progress-measurement-activity', (signal) => api.activity.list({ limit: 200 }, signal));
   const [filter, setFilter] = useState<FilterKind>('all');
@@ -217,7 +229,7 @@ export function MeasurementHistory({
     if (!row.id || deletingKey !== null) return;
     const id = row.id;
     const label = METRIC_LABEL[row.metric] ?? titleCase(row.metric);
-    const unitLabel = row.unit === 'pct' ? '%' : row.unit;
+    const display = measurementDisplay(row.value, row.unit, units);
 
     setDeletingKey(row.key);
     setRemovedKeys((prev) => new Set([...prev, row.key, id]));
@@ -227,7 +239,7 @@ export function MeasurementHistory({
       notifyDataChanged();
       toast.push({
         title: 'Measurement removed',
-        detail: `${label} · ${fmtTrim(row.value, row.unit === 'bpm' ? 0 : 1)} ${unitLabel} (${fmtDate(row.local_date)})`,
+        detail: `${label} · ${fmtTrim(display.value, row.unit === 'bpm' ? 0 : 1)} ${display.unit} (${fmtDate(row.local_date)})`,
         tone: 'ok',
       });
     } catch (error) {
@@ -280,7 +292,7 @@ export function MeasurementHistory({
       <ul className="divide-y divide-line border-y border-line">
         {visible.map((row) => {
           const label = METRIC_LABEL[row.metric] ?? titleCase(row.metric);
-          const unitLabel = row.unit === 'pct' ? '%' : row.unit;
+          const display = measurementDisplay(row.value, row.unit, units);
           const decimals = row.unit === 'bpm' ? 0 : 1;
           const isDeleting = deletingKey === row.key;
           return (
@@ -299,17 +311,15 @@ export function MeasurementHistory({
                   <ChannelBadge channel={row.source} />
                 ) : row.source ? (
                   <span className="chip">{titleCase(row.source)}</span>
-                ) : (
-                  <span className="text-[11.5px] text-ink-3">Logged</span>
-                )}
+                ) : null}
               </div>
               <span className="num shrink-0 text-right text-[14.5px] font-semibold text-ink">
-                <Num value={row.value} decimals={decimals} unit={unitLabel} />
+                <Num value={display.value} decimals={decimals} unit={display.unit} />
               </span>
               {row.id ? (
                 <button
                   type="button"
-                  className="btn btn-quiet btn-icon btn-sm !min-h-[34px] !w-[34px] shrink-0 text-ink-3 hover:text-err"
+                  className="btn btn-quiet btn-icon btn-sm min-h-11 min-w-11 sm:min-h-[34px] sm:min-w-11 sm:w-[34px] shrink-0 text-ink-3 hover:text-err"
                   aria-label={`Remove ${label.toLowerCase()} measurement from ${fmtDate(row.local_date)}`}
                   disabled={isDeleting || deletingKey !== null}
                   onClick={() => void handleRemove(row)}
@@ -317,7 +327,7 @@ export function MeasurementHistory({
                   {isDeleting ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
                 </button>
               ) : (
-                <span className="w-[34px] shrink-0" aria-hidden />
+                <span className="w-11 sm:w-[34px] shrink-0" aria-hidden />
               )}
             </li>
           );

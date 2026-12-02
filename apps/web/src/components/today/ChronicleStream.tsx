@@ -6,9 +6,10 @@ import { useMemo, useState, type ReactNode } from 'react';
 import type { ActivityItemDto, CardioActivityDto, MealEntryDto, TodayDashboardDto } from '@cadence/contracts';
 import type { HydrationDay } from '../../lib/client/api';
 import { ACTIVITY_LABEL } from '../../lib/client/cardio-math';
-import { fmt, fmtDuration, fmtPace, fmtTime, localDate, pad2, SLOT_LABEL } from '../../lib/client/format';
+import { fmtDuration, fmtTime, localDate, pad2, SLOT_LABEL } from '../../lib/client/format';
+import { distanceValue, energyValue, fluidPours, formatFluid, formatPace, formatWeight, useUnits, weightDeltaUnit, weightDeltaValue, weightValue, type Units } from '../../lib/client/units';
 import { ChannelBadge } from '../activity/Receipts';
-import { CardioIcon, IconDrop, IconFuel, IconScale, IconTrain, MealSlotIcon, type IconProps } from '../ui/CadenceIcons';
+import { CardioIcon, IconDrop, IconGoals, IconScale, IconTrain, MealSlotIcon, type IconProps } from '../ui/CadenceIcons';
 import { Num, TotalNum } from '../ui/Num';
 import { cx, Segmented } from '../ui/kit';
 
@@ -48,9 +49,51 @@ const LENSES: { value: Lens; label: string }[] = [
 const SLOT_MINUTE: Record<string, number> = { breakfast: 8 * 60, lunch: 13 * 60, snack: 16 * 60, dinner: 19 * 60 + 30 };
 
 /**
+ * The athlete's day, and nothing else. An activity item reaches a timeline or Today's Activity tab only when
+ * its kind is on this list: sign-ins, settings and preference changes, exports, app authorisations and other
+ * audit records belong to the Activity ledger, not to the day.
+ */
+export const ATHLETE_ACTIVITY_KINDS: ReadonlySet<string> = new Set([
+  'meal_logged',
+  'meal_revised',
+  'meal_undone',
+  'meal_deleted',
+  'weight_logged',
+  'measurement_logged',
+  'measurement_voided',
+  'hydration_logged',
+  'workout_started',
+  'workout_finished',
+  'sets_logged',
+  'cardio_logged',
+  'goal_proposed',
+  'goal_activated',
+]);
+
+/** Audit actions that are never athlete records, whatever kind they were filed under. */
+const SYSTEM_ACTION = /^(auth|session|security|settings?|preferences?|export|import|oauth|mcp|model|consent|invite|account|user)[._:]/i;
+
+export function isAthleteActivity(item: Pick<ActivityItemDto, 'kind' | 'action'>): boolean {
+  return ATHLETE_ACTIVITY_KINDS.has(item.kind) && !SYSTEM_ACTION.test(item.action);
+}
+
+/**
+ * What the timeline adds from the activity feed. Meals, weigh-ins, cardio and water already arrive as rich
+ * rows from their own sources, so only these kinds are drawn from the feed, each with its own icon and lens.
+ */
+const FEED_ROWS: Record<string, { lens: Kind; icon: (props: IconProps) => ReactNode; kicker: string }> = {
+  workout_started: { lens: 'train', icon: (p) => <IconTrain {...p} />, kicker: 'Workout started' },
+  workout_finished: { lens: 'train', icon: (p) => <IconTrain {...p} />, kicker: 'Workout' },
+  sets_logged: { lens: 'train', icon: (p) => <IconTrain {...p} />, kicker: 'Sets' },
+  measurement_logged: { lens: 'body', icon: (p) => <IconScale {...p} />, kicker: 'Measurement' },
+  goal_activated: { lens: 'body', icon: (p) => <IconGoals {...p} />, kicker: 'Goal' },
+};
+
+/**
  * Chronicle shell — the day as a vertical timeline. Finished logs sit above the NOW line as expandable
  * receipts; what is still open sits below it on dashed rules. Nothing below the line is ever "late".
- * Every row is a hairline on the canvas: no cards on the spine.
+ * Every row is a hairline on the canvas: no cards on the spine. Water, weight and cardio read in the user's
+ * units (`useUnits()`); `onPour` writes a quick pour directly, with `onLog` as the typed fallback.
  */
 export function ChronicleStream({
   dash,
@@ -59,6 +102,7 @@ export function ChronicleStream({
   now,
   onLog,
   onBulk,
+  onPour,
 }: {
   dash: TodayDashboardDto;
   hydration: HydrationDay | null;
@@ -66,16 +110,19 @@ export function ChronicleStream({
   now: number;
   onLog: (prompt: string) => void;
   onBulk: () => void;
+  /** One-tap water in millilitres. Without it the pour button drafts the amount in the Quick-Log composer. */
+  onPour?: (ml: number) => void;
 }) {
   const [lens, setLens] = useState<Lens>('all');
   const [open, setOpen] = useState<string | null>(null);
+  const units = useUnits();
   const date = dash.date;
   const todayLocal = localDate(new Date(now));
   const isToday = date === todayLocal;
   const isFuture = date > todayLocal;
 
-  const events = useMemo(() => buildEvents(dash, hydration, cardio), [dash, hydration, cardio]);
-  const plans = useMemo(() => buildPlans(dash, hydration, onLog, onBulk), [dash, hydration, onLog, onBulk]);
+  const events = useMemo(() => buildEvents(dash, hydration, cardio, units), [dash, hydration, cardio, units]);
+  const plans = useMemo(() => buildPlans(dash, hydration, units, onLog, onBulk, onPour), [dash, hydration, units, onLog, onBulk, onPour]);
 
   const shownEvents = events.filter((e) => lens === 'all' || e.lens === lens);
   const shownPlans = plans.filter((p) => lens === 'all' || p.lens === lens);
@@ -202,7 +249,7 @@ function ms(iso: string | null | undefined): number | null {
   return Number.isNaN(t) ? null : t;
 }
 
-function mealDetail(meal: MealEntryDto): ReactNode {
+function mealDetail(meal: MealEntryDto, units: Units): ReactNode {
   return (
     <div className="border-l-2 border-line pl-3.5">
       <table className="w-full text-[12.5px]">
@@ -210,7 +257,7 @@ function mealDetail(meal: MealEntryDto): ReactNode {
           <tr className="text-left text-[10px] font-bold uppercase tracking-[0.1em] text-ink-3">
             <th className="pb-1.5 font-bold">Item</th>
             <th className="pb-1.5 text-right font-bold">g</th>
-            <th className="pb-1.5 text-right font-bold">kcal</th>
+            <th className="pb-1.5 text-right font-bold">{units.energy_unit}</th>
             <th className="hidden pb-1.5 text-right font-bold sm:table-cell">P</th>
             <th className="hidden pb-1.5 text-right font-bold sm:table-cell">C</th>
             <th className="hidden pb-1.5 text-right font-bold sm:table-cell">F</th>
@@ -227,7 +274,7 @@ function mealDetail(meal: MealEntryDto): ReactNode {
                 <Num value={it.grams} />
               </td>
               <td className="py-1.5 text-right">
-                <Num value={it.nutrients.energy_kcal} />
+                <Num value={energyValue(it.nutrients.energy_kcal, units)} />
               </td>
               <td className="hidden py-1.5 text-right sm:table-cell">
                 <Num value={it.nutrients.protein_g} decimals={1} />
@@ -244,7 +291,7 @@ function mealDetail(meal: MealEntryDto): ReactNode {
       </table>
       <p className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line pt-2 text-[11.5px] text-ink-3">
         <span className="num">Rev #{meal.revision_number}</span>
-        <Link href={`/nutrition?date=${meal.logged_date}`} className="ml-auto font-semibold text-ink-2 underline decoration-dotted underline-offset-2">
+        <Link href={`/nutrition?date=${meal.logged_date}`} className="link-target ml-auto font-semibold text-ink-2 underline decoration-dotted underline-offset-2 hover:text-ink">
           Edit
         </Link>
       </p>
@@ -252,7 +299,7 @@ function mealDetail(meal: MealEntryDto): ReactNode {
   );
 }
 
-function buildEvents(dash: TodayDashboardDto, hydration: HydrationDay | null, cardio: readonly CardioActivityDto[]): Ev[] {
+function buildEvents(dash: TodayDashboardDto, hydration: HydrationDay | null, cardio: readonly CardioActivityDto[], units: Units): Ev[] {
   const out: Ev[] = [];
   for (const meal of dash.nutrition.meals) {
     if (meal.status !== 'active') continue;
@@ -271,7 +318,7 @@ function buildEvents(dash: TodayDashboardDto, hydration: HydrationDay | null, ca
           <TotalNum totals={meal.totals} code="carbohydrate_g" decimals={0} unit="g" /> · F <TotalNum totals={meal.totals} code="fat_g" decimals={0} unit="g" />
         </>
       ),
-      detail: mealDetail(meal),
+      detail: mealDetail(meal, units),
       channel: meal.source_channel,
     });
   }
@@ -284,7 +331,7 @@ function buildEvents(dash: TodayDashboardDto, hydration: HydrationDay | null, ca
       lens: 'fuel',
       icon: (p) => <IconDrop {...p} />,
       kicker: h.kind === 'electrolyte' ? 'Electrolytes' : 'Water',
-      title: `${fmt(h.amount_ml)} ml`,
+      title: formatFluid(h.amount_ml, units),
       summary: h.kind === 'electrolyte' ? 'Electrolyte drink' : 'Hydration',
     });
   }
@@ -298,10 +345,26 @@ function buildEvents(dash: TodayDashboardDto, hydration: HydrationDay | null, ca
         lens: 'body',
         icon: (p) => <IconScale {...p} />,
         kicker: 'Weigh-in',
-        title: `${fmt(weigh.value_kg, 1)} kg`,
+        title: formatWeight(weigh.value_kg, units),
         summary: (
           <>
-            Trend <Num value={dash.body.trend_kg} decimals={1} unit="kg" estimated why="Smoothed trend (estimate)" unknownTip="No trend yet" />
+            Trend{' '}
+            {units.body_weight_unit === 'st' && dash.body.trend_kg !== null ? (
+              <span className="num num-est" data-tip="Smoothed trend (estimate)" tabIndex={0}>
+                <span className="tilde" aria-hidden>
+                  ~
+                </span>
+                {formatWeight(dash.body.trend_kg, units)}
+              </span>
+            ) : (
+              <Num value={weightValue(dash.body.trend_kg, units)} decimals={1} unit={units.body_weight_unit} estimated why="Smoothed trend (estimate)" unknownTip="No trend yet" />
+            )}
+            {dash.body.rate_per_week_kg !== null ? (
+              <>
+                {' · '}
+                <Num value={weightDeltaValue(dash.body.rate_per_week_kg, units)} decimals={2} unit={`${weightDeltaUnit(units)}/wk`} estimated why="Trend rate (estimate)" />
+              </>
+            ) : null}
           </>
         ),
       });
@@ -311,7 +374,7 @@ function buildEvents(dash: TodayDashboardDto, hydration: HydrationDay | null, ca
     if (a.local_date !== dash.date) continue;
     const at = ms(a.started_at);
     if (at === null) continue;
-    const pace = fmtPace(a.avg_pace_s_per_km);
+    const pace = formatPace(a.avg_pace_s_per_km, units);
     out.push({
       id: `cardio-${a.id}`,
       at,
@@ -321,28 +384,28 @@ function buildEvents(dash: TodayDashboardDto, hydration: HydrationDay | null, ca
       title: `${ACTIVITY_LABEL[a.activity_type] ?? 'Cardio'} · ${fmtDuration(a.duration_s)}`,
       summary: (
         <>
-          <Num value={a.distance_m === null ? null : a.distance_m / 1000} decimals={2} unit="km" unknownTip="No distance recorded" /> ·{' '}
-          {pace ? <span className="num">{pace} /km</span> : <Num value={null} unknownTip="Pace needs a distance" />} · HR <Num value={a.avg_heart_rate} unit="bpm" unknownTip="No heart rate" />
+          <Num value={distanceValue(a.distance_m, units)} decimals={2} unit={units.distance_unit} unknownTip="No distance recorded" /> ·{' '}
+          {pace ? <span className="num">{pace}</span> : <Num value={null} unknownTip="Pace needs a distance" />} · HR <Num value={a.avg_heart_rate} unit="bpm" unknownTip="No heart rate" />
         </>
       ),
       channel: a.source_channel === 'agent' || a.source_channel === 'mcp' || a.source_channel === 'manual' ? a.source_channel : undefined,
     });
   }
-  const covered = new Set(['meal_logged', 'meal_revised', 'weight_logged', 'cardio_logged']);
+  // From the activity feed: an explicit allowlist. Anything not named in FEED_ROWS (sign-ins, settings and
+  // preference changes, exports, app authorisations, meals / weigh-ins / cardio already drawn above) is left out.
   for (const item of dash.recent_activity) {
-    if (covered.has(item.kind) || item.outcome !== 'success') continue;
+    const row = FEED_ROWS[item.kind];
+    if (!row || !isAthleteActivity(item) || item.outcome !== 'success') continue;
     const at = ms(item.occurred_at);
     if (at === null || localDate(new Date(at)) !== dash.date) continue;
-    const train = item.kind.startsWith('workout') || item.kind === 'sets_logged';
-    const body = item.kind.startsWith('measurement');
     out.push({
       id: `act-${item.id}`,
       at,
-      lens: train ? 'train' : body ? 'body' : 'fuel',
-      icon: (p) => (train ? <IconTrain {...p} /> : body ? <IconScale {...p} /> : <IconFuel {...p} />),
-      kicker: item.kind.replace(/_/g, ' '),
+      lens: row.lens,
+      icon: row.icon,
+      kicker: row.kicker,
       title: item.title,
-      summary: item.detail ?? item.action,
+      summary: item.detail ?? '',
       channel: item.source_channel,
       client: item.mcp_client_name,
     });
@@ -350,7 +413,7 @@ function buildEvents(dash: TodayDashboardDto, hydration: HydrationDay | null, ca
   return out.sort((a, b) => a.at - b.at);
 }
 
-function buildPlans(dash: TodayDashboardDto, hydration: HydrationDay | null, onLog: (prompt: string) => void, onBulk: () => void): Plan[] {
+function buildPlans(dash: TodayDashboardDto, hydration: HydrationDay | null, units: Units, onLog: (prompt: string) => void, onBulk: () => void, onPour?: (ml: number) => void): Plan[] {
   const plans: Plan[] = [];
   const have = new Set(dash.nutrition.meals.filter((m) => m.status === 'active').map((m) => m.meal_slot));
   const skipped = dash.nutrition.logging_completeness === 'skipped' || dash.nutrition.logging_completeness === 'complete';
@@ -411,17 +474,19 @@ function buildPlans(dash: TodayDashboardDto, hydration: HydrationDay | null, onL
     });
   }
   if (hydration && hydration.target_ml !== null && hydration.total_ml < hydration.target_ml) {
+    // The larger of the two everyday pours: +500 ml, or +16 oz for fluid-ounce users.
+    const pour = fluidPours(units, 2).at(-1);
     plans.push({
       id: 'plan-water',
       minute: 15 * 60,
       lens: 'fuel',
-      title: `${fmt(hydration.target_ml - hydration.total_ml)} ml water to go`,
-      note: `${fmt(hydration.total_ml)} of ${fmt(hydration.target_ml)} ml`,
-      action: (
-        <button type="button" className="btn btn-sm" onClick={() => onLog('500 ml water')}>
-          <IconDrop size={15} /> +500 ml
+      title: `${formatFluid(hydration.target_ml - hydration.total_ml, units)} water to go`,
+      note: `${formatFluid(hydration.total_ml, units, { unit: false })} of ${formatFluid(hydration.target_ml, units)}`,
+      action: pour ? (
+        <button type="button" className="btn btn-sm" onClick={() => (onPour ? onPour(pour.ml) : onLog(`${pour.label.slice(1)} water`))}>
+          <IconDrop size={15} tone="cobalt" /> <span className="num">{pour.label}</span>
         </button>
-      ),
+      ) : null,
     });
   }
   const weighedToday = dash.body.latest_weigh_in?.local_date === dash.date;

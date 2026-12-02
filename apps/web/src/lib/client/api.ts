@@ -49,10 +49,18 @@ import { outbox, type OutboxEntry, type OutboxKind, type ReplayOutcome } from '.
 
 type Success<T> = Exclude<T, ErrorEnvelope>;
 export type FoodSearchResult = Success<ToolOutput<'foods_search'>>['results'][number];
+/** Full `GET /foods` body: hits plus Wave 2A match metadata (`matches[]` in hit order, overall `match_quality`, read-only `external_candidates`). */
+export type FoodSearchResponseDto = Success<ToolOutput<'foods_search'>>;
+export type FoodMatchQuality = NonNullable<FoodSearchResponseDto['match_quality']>;
+export type FoodSearchMatchDto = NonNullable<FoodSearchResponseDto['matches']>[number];
+export type ExternalFoodCandidateDto = NonNullable<FoodSearchResponseDto['external_candidates']>[number];
 export type ExerciseSearchResult = Success<ToolOutput<'exercises_search'>>['results'][number];
 
+/** App-level undo ref returned via `undo_all` for non-contract tools such as preference/hydration/metric restores. */
+export type GenericUndoRef = { tool: string; args: Record<string, unknown> };
+
 /** One-tap undo: a server ref, or a compensating action when one write produced several refs. */
-export type UndoAction = UndoRef | (() => Promise<void>) | null;
+export type UndoAction = UndoRef | GenericUndoRef | (() => Promise<void>) | null;
 
 export interface LoggedSetResult {
   set_id: string;
@@ -107,7 +115,10 @@ export interface StagedItemDto {
   grams: number | null;
   energy_kcal: number | null;
   protein_g: number | null;
-  candidates: { food_id: string; name: string; preparation_state: PrepState }[];
+  match_quality?: FoodMatchQuality;
+  missing_brand_or_product?: boolean;
+  substitute_reason?: string;
+  candidates: { food_id: string; name: string; preparation_state: PrepState; match_quality?: Exclude<FoodMatchQuality, 'unresolved'>; substitute_reason?: string }[];
 }
 export type ServerCoachMode = 'quick_log' | 'nutritionist' | 'strength' | 'analyst' | 'meal_prep';
 export type CommandResponse = CommandResultDto & {
@@ -115,6 +126,7 @@ export type CommandResponse = CommandResultDto & {
   coach_mode?: ServerCoachMode;
   staged_items?: StagedItemDto[];
   coach_cards?: CoachCardDto[];
+  undo_all?: GenericUndoRef[];
   reply?: string;
 };
 export type CommandInput = Partial<CommandRequestDto> & {
@@ -198,6 +210,32 @@ export interface WorkoutFinishedDto {
   undo: UndoRef | null;
 }
 
+export interface WorkoutAdherenceMovementDto {
+  index: number;
+  optional: boolean;
+  is_deload: boolean;
+  prescribed_sets: number;
+  completed_sets: number;
+  compliant_sets: number;
+  per_side?: {
+    left: { completed: number; compliant: number };
+    right: { completed: number; compliant: number };
+  };
+  status: 'met' | 'incomplete' | 'off_target' | 'unresolved';
+}
+
+export interface WorkoutAdherenceDto {
+  movements: WorkoutAdherenceMovementDto[];
+  required_prescribed_sets: number;
+  required_compliant_sets: number;
+  adherence_fraction: number | null;
+  extra_working_set_indexes: number[];
+}
+
+export type WorkoutSessionViewDto = WorkoutSessionDto & {
+  adherence?: WorkoutAdherenceDto | null;
+};
+
 export type WorkoutStartInput = (
   | { next_planned: true }
   | { template_day_id: string }
@@ -221,7 +259,11 @@ export interface MealWriteDto {
 export interface BulkMealsDto {
   entries: MealEntryDto[];
   undo: UndoAction;
-  unresolved: { entry_index: number; text?: string; reason?: string }[];
+  unresolved: {
+    entry_index: number; text?: string; reason?: string;
+    match_quality?: FoodMatchQuality; missing_brand_or_product?: boolean; substitute_reason?: string;
+    candidates?: { food_id: string; name: string; preparation_state: PrepState; score?: number; match_quality?: Exclude<FoodMatchQuality, 'unresolved'>; substitute_reason?: string }[];
+  }[];
   warnings: { code: string; message: string }[];
 }
 
@@ -406,6 +448,23 @@ export interface PlannedExerciseDto {
   tempo?: string | null;
   /** Fallback exercises when the prescribed one is unavailable (max 5). */
   alternatives?: string[];
+  /** Wave 2B flexibility: may be skipped without lowering adherence. */
+  optional?: boolean;
+  is_unilateral?: boolean;
+  target_load?: { value: number; unit: 'kg' | 'lb' };
+  progression_rule?: { type: 'double_progression' | 'linear_load' | 'rpe_cap' | 'manual'; notes?: string; increment?: { value: number; unit: 'kg' | 'lb' }; rpe_cap?: number };
+  is_deload?: boolean;
+  deload?: { set_fraction?: number; load_fraction?: number };
+  /** Anatomy for a new custom lift created with the routine (name comes from `exercise_name`). */
+  custom_exercise?: Record<string, unknown>;
+  /** `preserve_unresolved` saves an unmatched name as typed instead of failing with candidates. */
+  resolution_mode?: 'require_match' | 'preserve_unresolved';
+  /** Read-back: how the saved exercise resolved against the catalogue. */
+  resolution_status?: 'resolved' | 'custom' | 'unresolved';
+  resolution_issue?: {
+    reason: 'unknown_exercise' | 'ambiguous_exercise' | 'unknown_variant' | 'ambiguous_variant';
+    candidates: { exercise_id: string; exercise_name: string; variant_id?: string; variant_name?: string }[];
+  };
 }
 
 export interface WorkoutTemplateDayInput {
@@ -414,6 +473,8 @@ export interface WorkoutTemplateDayInput {
   day_offset?: number | null;
   estimated_duration_min?: number | null;
   planned_exercises: PlannedExerciseDto[];
+  is_deload?: boolean;
+  deload?: { set_fraction?: number; load_fraction?: number };
 }
 
 export interface WorkoutTemplateDayDto extends WorkoutTemplateDayInput {
@@ -486,6 +547,8 @@ export interface TemplatePatch {
   is_active?: boolean;
   /** Manually move the cursor: skip or repeat a day. */
   advance?: 'next' | 'previous';
+  /** Push the next scheduled workout later (keeps order) or re-anchor the schedule; never combined with `advance`. */
+  defer?: { defer_days: number } | { anchor_date: string };
   set_next_cycle_position?: number;
   days?: WorkoutTemplateDayInput[];
 }
@@ -1169,6 +1232,15 @@ export const api = {
       params: { query?: string; barcode?: string; preparation_state?: PrepState; limit?: number },
       signal?: AbortSignal,
     ) => asList<FoodSearchResult>(await request<unknown>('GET', '/foods', { query: params, signal })),
+    /** Same search with match metadata (`matches`, `match_quality`, `external_candidates`, `warnings`). */
+    searchDetailed: async (
+      params: { query?: string; barcode?: string; preparation_state?: PrepState; limit?: number },
+      signal?: AbortSignal,
+    ): Promise<FoodSearchResponseDto & { offline?: boolean }> => {
+      const data = await request<unknown>('GET', '/foods', { query: params, signal });
+      const rec = isRecord(data) ? data : {};
+      return { ...(rec as Partial<FoodSearchResponseDto>), results: asList<FoodSearchResult>(data), warnings: Array.isArray(rec.warnings) ? rec.warnings as FoodSearchResponseDto['warnings'] : [] };
+    },
     /** Foods this user logged most recently, newest first. */
     recent: async (limit = 20, signal?: AbortSignal) => asList<FoodSearchResult>(await request<unknown>('GET', '/foods/recent', { query: { limit }, signal })),
     /** This user's own custom and estimated foods (not archived). */
@@ -1236,7 +1308,7 @@ export const api = {
 
   workouts: {
     start: (input: WorkoutStartInput) => request<WorkoutStartedDto>('POST', '/workouts', { body: input }),
-    get: (id: string, signal?: AbortSignal) => request<WorkoutSessionDto>('GET', `/workouts/${id}`, { signal }),
+    get: (id: string, signal?: AbortSignal) => request<WorkoutSessionViewDto>('GET', `/workouts/${id}`, { signal }),
     addSets: (id: string, sets: SetInput[]) =>
       queueable<SetsLoggedDto>('sets', `${sets.length} set${sets.length === 1 ? '' : 's'}`, 'POST', `/workouts/${id}/sets`, { sets }),
     removeSet: (id: string, setId: string) => request<WorkoutSessionDto>('DELETE', `/workouts/${id}/sets/${setId}`),
@@ -1323,7 +1395,7 @@ export const api = {
     act: (id: string, action: 'accept' | 'snooze' | 'dismiss' | 'reject' | 'read') => request<unknown>('POST', `/inbox/${id}/act`, { body: { action } }),
   },
 
-  undo: (ref: UndoRef) => request<unknown>('POST', '/undo', { body: { tool: ref.tool, args: ref.args } }),
+  undo: (ref: UndoRef | GenericUndoRef) => request<unknown>('POST', '/undo', { body: { tool: ref.tool, args: ref.args } }),
 
   settings: {
     get: async (signal?: AbortSignal) => toSettingsView(await request<RawSettings>('GET', '/settings', { signal })),

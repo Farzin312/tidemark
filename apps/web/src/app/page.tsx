@@ -10,18 +10,20 @@ import { addDays, fmt, fmtDate, greeting, localDate } from '../lib/client/format
 import { useApi, useNow } from '../lib/client/hooks';
 import { usePrefs } from '../lib/client/prefs';
 import { copyDay } from '../lib/client/repeat';
+import { energyValue, fluidLabel, fluidValue, useSharedSettings, useUnits } from '../lib/client/units';
 import { InboxRow, ReceiptRow } from '../components/activity/Receipts';
 import { useCoach } from '../components/coach/CoachProvider';
 import { QuickLogBar } from '../components/coach/QuickLogBar';
 import { ShellToggle } from '../components/shell/ShellFrame';
 import { BodyPulse } from '../components/today/BodyPulse';
-import { ChronicleStream } from '../components/today/ChronicleStream';
+import { ChronicleStream, isAthleteActivity } from '../components/today/ChronicleStream';
 import { DateStepper } from '../components/today/DateStepper';
 import { FuelActions, FuelDial, MacroColumns, MealSlotBar } from '../components/today/FuelDial';
-import { HydrationStrip } from '../components/today/HydrationStrip';
+import { HydrationStrip, useWaterPour } from '../components/today/HydrationStrip';
 import { MomentumStrip, weekEnding, type MomentumDay } from '../components/today/MomentumStrip';
 import { OnboardingGuide } from '../components/today/OnboardingGuide';
 import { StreakStrip } from '../components/today/StreakStrip';
+import { TodayActions } from '../components/today/TodayActions';
 import { TrainingCard } from '../components/today/TrainingCard';
 import { Num, TotalNum } from '../components/ui/Num';
 import { EmptyState, LoadError, PageHeader, Skeleton, SkeletonRows, ViewTabs } from '../components/ui/kit';
@@ -51,8 +53,13 @@ export default function TodayPage() {
   const cardioWeek = useApi(date ? `cardio:${date}` : null, (s) => api.cardio.overview({ from: addDays(date ?? '', -6), to: date ?? '' }, s));
   const inbox = useApi('inbox', (s) => api.inbox.list(s));
   const feed = useApi('activity:200', (s) => api.activity.list({ limit: 200 }, s));
-  // One settings read for the page: the setup guide and the water strip (ml or fl oz) both use it.
-  const settings = useApi('settings', (s) => api.settings.get(s));
+  // Settings come from the shell's single read (the same one `useUnits()` formats with); the setup guide edits
+  // that copy in place. Outside the shell (never, in practice) the page reads its own.
+  const sharedSettings = useSharedSettings();
+  const ownSettings = useApi(sharedSettings ? null : 'settings', (s) => api.settings.get(s));
+  const settings = sharedSettings ?? ownSettings;
+  const units = useUnits();
+  const water = useWaterPour(date ?? '', hydration);
 
   const d = dash.data;
   const sameDay = d !== null && d.date === date;
@@ -124,13 +131,21 @@ export default function TodayPage() {
   const name = view?.display_name?.split(' ')[0] ?? null;
   const next = view?.training.next_planned ?? null;
   const pendingInbox = (inbox.data ?? []).filter((i) => i.status === 'pending' || i.status === 'delivered' || i.status === 'read');
-  const more = 'inline-flex min-h-9 items-center gap-1 text-[12.5px] font-semibold text-ink-2 transition-colors hover:text-ink';
+  const more = 'link-target text-[12.5px] font-semibold text-ink-2 transition-colors hover:text-ink';
   const loggedMeals = view ? view.nutrition.meals.filter((m) => m.status === 'active').length : 0;
-  const imperial = settings.data?.profile.unit_system === 'imperial';
+  // The day itself has not answered yet: placeholders, never zeros or "not loaded".
+  const dayLoading = view === null && !dash.error;
+  const historyLoading = dayLoading || (feed.data === null && !feed.error);
+  // Athlete records only: sign-ins, settings changes and exports live in the Activity ledger.
+  const dayActivity = view ? view.recent_activity.filter(isAthleteActivity) : [];
   // The server's streak summary when it sends one; the seven-day momentum rings otherwise.
   const consistency = (className: string) =>
-    view?.streaks ? <StreakStrip streaks={view.streaks} today={today} selected={date} onPick={pick} className={className} /> : <MomentumStrip days={momentum} today={today} selected={date} onPick={pick} className={className} />;
-  const water = <HydrationStrip key={date} date={date} hydration={hydration} imperial={imperial} />;
+    view?.streaks ? (
+      <StreakStrip streaks={view.streaks} today={today} selected={date} onPick={pick} className={className} />
+    ) : (
+      <MomentumStrip days={momentum} today={today} selected={date} onPick={pick} loading={historyLoading} className={className} />
+    );
+  const waterStrip = <HydrationStrip key={date} date={date} hydration={hydration} />;
   // The split used by the horizon and the views under it: content | hairline | content.
   const split = 'grid gap-y-6 @3xl/today:grid-cols-[minmax(0,1.25fr)_1fr] @3xl/today:gap-x-8';
   const splitAside = 'min-w-0 border-t border-line pt-6 @3xl/today:border-l @3xl/today:border-t-0 @3xl/today:pl-8 @3xl/today:pt-0';
@@ -153,9 +168,12 @@ export default function TodayPage() {
           <>
             {fmtDate(date, { year: !isToday })}
             {next ? (
-              <span className="num ml-2 normal-case tracking-normal text-ink-3">
-                · Cycle {next.cycle_number} · {next.cycle_position}/{next.cycle_length}
-              </span>
+              <>
+                {' · '}
+                <span className="num normal-case tracking-normal">
+                  Cycle {next.cycle_number} · {next.cycle_position}/{next.cycle_length}
+                </span>
+              </>
             ) : null}
           </>
         }
@@ -185,6 +203,18 @@ export default function TodayPage() {
 
       {isToday ? <OnboardingGuide className="mb-6" settings={settings} /> : null}
 
+      {/* Manual first: one tap each, no typing. On the wide Atelier canvas the Next-up slot already carries the
+          session's Start button, so this row drops its own there. */}
+      <TodayActions
+        className="mb-3"
+        date={date}
+        hydration={hydration}
+        training={view?.training ?? null}
+        loading={dayLoading}
+        startClassName={shell === 'chronicle' ? undefined : '@3xl/today:hidden'}
+      />
+
+      {/* The one "type or speak it" field on this page (the top-bar pill steps aside on Today). */}
       <QuickLogBar context="today" date={date} className="mb-8" />
 
       {shell === 'chronicle' ? (
@@ -193,7 +223,7 @@ export default function TodayPage() {
           <div className="grid gap-y-8 @4xl/today:grid-cols-12 @4xl/today:gap-x-8">
             <div className="min-w-0 @4xl/today:col-span-8">
               {view ? (
-                <ChronicleStream dash={view} hydration={hydration.data} cardio={cardioWeek.data?.activities ?? []} now={now} onLog={compose} onBulk={openBulk} />
+                <ChronicleStream dash={view} hydration={hydration.data} cardio={cardioWeek.data?.activities ?? []} now={now} onLog={compose} onBulk={openBulk} onPour={(ml) => void water.pour(ml)} />
               ) : dash.error ? (
                 <LoadError error={dash.error} what="this day" onRetry={dash.reload} />
               ) : (
@@ -204,16 +234,21 @@ export default function TodayPage() {
             <aside aria-label="Day summary" className="min-w-0 border-t border-line pt-6 @4xl/today:col-span-4 @4xl/today:border-l @4xl/today:border-t-0 @4xl/today:pl-8 @4xl/today:pt-0">
               {consistency('pb-5')}
               <dl className="grid grid-cols-2 gap-x-4 gap-y-4 border-t border-line py-5">
-                <Ledger label="Eaten">{view ? <TotalNum totals={view.nutrition.totals} code="energy_kcal" /> : <Num value={null} unknownTip="Not loaded" />}</Ledger>
-                <Ledger label="Left">
-                  <Num value={view?.nutrition.remaining.energy_kcal ?? null} unknownTip="No target, or energy unknown" />
+                <Ledger label="Eaten" loading={dayLoading}>
+                  {view ? <TotalNum totals={view.nutrition.totals} code="energy_kcal" unit={units.energy_unit} className="num-display" /> : <Num value={null} unknownTip="Couldn't load this day" />}
                 </Ledger>
-                <Ledger label="Protein">{view ? <TotalNum totals={view.nutrition.totals} code="protein_g" decimals={0} unit="g" /> : <Num value={null} unknownTip="Not loaded" />}</Ledger>
-                <Ledger label="Water">
-                  <Num value={hydration.data?.total_ml ?? null} unit="ml" unknownTip="Not loaded" />
+                <Ledger label="Left" loading={dayLoading}>
+                  <Num value={energyValue(view?.nutrition.remaining.energy_kcal, units)} unit={units.energy_unit} className="num-display" unknownTip={view ? 'No target, or energy unknown' : "Couldn't load this day"} />
+                </Ledger>
+                <Ledger label="Protein" loading={dayLoading}>
+                  {view ? <TotalNum totals={view.nutrition.totals} code="protein_g" decimals={0} unit="g" className="num-display" /> : <Num value={null} unknownTip="Couldn't load this day" />}
+                </Ledger>
+                {/* Same unit as the water strip below it: ml, or fl oz for imperial users. */}
+                <Ledger label="Water" loading={(hydration.data === null && !hydration.error) || !units.ready}>
+                  <Num value={fluidValue(hydration.data?.total_ml, units)} unit={fluidLabel(units)} className="num-display" unknownTip="Couldn't load hydration" />
                 </Ledger>
               </dl>
-              <div className="band">{water}</div>
+              <div className="band">{waterStrip}</div>
               <div className="band">
                 <FuelActions onBulkAdd={openBulk} onRepeat={() => void repeatYesterday()} repeating={repeating} />
               </div>
@@ -273,7 +308,7 @@ export default function TodayPage() {
                   {view ? (
                     <>
                       <MealSlotBar meals={view.nutrition.meals} target={view.nutrition.targets?.energy_kcal ?? null} />
-                      {loggedMeals === 0 ? <p className="mt-3 text-[12.5px] text-ink-3">Nothing logged {isToday ? 'yet' : 'on this day'}. Type a meal above, or bulk add.</p> : null}
+                      {loggedMeals === 0 ? <p className="mt-3 text-[12.5px] text-ink-3">Nothing logged {isToday ? 'yet' : 'on this day'}. Use Log meal, bulk add, or type one above.</p> : null}
                     </>
                   ) : dash.error ? (
                     <LoadError error={dash.error} what="meals" onRetry={dash.reload} compact />
@@ -281,7 +316,7 @@ export default function TodayPage() {
                     <SkeletonRows rows={2} />
                   )}
                 </div>
-                <div className={splitAside}>{water}</div>
+                <div className={splitAside}>{waterStrip}</div>
               </div>
               <div className="band mt-6 !pb-0">
                 <FuelActions onBulkAdd={openBulk} onRepeat={() => void repeatYesterday()} repeating={repeating} />
@@ -309,9 +344,9 @@ export default function TodayPage() {
                 </ul>
               ) : null}
               {view ? (
-                view.recent_activity.length > 0 ? (
+                dayActivity.length > 0 ? (
                   <ul className="[&>li:first-child]:border-t-0">
-                    {view.recent_activity.slice(0, 6).map((item) => (
+                    {dayActivity.slice(0, 6).map((item) => (
                       <ReceiptRow key={item.id} item={item} now={now} dense />
                     ))}
                   </ul>
@@ -321,7 +356,7 @@ export default function TodayPage() {
               ) : dash.error ? null : (
                 <SkeletonRows rows={3} className="pt-4" />
               )}
-              <div className="mt-2 border-t border-line pt-2">
+              <div className="mt-2 border-t border-line pt-1">
                 <Link href="/activity" className={more}>
                   All activity <ArrowRight size={13} aria-hidden />
                 </Link>
@@ -334,19 +369,20 @@ export default function TodayPage() {
   );
 }
 
-function Ledger({ label, children }: { label: string; children: React.ReactNode }) {
+function Ledger({ label, loading = false, children }: { label: string; loading?: boolean; children: React.ReactNode }) {
   return (
     <div className="min-w-0">
       <dt className="eyebrow !text-[10px]">{label}</dt>
-      <dd className="mt-1 text-[22px] font-medium leading-none tracking-[-0.03em] text-ink">{children}</dd>
+      <dd className="mt-1 text-[22px] font-medium leading-none tracking-[-0.03em] text-ink">{loading ? <Skeleton className="h-[22px] w-16" /> : children}</dd>
     </div>
   );
 }
 
 /** One line: what is left today, and what is next. */
 function Lede({ view, loading, isToday }: { view: TodayView | null; loading: boolean; isToday: boolean }) {
-  if (!view) return loading ? 'Loading…' : "Couldn't load this day.";
-  const rem = view.nutrition.remaining.energy_kcal;
+  const units = useUnits();
+  if (!view) return loading ? <Skeleton className="inline-block h-4 w-64 max-w-full align-middle" /> : "Couldn't load this day.";
+  const rem = energyValue(view.nutrition.remaining.energy_kcal, units);
   const pRem = view.nutrition.remaining.protein_g;
   const next = view.training.next_planned;
   const active = view.training.active_session;
@@ -362,7 +398,7 @@ function Lede({ view, loading, isToday }: { view: TodayView | null; loading: boo
         'Energy unknown for some items'
       ) : rem >= 0 ? (
         <>
-          <span className={strong}>{fmt(rem)}</span> kcal left
+          <span className={strong}>{fmt(rem)}</span> {units.energy_unit} left
           {pRem !== null && pRem > 0 ? (
             <>
               {' · '}
@@ -372,7 +408,7 @@ function Lede({ view, loading, isToday }: { view: TodayView | null; loading: boo
         </>
       ) : (
         <>
-          <span className={strong}>{fmt(Math.abs(rem))}</span> kcal over target
+          <span className={strong}>{fmt(Math.abs(rem))}</span> {units.energy_unit} over target
         </>
       )}
       {isToday && active ? ' · Workout in progress' : null}

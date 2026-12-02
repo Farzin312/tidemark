@@ -13,7 +13,7 @@ export interface Prefs {
 
 const KEY = 'cadence.prefs.v1';
 const DEFAULTS: Prefs = { theme: 'light', shell: 'atelier' };
-const THEME_COLOR: Record<Theme, string> = { light: '#f7f5f0', dark: '#111110' };
+const THEME_COLOR: Record<Theme, string> = { light: '#f7f5f0', dark: '#121210' };
 let current: Prefs = DEFAULTS;
 let loaded = false;
 const listeners = new Set<() => void>();

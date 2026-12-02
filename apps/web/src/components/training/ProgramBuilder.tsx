@@ -1,6 +1,6 @@
 'use client';
 
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, ChevronUp, Copy, Loader2, Minus, Plus, Search, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, ChevronDown, ChevronUp, Copy, Loader2, Minus, Plus, Search, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { LoadMode } from '@cadence/contracts';
 import {
@@ -14,23 +14,26 @@ import {
   type WorkoutTemplateDayInput,
   type WorkoutTemplateSummaryDto,
 } from '../../lib/client/api';
-import { titleCase, uuid } from '../../lib/client/format';
+import { fmtTrim, titleCase, toNumber, uuid } from '../../lib/client/format';
 import { useApi, useDebounced } from '../../lib/client/hooks';
 import {
   BODYWEIGHT_EQUIPMENT,
   CUSTOM_EQUIPMENT,
   CUSTOM_MUSCLES,
   DRIFT_LABEL,
-  plannedExercisesOf,
   plannedName,
   plannedTitle,
   prescriptionText,
   SCHEDULE_LABEL,
   WEEKDAYS,
 } from '../../lib/client/programs';
-import { LOAD_MODE_LABEL } from '../../lib/client/training-math';
+import { fromKg, LOAD_MODE_LABEL, toKg } from '../../lib/client/training-math';
+import { useUnits, type LoadUnit } from '../../lib/client/units';
+import { useCoach } from '../coach/CoachProvider';
+import { IconCoach } from '../ui/CadenceIcons';
 import { useToast } from '../ui/Toast';
 import { cx, Field, InlineError, LoadError, Sheet } from '../ui/kit';
+import { PROGRESSION_HINT, PROGRESSION_LABEL, PROGRESSION_TYPES, readPlan, UNRESOLVED_REASON, unresolvedFromError, type ExerciseCandidate, type ProgressionType, type UnresolvedExercise } from './plan';
 
 // ─────────────────────────────────────────────────────────────── seeds
 
@@ -43,7 +46,24 @@ export interface ProgramSeed {
   cycle_span_days: number;
   drift_policy: DriftPolicy;
   catch_up_window_days?: number | null;
-  days: { name: string; focus: string | null; day_offset: number | null; estimated_duration_min: number | null; planned_exercises: unknown[] }[];
+  days: ProgramSeedDay[];
+}
+
+export interface ProgramSeedDay {
+  name: string;
+  focus: string | null;
+  day_offset: number | null;
+  estimated_duration_min: number | null;
+  planned_exercises: unknown[];
+  /** A planned lighter day: reduced sets or load on purpose. */
+  is_deload?: boolean;
+  deload?: { set_fraction?: number; load_fraction?: number };
+}
+
+/** Day-level deload fields, read off any day shape (older servers never send them). */
+function deloadOf(day: object): Pick<ProgramSeedDay, 'is_deload' | 'deload'> {
+  const d = day as { is_deload?: unknown; deload?: ProgramSeedDay['deload'] };
+  return { ...(d.is_deload === true ? { is_deload: true } : {}), ...(d.deload && typeof d.deload === 'object' ? { deload: d.deload } : {}) };
 }
 
 export type ProgramBuilderMode = 'create' | 'edit' | 'preset';
@@ -60,7 +80,7 @@ export function seedFromTemplate(t: ProgramSeed | WorkoutTemplateSummaryDto): Pr
     catch_up_window_days: t.catch_up_window_days ?? null,
     days: [...t.days]
       .sort((a, b) => ('cycle_position' in a && 'cycle_position' in b ? Number(a.cycle_position) - Number(b.cycle_position) : 0))
-      .map((d) => ({ name: d.name, focus: d.focus ?? null, day_offset: d.day_offset ?? null, estimated_duration_min: d.estimated_duration_min ?? null, planned_exercises: d.planned_exercises })),
+      .map((d) => ({ name: d.name, focus: d.focus ?? null, day_offset: d.day_offset ?? null, estimated_duration_min: d.estimated_duration_min ?? null, planned_exercises: d.planned_exercises, ...deloadOf(d) })),
   };
 }
 
@@ -72,7 +92,7 @@ export function seedFromPreset(p: ProgramPresetDto): ProgramSeed {
     cycle_span_days: p.cycle_span_days,
     drift_policy: p.drift_policy,
     catch_up_window_days: null,
-    days: p.days.map((d) => ({ name: d.name, focus: d.focus, day_offset: d.day_offset, estimated_duration_min: d.estimated_duration_min, planned_exercises: d.planned_exercises })),
+    days: p.days.map((d) => ({ name: d.name, focus: d.focus, day_offset: d.day_offset, estimated_duration_min: d.estimated_duration_min, planned_exercises: d.planned_exercises, ...deloadOf(d) })),
   };
 }
 
@@ -117,17 +137,29 @@ interface EditExercise {
   superset_group: string | null;
   notes: string;
   tempo: string;
-  /** Comma-separated fallbacks as typed; split on save. */
-  alternatives: string;
+  /** Fallback exercises when the prescribed one is unavailable (names, up to five). */
+  alternatives: string[];
+  /** May be skipped without lowering adherence. Distinct from `alternatives`, which swap the movement. */
+  optional: boolean;
+  /** Sets and reps count per side. */
+  is_unilateral: boolean;
+  /** Exercise-level deload, carried through untouched (the day toggle is the control). */
+  is_deload: boolean;
+  progression: ProgressionType | null;
+  /** Load step for the rule, in `increment_unit`; `null` leaves the step open. */
+  increment: number | null;
+  increment_unit: LoadUnit;
+  rpe_cap: number | null;
+  progression_notes: string;
+  target_load?: PlannedExerciseDto['target_load'];
+  deload?: PlannedExerciseDto['deload'];
+  /** Save the name as typed even though the catalogue has no match for it. */
+  keep_unresolved: boolean;
+  /** Anatomy for a custom lift the server creates with the program. */
+  custom_exercise?: { primary_muscle: string; equipment: string[]; movement_pattern: string; load_mode: LoadMode };
 }
 
 const MAX_ALTERNATIVES = 5;
-const splitAlternatives = (text: string) =>
-  text
-    .split(',')
-    .map((a) => a.trim().slice(0, 120))
-    .filter(Boolean)
-    .slice(0, MAX_ALTERNATIVES);
 
 interface EditDay {
   key: string;
@@ -135,6 +167,8 @@ interface EditDay {
   focus: string;
   day_offset: number | null;
   estimated_duration_min: number | null;
+  is_deload: boolean;
+  deload?: ProgramSeedDay['deload'];
   exercises: EditExercise[];
 }
 
@@ -144,6 +178,8 @@ const MAX_SPAN = 56;
 const RIR_OPTIONS = [null, 0, 1, 2, 3, 4] as const;
 const REST_OPTIONS = [null, 60, 90, 120, 180] as const;
 const SUPERSETS = [null, 'A', 'B', 'C'] as const;
+const PROGRESSION_OPTIONS: readonly (ProgressionType | null)[] = [null, ...PROGRESSION_TYPES];
+const RPE_CAPS = [7, 7.5, 8, 8.5, 9, 9.5, 10] as const;
 const SCHEDULES: ScheduleMode[] = ['rotating_cycle', 'weekly_fixed', 'unscheduled'];
 const DRIFTS: DriftPolicy[] = ['sequence_preserving', 'calendar_locked', 'catch_up_window'];
 
@@ -153,7 +189,7 @@ const intOf = (text: string, fallback: number) => {
   return text.trim() === '' || !Number.isFinite(n) ? fallback : n;
 };
 
-function toEditExercise(p: PlannedExerciseDto): EditExercise {
+function toEditExercise(p: PlannedExerciseDto, unit: LoadUnit): EditExercise {
   const repMode: RepMode = p.reps != null ? 'fixed' : p.duration_s != null && p.reps_min == null && p.reps_max == null ? 'timed' : 'range';
   const lo = p.reps_min ?? p.reps ?? 8;
   return {
@@ -176,11 +212,23 @@ function toEditExercise(p: PlannedExerciseDto): EditExercise {
     superset_group: p.superset_group ?? null,
     notes: p.notes ?? '',
     tempo: p.tempo ?? '',
-    alternatives: (p.alternatives ?? []).join(', '),
+    alternatives: (p.alternatives ?? []).map((a) => a.trim()).filter(Boolean).slice(0, MAX_ALTERNATIVES),
+    optional: p.optional === true,
+    is_unilateral: p.is_unilateral === true,
+    is_deload: p.is_deload === true,
+    progression: p.progression_rule?.type ?? null,
+    increment: p.progression_rule?.increment?.value ?? null,
+    increment_unit: p.progression_rule?.increment?.unit ?? unit,
+    rpe_cap: p.progression_rule?.rpe_cap ?? null,
+    progression_notes: p.progression_rule?.notes ?? '',
+    ...(p.target_load ? { target_load: p.target_load } : {}),
+    ...(p.deload ? { deload: p.deload } : {}),
+    // A name the server already stored unmatched stays as typed on the next save.
+    keep_unresolved: p.resolution_status === 'unresolved',
   };
 }
 
-function toEditDays(seed: ProgramSeed): EditDay[] {
+function toEditDays(seed: ProgramSeed, unit: LoadUnit): EditDay[] {
   const days = seed.days.length > 0 ? seed.days : FRESH.days;
   return days.map((d) => ({
     key: uuid(),
@@ -188,18 +236,34 @@ function toEditDays(seed: ProgramSeed): EditDay[] {
     focus: d.focus ?? '',
     day_offset: d.day_offset,
     estimated_duration_min: d.estimated_duration_min,
-    exercises: plannedExercisesOf(d.planned_exercises).map(toEditExercise),
+    is_deload: d.is_deload === true,
+    ...(d.deload ? { deload: d.deload } : {}),
+    exercises: readPlan(d.planned_exercises).map((p) => toEditExercise(p, unit)),
   }));
 }
 
-function toPlanned(e: EditExercise): PlannedExerciseDto {
+function progressionOf(e: EditExercise): PlannedExerciseDto['progression_rule'] {
+  if (!e.progression) return undefined;
+  const stepped = e.progression === 'double_progression' || e.progression === 'linear_load';
   return {
-    ...(e.exercise_id ? { exercise_id: e.exercise_id } : {}),
-    ...(e.exercise_slug ? { exercise_slug: e.exercise_slug } : {}),
+    type: e.progression,
+    ...(e.progression_notes.trim() ? { notes: e.progression_notes.trim().slice(0, 300) } : {}),
+    ...(stepped && e.increment !== null && e.increment > 0 ? { increment: { value: e.increment, unit: e.increment_unit } } : {}),
+    ...(e.progression === 'rpe_cap' && e.rpe_cap !== null ? { rpe_cap: e.rpe_cap } : {}),
+  };
+}
+
+function toPlanned(e: EditExercise): PlannedExerciseDto {
+  // Custom anatomy travels with a bare name: the server creates the lift, so no catalogue or variant ids go with it.
+  const custom = e.custom_exercise && !e.exercise_id ? e.custom_exercise : null;
+  const rule = progressionOf(e);
+  return {
+    ...(!custom && e.exercise_id ? { exercise_id: e.exercise_id } : {}),
+    ...(!custom && e.exercise_slug ? { exercise_slug: e.exercise_slug } : {}),
     exercise_name: e.exercise_name,
     ...(e.primary_muscles.length > 0 ? { primary_muscles: e.primary_muscles } : {}),
-    variant_id: e.variant_id,
-    ...(e.variant_id && e.variant_name ? { variant_name: e.variant_name } : {}),
+    ...(custom ? {} : { variant_id: e.variant_id }),
+    ...(!custom && e.variant_id && e.variant_name ? { variant_name: e.variant_name } : {}),
     ...(e.load_mode ? { load_mode: e.load_mode } : {}),
     sets: e.sets,
     reps: e.repMode === 'fixed' ? e.reps : null,
@@ -211,11 +275,18 @@ function toPlanned(e: EditExercise): PlannedExerciseDto {
     superset_group: e.superset_group,
     notes: e.notes.trim() || null,
     tempo: e.tempo.trim().slice(0, 24) || null,
-    ...(splitAlternatives(e.alternatives).length > 0 ? { alternatives: splitAlternatives(e.alternatives) } : {}),
+    ...(e.alternatives.length > 0 ? { alternatives: e.alternatives.slice(0, MAX_ALTERNATIVES) } : {}),
+    ...(e.optional ? { optional: true } : {}),
+    ...(e.is_unilateral ? { is_unilateral: true } : {}),
+    ...(e.is_deload ? { is_deload: true } : {}),
+    ...(e.target_load ? { target_load: e.target_load } : {}),
+    ...(e.deload ? { deload: e.deload } : {}),
+    ...(rule ? { progression_rule: rule } : {}),
+    ...(custom ? { custom_exercise: custom } : e.keep_unresolved && !e.exercise_id && !e.exercise_slug ? { resolution_mode: 'preserve_unresolved' as const } : {}),
   };
 }
 
-function newExercise(base: { id?: string; name: string; muscles?: string[]; load_mode?: LoadMode; variants?: ExerciseVariant[] }): EditExercise {
+function newExercise(base: { id?: string; name: string; muscles?: string[]; load_mode?: LoadMode; variants?: ExerciseVariant[] }, unit: LoadUnit): EditExercise {
   return {
     key: uuid(),
     exercise_id: base.id,
@@ -237,8 +308,34 @@ function newExercise(base: { id?: string; name: string; muscles?: string[]; load
     superset_group: null,
     notes: '',
     tempo: '',
-    alternatives: '',
+    alternatives: [],
+    optional: false,
+    is_unilateral: false,
+    is_deload: false,
+    progression: null,
+    increment: null,
+    increment_unit: unit,
+    rpe_cap: null,
+    progression_notes: '',
+    keep_unresolved: false,
   };
+}
+
+/** The exercise an unresolved report points at: by its place in the submitted payload, else by name. */
+function locate(days: EditDay[], submitted: string[][], item: UnresolvedExercise): { dayKey: string; exKey: string } | null {
+  const key = item.dayIndex !== null && item.exerciseIndex !== null ? submitted[item.dayIndex]?.[item.exerciseIndex] : undefined;
+  for (const d of days) {
+    const hit = key ? d.exercises.find((e) => e.key === key) : d.exercises.find((e) => !e.exercise_id && e.exercise_name.toLowerCase() === item.exercise_name.toLowerCase());
+    if (hit) return { dayKey: d.key, exKey: hit.key };
+  }
+  return null;
+}
+
+interface PendingMatch {
+  id: string;
+  item: UnresolvedExercise;
+  dayKey: string | null;
+  exKey: string | null;
 }
 
 /** Spread `n` sessions over a Mon–Sun week: 3 → Mon, Wed, Fri. */
@@ -281,6 +378,8 @@ export function ProgramBuilder(props: ProgramBuilderProps) {
 
 function BuilderSheet({ onClose, mode, seed, onSaved }: ProgramBuilderProps) {
   const toast = useToast();
+  const coach = useCoach();
+  const unit = useUnits().load_unit;
   const base = seed ?? FRESH;
   const isEdit = mode === 'edit' && Boolean(base.id);
   const [name, setName] = useState(mode === 'preset' && seed?.id ? `${base.name} (copy)` : base.name);
@@ -290,13 +389,18 @@ function BuilderSheet({ onClose, mode, seed, onSaved }: ProgramBuilderProps) {
   const [drift, setDrift] = useState<DriftPolicy>(base.drift_policy);
   const [catchUp, setCatchUp] = useState(clamp(base.catch_up_window_days ?? 2, 1, 7));
   const [activate, setActivate] = useState(true);
-  const [days, setDays] = useState<EditDay[]>(() => toEditDays(base));
+  const [days, setDays] = useState<EditDay[]>(() => toEditDays(base, unit));
+  const [initialDays] = useState(days);
   const [activeKey, setActiveKey] = useState<string>(() => days[0]?.key ?? '');
   const [openRow, setOpenRow] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [tried, setTried] = useState(false);
+  const [pending, setPending] = useState<PendingMatch[]>([]);
+  const [matched, setMatched] = useState(false);
+  const [coachArmed, setCoachArmed] = useState(false);
   const stripRef = useRef<HTMLDivElement>(null);
+  const pendingRef = useRef<HTMLElement>(null);
 
   const activeIndex = Math.max(0, days.findIndex((d) => d.key === activeKey));
   const day = days[activeIndex] ?? null;
@@ -312,7 +416,7 @@ function BuilderSheet({ onClose, mode, seed, onSaved }: ProgramBuilderProps) {
     if (next === 'weekly_fixed') {
       setSpan(7);
       const offsets = spreadOffsets(Math.min(days.length, 7));
-      setDays((list) => list.slice(0, 7).map((d, i) => ({ ...d, day_offset: d.day_offset != null && d.day_offset <= 6 ? d.day_offset : (offsets[i] ?? 0) })));
+      setDays((list) => list.map((d, i) => ({ ...d, day_offset: d.day_offset != null && d.day_offset <= 6 ? d.day_offset : (offsets[i] ?? null) })));
       if (drift === 'sequence_preserving') setDrift('calendar_locked');
     } else {
       setSpan((s) => Math.max(s, days.length));
@@ -324,7 +428,7 @@ function BuilderSheet({ onClose, mode, seed, onSaved }: ProgramBuilderProps) {
     if (days.length >= maxDays) return;
     const taken = new Set(days.map((d) => d.day_offset));
     const freeOffset = schedule === 'weekly_fixed' ? (WEEKDAYS.map((_, i) => i).find((i) => !taken.has(i)) ?? null) : null;
-    const fresh: EditDay = { key: uuid(), name: `Day ${days.length + 1}`, focus: '', day_offset: freeOffset, estimated_duration_min: null, exercises: [] };
+    const fresh: EditDay = { key: uuid(), name: `Day ${days.length + 1}`, focus: '', day_offset: freeOffset, estimated_duration_min: null, is_deload: false, exercises: [] };
     setDays((list) => [...list, fresh]);
     if (schedule !== 'weekly_fixed') setSpan((s) => Math.min(MAX_SPAN, Math.max(s, days.length + 1)));
     setActiveKey(fresh.key);
@@ -388,7 +492,10 @@ function BuilderSheet({ onClose, mode, seed, onSaved }: ProgramBuilderProps) {
       day_offset: schedule === 'weekly_fixed' ? d.day_offset : schedule === 'rotating_cycle' ? (d.day_offset != null && d.day_offset < span ? d.day_offset : null) : null,
       estimated_duration_min: d.estimated_duration_min ?? estimateMinutes(d),
       planned_exercises: d.exercises.map(toPlanned),
+      ...(d.is_deload ? { is_deload: true } : {}),
+      ...(d.deload ? { deload: d.deload } : {}),
     }));
+    const submitted = days.map((d) => d.exercises.map((e) => e.key));
     const meta = {
       name: name.trim().slice(0, 120),
       ...(description.trim() || base.description !== undefined ? { description: description.trim() || null } : {}),
@@ -409,10 +516,60 @@ function BuilderSheet({ onClose, mode, seed, onSaved }: ProgramBuilderProps) {
       onSaved?.(saved ?? null);
       onClose();
     } catch (cause) {
-      setError(cause);
+      // Unmatched exercises come back as a structured list: each one is resolved inline, nothing fails silently.
+      const unresolved = unresolvedFromError(cause);
+      if (unresolved.length > 0) {
+        setPending(unresolved.map((item) => ({ id: uuid(), item, ...(locate(days, submitted, item) ?? { dayKey: null, exKey: null }) })));
+        setMatched(false);
+        setError(null);
+        window.requestAnimationFrame(() => pendingRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+      } else setError(cause);
     } finally {
       setBusy(false);
     }
+  };
+
+  /** Apply a fix to the exercise an unresolved report points at, then drop the report. */
+  const resolvePending = (p: PendingMatch, change: Partial<EditExercise>) => {
+    if (p.dayKey && p.exKey) patchExercise(p.dayKey, p.exKey, change);
+    const next = pending.filter((x) => x.id !== p.id);
+    setPending(next);
+    if (next.length === 0) setMatched(true);
+  };
+  const pickCandidate = (p: PendingMatch, c: ExerciseCandidate) =>
+    resolvePending(p, {
+      exercise_id: c.exercise_id,
+      exercise_slug: undefined,
+      exercise_name: c.exercise_name,
+      variant_id: c.variant_id ?? null,
+      variant_name: c.variant_id ? (c.variant_name ?? null) : null,
+      variants: undefined,
+      keep_unresolved: false,
+      custom_exercise: undefined,
+    });
+  const pendingKeys = new Set(pending.flatMap((p) => (p.exKey ? [p.exKey] : [])));
+
+  /**
+   * Optional hand-off: the Coach gets the program as a draft prompt. Never required to build or save.
+   * The Coach opens in place of the builder, so with work on the page the first tap only arms it.
+   */
+  const hasWork = isEdit || mode === 'preset' || days !== initialDays || days.some((d) => d.exercises.length > 0)
+    || name !== base.name || description !== (base.description ?? '') || schedule !== base.schedule_mode
+    || span !== base.cycle_span_days || drift !== base.drift_policy || catchUp !== (base.catch_up_window_days ?? 2) || !activate;
+  const askCoach = () => {
+    if (hasWork && !coachArmed) {
+      setCoachArmed(true);
+      return;
+    }
+    const brief = days
+      .map((d, i) => `${i + 1}. ${d.name.trim() || `Day ${i + 1}`}${d.is_deload ? ' (deload)' : ''}: ${d.exercises.map((e) => `${plannedTitle(toPlanned(e))} ${prescriptionText(toPlanned(e))}`).join('; ') || 'no exercises yet'}`)
+      .join('\n');
+    const label = name.trim() ? ` “${name.trim()}”` : '';
+    const text = isEdit
+      ? `Review my program${label} (${SCHEDULE_LABEL[schedule]}) and suggest improvements. Change it with training_program_manage only after I confirm.\n${brief}`
+      : `Draft a workout program${label} for me (${SCHEDULE_LABEL[schedule]}, ${days.length} day${days.length === 1 ? '' : 's'}). This is what I have so far; fill the gaps and save it with training_program_manage after I confirm.\n${brief}`;
+    onClose();
+    coach.compose([text, description.trim()].filter(Boolean).join('\n\n'), 'strength');
   };
 
   const title = isEdit ? 'Edit program' : mode === 'preset' ? 'Customize program' : 'Build a program';
@@ -427,6 +584,15 @@ function BuilderSheet({ onClose, mode, seed, onSaved }: ProgramBuilderProps) {
         </ul>
       ) : null}
       {error ? <InlineError error={error} /> : null}
+      {pending.length > 0 ? (
+        <p className="border-l-2 border-attn pl-3 text-[12.5px] text-ink-2" aria-live="polite">
+          {pending.length} exercise{pending.length === 1 ? ' needs' : 's need'} a match before this can save. Nothing was saved yet.
+        </p>
+      ) : matched ? (
+        <p className="flex items-center gap-1.5 text-[12.5px] text-ok" aria-live="polite">
+          <Check size={14} strokeWidth={3} aria-hidden /> Matches applied. Save to finish.
+        </p>
+      ) : null}
       <div className="flex items-center gap-2">
         {!isEdit ? (
           <label className="flex min-h-[44px] shrink-0 cursor-pointer items-center gap-2 pr-1 text-[12.5px] text-ink-2">
@@ -434,10 +600,10 @@ function BuilderSheet({ onClose, mode, seed, onSaved }: ProgramBuilderProps) {
             Make active
           </label>
         ) : null}
-        <button type="button" className="btn btn-quiet min-h-[44px] shrink-0" disabled={busy} onClick={onClose}>
+        <button type="button" className="btn btn-quiet shrink-0" disabled={busy} onClick={onClose}>
           Cancel
         </button>
-        <button type="button" className="btn btn-primary tactile min-h-[44px] flex-1" disabled={busy || (tried && !valid)} onClick={() => void save()}>
+        <button type="button" className="btn btn-primary tactile flex-1" disabled={busy || (tried && !valid) || pending.length > 0} onClick={() => void save()}>
           {busy ? <Loader2 size={16} className="animate-spin" /> : null} {isEdit ? 'Save changes' : mode === 'preset' ? 'Save my copy' : 'Save program'}
         </button>
       </div>
@@ -447,6 +613,33 @@ function BuilderSheet({ onClose, mode, seed, onSaved }: ProgramBuilderProps) {
   return (
     <Sheet open onClose={onClose} eyebrow="Programs" title={title} width={720} footer={footer}>
       <div className="space-y-6">
+        {pending.length > 0 ? (
+          <UnresolvedPanel
+            panelRef={pendingRef}
+            pending={pending}
+            dayName={(p) => days.find((d) => d.key === p.dayKey)?.name.trim() || p.item.day}
+            onPick={pickCandidate}
+            onKeep={(p) => resolvePending(p, p.item.field === 'variant' ? { variant_id: null, variant_name: null } : { keep_unresolved: true, exercise_id: undefined, exercise_slug: undefined, variant_id: null, variant_name: null, variants: [], custom_exercise: undefined })}
+            onCustom={(p, anatomy) => resolvePending(p, { exercise_id: undefined, exercise_slug: undefined, variant_id: null, variant_name: null, keep_unresolved: false, custom_exercise: anatomy, load_mode: anatomy.load_mode, primary_muscles: [anatomy.primary_muscle] })}
+          />
+        ) : null}
+
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-line pb-3">
+          <p className="min-w-0 flex-1 basis-[220px] text-[12.5px] leading-snug text-ink-3" aria-live="polite">
+            {coachArmed ? 'Coach opens in place of this builder. Your draft travels in the prompt; unsaved edits here are not kept.' : 'Build it by hand below. AI help is optional.'}
+          </p>
+          <div className="flex shrink-0 gap-1.5">
+            {coachArmed ? (
+              <button type="button" className="btn btn-quiet btn-sm" onClick={() => setCoachArmed(false)}>
+                Keep editing
+              </button>
+            ) : null}
+            <button type="button" className="btn btn-quiet btn-sm" title="Opens Coach with this program as a draft prompt" onClick={askCoach}>
+              <IconCoach size={15} /> {coachArmed ? 'Open Coach' : isEdit ? 'Ask Coach' : 'Draft with AI'}
+            </button>
+          </div>
+        </div>
+
         {/* ── program metadata */}
         <section aria-label="Program details" className="space-y-3">
           <Field label="Program name">
@@ -459,18 +652,23 @@ function BuilderSheet({ onClose, mode, seed, onSaved }: ProgramBuilderProps) {
             <span className="label">Schedule</span>
             <div role="radiogroup" aria-label="Schedule mode" className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5">
               {SCHEDULES.map((s) => (
-                <button key={s} type="button" role="radio" aria-checked={schedule === s} data-on={schedule === s} className="pill min-h-[44px] shrink-0 sm:min-h-[36px]" onClick={() => changeSchedule(s)}>
+                <button key={s} type="button" role="radio" aria-checked={schedule === s} data-on={schedule === s} data-tone="quiet" className="pill shrink-0" onClick={() => changeSchedule(s)}>
                   {SCHEDULE_LABEL[s]}
                 </button>
               ))}
             </div>
           </div>
+          {schedule === 'weekly_fixed' && days.length > 7 ? (
+            <p role="status" className="border-l-2 border-attn pl-3 text-[13px] text-ink-2">
+              Your draft has {days.length} days. Choose up to seven to keep and remove the others before saving a weekly schedule.
+            </p>
+          ) : null}
           <div className="grid grid-cols-1 gap-3 min-[460px]:grid-cols-[minmax(0,1fr)_auto]">
             <div className="min-w-0">
               <span className="label">Progression</span>
               <div role="radiogroup" aria-label="Drift policy" className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5">
                 {DRIFTS.map((p) => (
-                  <button key={p} type="button" role="radio" aria-checked={drift === p} data-on={drift === p} className="pill min-h-[44px] shrink-0 sm:min-h-[36px]" onClick={() => setDrift(p)}>
+                  <button key={p} type="button" role="radio" aria-checked={drift === p} data-on={drift === p} data-tone="quiet" className="pill shrink-0" onClick={() => setDrift(p)}>
                     {DRIFT_LABEL[p]}
                   </button>
                 ))}
@@ -503,27 +701,32 @@ function BuilderSheet({ onClose, mode, seed, onSaved }: ProgramBuilderProps) {
               ) : null}
             </span>
           </div>
-          <div ref={stripRef} role="tablist" aria-label="Program days" className="-mx-5 mt-2 flex gap-1.5 overflow-x-auto px-5 pb-1 sm:-mx-7 sm:px-7" onKeyDown={onStripKey}>
-            {days.map((d, i) => (
-              <button
-                key={d.key}
-                type="button"
-                role="tab"
-                data-day={d.key}
-                aria-selected={d.key === day?.key}
-                tabIndex={d.key === day?.key ? 0 : -1}
-                data-on={d.key === day?.key}
-                className="pill min-h-[44px] shrink-0 sm:min-h-[36px]"
-                onClick={() => setActiveKey(d.key)}
-              >
-                <span className="num opacity-60">{schedule === 'weekly_fixed' && d.day_offset != null ? WEEKDAYS[d.day_offset] : `${i + 1}.`}</span> {d.name.trim() || `Day ${i + 1}`}
-                {d.exercises.length > 0 ? <span className="num text-[10.5px] opacity-60">{d.exercises.length}</span> : null}
-              </button>
-            ))}
-            <button type="button" className="pill min-h-[44px] shrink-0 border-dashed sm:min-h-[36px]" disabled={days.length >= maxDays} onClick={addDay}>
-              <Plus size={13} aria-hidden /> Add day
+          <div className="mt-2 flex items-start gap-2">
+            <div ref={stripRef} role="tablist" aria-label="Program days" className="-ml-5 flex min-w-0 flex-1 gap-1.5 overflow-x-auto pb-1 pl-5 pr-1 sm:-ml-7 sm:pl-7" onKeyDown={onStripKey}>
+              {days.map((d, i) => (
+                <button
+                  key={d.key}
+                  type="button"
+                  role="tab"
+                  data-day={d.key}
+                  aria-selected={d.key === day?.key}
+                  tabIndex={d.key === day?.key ? 0 : -1}
+                  data-on={d.key === day?.key}
+                  className="pill shrink-0"
+                  onClick={() => setActiveKey(d.key)}
+                >
+                  <span className="num">{schedule === 'weekly_fixed' && d.day_offset != null ? WEEKDAYS[d.day_offset] : `${i + 1}.`}</span> {d.name.trim() || `Day ${i + 1}`}
+                  {d.is_deload ? <span className="text-[10.5px] font-medium"> · Deload</span> : null}
+                  {d.exercises.length > 0 ? <span className="num text-[10.5px]"> · {d.exercises.length}</span> : null}
+                </button>
+              ))}
+            </div>
+            {/* Pinned outside the scroller, so it can never be clipped at the right edge. */}
+            <button type="button" className="btn btn-sm shrink-0" disabled={days.length >= maxDays} onClick={addDay}>
+              <Plus size={14} aria-hidden /> Add day
             </button>
           </div>
+          {schedule === 'rotating_cycle' ? <SpanMap days={days} span={span} /> : null}
         </section>
 
         {/* ── active day */}
@@ -580,7 +783,8 @@ function BuilderSheet({ onClose, mode, seed, onSaved }: ProgramBuilderProps) {
                           role="radio"
                           aria-checked={day.day_offset === i}
                           data-on={day.day_offset === i}
-                          className={cx('pill min-h-[44px] min-w-[44px] shrink-0 justify-center !px-2 sm:min-h-[36px]', takenBy && 'opacity-40')}
+                          data-tone="quiet"
+                          className={cx('pill min-w-[44px] shrink-0 justify-center !px-2', takenBy && 'opacity-40')}
                           title={takenBy ? `${w} is ${takenBy.name}` : undefined}
                           disabled={Boolean(takenBy)}
                           onClick={() => patchDay(day.key, { day_offset: i })}
@@ -602,10 +806,31 @@ function BuilderSheet({ onClose, mode, seed, onSaved }: ProgramBuilderProps) {
                   hint="Optional · day of span"
                 />
               ) : null}
+              <div className="shrink-0">
+                <span className="label">Deload</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={day.is_deload}
+                  data-on={day.is_deload}
+                  data-tone="quiet"
+                  className="pill"
+                  title="A planned lighter day: reduced sets or load on purpose"
+                  onClick={() => patchDay(day.key, { is_deload: !day.is_deload })}
+                >
+                  Deload day {day.is_deload ? 'on' : 'off'}
+                </button>
+              </div>
             </div>
+            {schedule === 'rotating_cycle' ? (
+              <p className="text-[12px] leading-snug text-ink-3">
+                Day offset places this session inside the {span}-day span. Leave gaps between offsets for rest days (for example 1, 2, 4, 5), or leave it empty to run sessions in order.
+              </p>
+            ) : null}
 
             <ExerciseList
               day={day}
+              flagged={pendingKeys}
               openRow={openRow}
               onToggleRow={(k) => setOpenRow((cur) => (cur === k ? null : k))}
               onPatch={(exKey, change) => patchExercise(day.key, exKey, change)}
@@ -615,6 +840,7 @@ function BuilderSheet({ onClose, mode, seed, onSaved }: ProgramBuilderProps) {
 
             {day.exercises.length < MAX_EXERCISES ? (
               <ExerciseAdder
+                unit={unit}
                 onAdd={(e) => {
                   patchDay(day.key, { exercises: [...day.exercises, e] });
                   setOpenRow(e.key);
@@ -634,7 +860,7 @@ function BuilderSheet({ onClose, mode, seed, onSaved }: ProgramBuilderProps) {
 
 function IconBtn({ label, disabled, onClick, children }: { label: string; disabled?: boolean; onClick: () => void; children: React.ReactNode }) {
   return (
-    <button type="button" className="btn btn-quiet btn-icon btn-sm !h-11 !min-h-[44px] !w-11 sm:!h-9 sm:!min-h-[36px] sm:!w-9" aria-label={label} title={label} disabled={disabled} onClick={onClick}>
+    <button type="button" className="btn btn-quiet btn-icon btn-sm" aria-label={label} title={label} disabled={disabled} onClick={onClick}>
       {children}
     </button>
   );
@@ -677,14 +903,14 @@ function NumberStepper({
     <div className="shrink-0">
       <span className="label">
         {label}
-        {hint ? <span className="ml-1 font-normal normal-case tracking-normal text-ink-3">· {hint}</span> : null}
+        {hint ? <span className="font-normal normal-case tracking-normal text-ink-3"> · {hint}</span> : null}
       </span>
       <div className="flex items-center gap-1">
-        <button type="button" className="btn btn-icon btn-sm !h-11 !min-h-[44px] !w-11 sm:!h-9 sm:!min-h-[36px] sm:!w-9" aria-label={`Decrease ${label.toLowerCase()}`} disabled={value != null && value <= min} onClick={() => bump(-step)}>
+        <button type="button" className="btn btn-icon btn-sm" aria-label={`Decrease ${label.toLowerCase()}`} disabled={value != null && value <= min} onClick={() => bump(-step)}>
           <Minus size={14} />
         </button>
         <input
-          className="input input-sm input-num !h-11 w-[64px] text-center sm:!h-9"
+          className="input input-sm input-num w-[64px] !px-1 text-center text-[16px] sm:text-[14px]"
           inputMode="numeric"
           aria-label={label}
           value={shown}
@@ -695,7 +921,7 @@ function NumberStepper({
             if (e.key === 'Enter') commit(e.currentTarget.value);
           }}
         />
-        <button type="button" className="btn btn-icon btn-sm !h-11 !min-h-[44px] !w-11 sm:!h-9 sm:!min-h-[36px] sm:!w-9" aria-label={`Increase ${label.toLowerCase()}`} disabled={value != null && value >= max} onClick={() => bump(step)}>
+        <button type="button" className="btn btn-icon btn-sm" aria-label={`Increase ${label.toLowerCase()}`} disabled={value != null && value >= max} onClick={() => bump(step)}>
           <Plus size={14} />
         </button>
       </div>
@@ -709,7 +935,7 @@ function OptionPills<T extends string | number | null>({ label, value, options, 
       <span className="label">{label}</span>
       <div role="radiogroup" aria-label={label} className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-0.5">
         {options.map((o) => (
-          <button key={String(o)} type="button" role="radio" aria-checked={value === o} data-on={value === o} className="pill num min-h-[44px] min-w-[44px] shrink-0 justify-center !px-2.5 sm:min-h-[34px]" onClick={() => onChange(o)}>
+          <button key={String(o)} type="button" role="radio" aria-checked={value === o} data-on={value === o} data-tone="quiet" className="pill num min-w-[44px] shrink-0 justify-center !px-2.5" onClick={() => onChange(o)}>
             {render(o)}
           </button>
         ))}
@@ -722,6 +948,7 @@ function OptionPills<T extends string | number | null>({ label, value, options, 
 
 function ExerciseList({
   day,
+  flagged,
   openRow,
   onToggleRow,
   onPatch,
@@ -729,6 +956,8 @@ function ExerciseList({
   onRemove,
 }: {
   day: EditDay;
+  /** Exercises the server could not match on the last save. */
+  flagged: ReadonlySet<string>;
   openRow: string | null;
   onToggleRow: (key: string) => void;
   onPatch: (key: string, change: Partial<EditExercise>) => void;
@@ -746,14 +975,29 @@ function ExerciseList({
         return (
           <li key={e.key} className="py-2">
             <div className="flex items-center gap-1">
-              <span className="num w-5 shrink-0 text-[12px] text-ink-3">{i + 1}</span>
+              <span className="num w-5 shrink-0 text-[12px] text-ink-3">{i + 1}.</span>
               <button type="button" className="flex min-h-[44px] min-w-0 flex-1 flex-col items-start justify-center rounded-md px-1 text-left hover:bg-surface/60" aria-expanded={open} onClick={() => onToggleRow(e.key)}>
-                <span className="flex w-full min-w-0 items-center gap-1.5">
+                <span className="flex w-full min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
                   {e.superset_group ? <span className="chip chip-accent num !h-5 shrink-0 !px-1.5 !text-[10.5px]">{e.superset_group}</span> : null}
-                  <span className="truncate text-[14px] font-semibold">{plannedTitle(toPlanned(e))}</span>
-                  {muscle ? <span className="chip hidden shrink-0 !h-5 !text-[10.5px] min-[420px]:inline-flex">{titleCase(muscle)}</span> : null}
+                  <span className="min-w-0 truncate text-[14px] font-semibold text-ink">{plannedTitle(toPlanned(e))}</span>
+                  {muscle ? <span className="chip hidden !h-5 shrink-0 !text-[10.5px] min-[420px]:inline-flex">{titleCase(muscle)}</span> : null}
+                  {e.optional ? <span className="chip !h-5 shrink-0 !text-[10.5px]">Optional</span> : null}
+                  {e.is_unilateral ? <span className="chip !h-5 shrink-0 !text-[10.5px]">Unilateral</span> : null}
+                  {flagged.has(e.key) ? (
+                    <span className="chip chip-attn !h-5 shrink-0 !text-[10.5px]">Needs a match</span>
+                  ) : e.custom_exercise && !e.exercise_id ? (
+                    <span className="chip !h-5 shrink-0 !text-[10.5px]">Custom</span>
+                  ) : e.keep_unresolved && !e.exercise_id ? (
+                    <span className="chip !h-5 shrink-0 !text-[10.5px]" title="Saved as typed; not linked to the catalogue">
+                      As typed
+                    </span>
+                  ) : null}
                 </span>
-                <span className="num truncate text-[12px] text-ink-3">{prescriptionText(toPlanned(e))}</span>
+                <span className="sr-only"> — </span>
+                <span className="num max-w-full truncate text-[12px] text-ink-3">
+                  {prescriptionText(toPlanned(e))}
+                  {e.progression ? ` · ${PROGRESSION_LABEL[e.progression]}` : ''}
+                </span>
               </button>
               <IconBtn label={open ? 'Collapse' : 'Edit prescription'} onClick={() => onToggleRow(e.key)}>
                 {open ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
@@ -777,6 +1021,7 @@ function ExerciseList({
 }
 
 function PrescriptionEditor({ e, onPatch }: { e: EditExercise; onPatch: (change: Partial<EditExercise>) => void }) {
+  const unit = useUnits().load_unit;
   const patchRef = useRef(onPatch);
   useEffect(() => {
     patchRef.current = onPatch;
@@ -808,12 +1053,12 @@ function PrescriptionEditor({ e, onPatch }: { e: EditExercise; onPatch: (change:
   };
 
   return (
-    <div className="animate-enter mt-2 space-y-3 border-l-2 border-accent/60 pb-1 pl-3 sm:ml-6">
+    <div className="animate-enter mt-2 space-y-3 border-l-2 border-line-strong pb-1 pl-3 sm:ml-6">
       {variants.length > 0 || (e.variant_id && e.variant_name) ? (
         <div className="min-w-0">
           <span className="label">Variant</span>
           <div role="radiogroup" aria-label="Variant" className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-0.5">
-            <button type="button" role="radio" aria-checked={e.variant_id === null} data-on={e.variant_id === null} className="pill min-h-[44px] shrink-0 sm:min-h-[34px]" onClick={() => pickVariant(null)}>
+            <button type="button" role="radio" aria-checked={e.variant_id === null} data-on={e.variant_id === null} data-tone="quiet" className="pill shrink-0" onClick={() => pickVariant(null)}>
               Standard
             </button>
             {variants.map((v) => (
@@ -823,7 +1068,8 @@ function PrescriptionEditor({ e, onPatch }: { e: EditExercise; onPatch: (change:
                 role="radio"
                 aria-checked={e.variant_id === v.variant_id}
                 data-on={e.variant_id === v.variant_id}
-                className="pill min-h-[44px] shrink-0 sm:min-h-[34px]"
+                data-tone="quiet"
+                className="pill shrink-0"
                 title={v.load_mode_override ? `Load: ${LOAD_MODE_LABEL[v.load_mode_override]}` : undefined}
                 onClick={() => pickVariant(v)}
               >
@@ -831,7 +1077,7 @@ function PrescriptionEditor({ e, onPatch }: { e: EditExercise; onPatch: (change:
               </button>
             ))}
             {e.variant_id && e.variant_name && !variants.some((v) => v.variant_id === e.variant_id) ? (
-              <button type="button" role="radio" aria-checked data-on className="pill min-h-[44px] shrink-0 sm:min-h-[34px]">
+              <button type="button" role="radio" aria-checked data-on data-tone="quiet" className="pill shrink-0">
                 {e.variant_name}
               </button>
             ) : null}
@@ -844,13 +1090,22 @@ function PrescriptionEditor({ e, onPatch }: { e: EditExercise; onPatch: (change:
         <span className="label">Load mode</span>
         <div role="radiogroup" aria-label="Load mode" className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-0.5">
           {LOAD_MODES.map((m) => (
-            <button key={m.value} type="button" role="radio" aria-checked={e.load_mode === m.value} data-on={e.load_mode === m.value} className="pill min-h-[44px] shrink-0 sm:min-h-[34px]" onClick={() => onPatch({ load_mode: m.value })}>
+            <button key={m.value} type="button" role="radio" aria-checked={e.load_mode === m.value} data-on={e.load_mode === m.value} data-tone="quiet" className="pill shrink-0" onClick={() => onPatch({ load_mode: m.value })}>
               {m.label}
             </button>
           ))}
         </div>
       </div>
       <div className="flex flex-wrap items-end gap-3">
+        <DecimalField
+          key={unit}
+          label={`Target load (${unit})`}
+          hint="Optional"
+          value={e.target_load ? (e.target_load.unit === unit ? e.target_load.value : fromKg(toKg(e.target_load.value, e.target_load.unit), unit)) : null}
+          max={2000}
+          allowZero
+          onChange={(value) => onPatch({ target_load: value == null ? undefined : { value, unit } })}
+        />
         <NumberStepper label="Sets" value={e.sets} min={1} max={20} onChange={(sets) => onPatch({ sets })} />
         <OptionPills<RepMode>
           label="Target"
@@ -880,20 +1135,312 @@ function PrescriptionEditor({ e, onPatch }: { e: EditExercise; onPatch: (change:
         <OptionPills<string | null> label="Superset" value={e.superset_group} options={SUPERSETS} render={(v) => v ?? 'None'} onChange={(superset_group) => onPatch({ superset_group })} />
         <label className="block min-w-0">
           <span className="label">Notes</span>
-          <input className="input min-h-[44px] sm:min-h-[36px]" value={e.notes} maxLength={200} placeholder="Pause at the bottom, elbows tucked…" onChange={(ev) => onPatch({ notes: ev.target.value })} />
+          <input className="input min-h-[44px] text-[16px] sm:text-[14px]" value={e.notes} maxLength={200} placeholder="Pause at the bottom, elbows tucked…" onChange={(ev) => onPatch({ notes: ev.target.value })} />
         </label>
       </div>
-      <div className="grid grid-cols-1 gap-3 min-[520px]:grid-cols-[140px_minmax(0,1fr)]">
-        <label className="block min-w-0">
-          <span className="label">Tempo</span>
-          <input className="input input-num min-h-[44px] sm:min-h-[36px]" value={e.tempo} maxLength={24} placeholder="e.g. 3-1-1-0" onChange={(ev) => onPatch({ tempo: ev.target.value })} />
+      <label className="block max-w-[180px]">
+        <span className="label">Tempo</span>
+        <input className="input input-num min-h-[44px] text-[16px] sm:text-[14px]" value={e.tempo} maxLength={24} placeholder="e.g. 3-1-1-0" onChange={(ev) => onPatch({ tempo: ev.target.value })} />
+      </label>
+
+      {/* ── flexibility: optional, per side, progression */}
+      <div>
+        <span className="label">Flexibility</span>
+        <div className="flex flex-wrap gap-1.5">
+          <button type="button" role="switch" aria-checked={e.optional} data-on={e.optional} data-tone="quiet" className="pill" title="Skipping an optional movement does not lower adherence" onClick={() => onPatch({ optional: !e.optional })}>
+            Optional {e.optional ? 'on' : 'off'}
+          </button>
+          <button type="button" role="switch" aria-checked={e.is_unilateral} data-on={e.is_unilateral} data-tone="quiet" className="pill" title="Sets and reps count per side" onClick={() => onPatch({ is_unilateral: !e.is_unilateral })}>
+            Unilateral {e.is_unilateral ? 'on' : 'off'}
+          </button>
+        </div>
+        <p className="mt-1 text-[12px] leading-snug text-ink-3">Optional means it may be skipped. Alternatives, below, are swaps for when the movement is unavailable.</p>
+      </div>
+      <div>
+        <OptionPills<ProgressionType | null> label="Progression rule" value={e.progression} options={PROGRESSION_OPTIONS} render={(v) => (v ? PROGRESSION_LABEL[v] : 'None')} onChange={(progression) => onPatch({ progression })} />
+        {e.progression ? <p className="mt-1 text-[12px] leading-snug text-ink-3">{PROGRESSION_HINT[e.progression]}</p> : null}
+        {e.progression === 'double_progression' || e.progression === 'linear_load' ? (
+          <div className="mt-2">
+            <DecimalField label={`Load step (${e.increment_unit})`} hint="Optional" value={e.increment} max={2000} onChange={(increment) => onPatch({ increment })} />
+          </div>
+        ) : null}
+        {e.progression === 'rpe_cap' ? (
+          <div className="mt-2">
+            <OptionPills<number | null> label="RPE cap" value={e.rpe_cap} options={[null, ...RPE_CAPS]} render={(v) => (v == null ? '—' : fmtTrim(v, 1))} onChange={(rpe_cap) => onPatch({ rpe_cap })} />
+          </div>
+        ) : null}
+      </div>
+      <AlternativesPicker value={e.alternatives} exclude={e.exercise_name} onChange={(alternatives) => onPatch({ alternatives })} />
+    </div>
+  );
+}
+
+function DecimalField({ label, hint, value, max, allowZero = false, onChange }: { allowZero?: boolean; label: string; hint?: string; value: number | null; max: number; onChange: (value: number | null) => void }) {
+  const [text, setText] = useState<string | null>(null);
+  return (
+    <label className="block">
+      <span className="label">
+        {label}
+        {hint ? <span className="font-normal normal-case tracking-normal text-ink-3"> · {hint}</span> : null}
+      </span>
+      <input
+        className="input input-sm input-num !w-[104px] text-[16px] sm:text-[14px]"
+        inputMode="decimal"
+        placeholder="—"
+        value={text ?? (value === null ? '' : fmtTrim(value, 2))}
+        onChange={(ev) => {
+          setText(ev.target.value);
+          const n = toNumber(ev.target.value);
+          if (!ev.target.value.trim()) onChange(null);
+          else if (n !== null && (allowZero ? n >= 0 : n > 0) && n <= max) onChange(n);
+        }}
+        onBlur={() => setText(null)}
+      />
+    </label>
+  );
+}
+
+/** Fallback exercises as removable chips, added from a catalogue search (or as typed). Never more than five. */
+function AlternativesPicker({ value, exclude, onChange }: { value: string[]; exclude: string; onChange: (next: string[]) => void }) {
+  const [query, setQuery] = useState('');
+  const q = useDebounced(query.trim(), 180);
+  const full = value.length >= MAX_ALTERNATIVES;
+  const results = useApi(!full && q.length >= 2 ? `program-alt:${q}` : null, (signal) => api.exercises.search(q, signal));
+  const has = (name: string) => value.some((v) => v.toLowerCase() === name.toLowerCase());
+  const add = (name: string) => {
+    const clean = name.trim().slice(0, 120);
+    if (!clean || full || has(clean)) return;
+    onChange([...value, clean]);
+    setQuery('');
+  };
+  const matches = (results.data ?? []).filter((r) => !has(r.name) && r.name.toLowerCase() !== exclude.toLowerCase()).slice(0, 6);
+  return (
+    <div className="min-w-0">
+      <span className="label">
+        Alternatives
+        <span className="font-normal normal-case tracking-normal text-ink-3">
+          {' '}
+          · swaps when unavailable · {value.length}/{MAX_ALTERNATIVES}
+        </span>
+      </span>
+      {value.length > 0 ? (
+        <ul className="mb-1.5 flex flex-wrap gap-1.5" aria-label="Chosen alternatives">
+          {value.map((name) => (
+            <li key={name}>
+              <button type="button" className="pill" data-tone="quiet" data-on aria-label={`Remove ${name} from the alternatives`} onClick={() => onChange(value.filter((v) => v !== name))}>
+                {name} <X size={13} aria-hidden />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {full ? (
+        <p className="text-[12px] text-ink-3">Five alternatives is the limit. Remove one to add another.</p>
+      ) : (
+        <>
+          <div className="relative">
+            <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-3" aria-hidden />
+            <input
+              className="input min-h-[44px] !pl-9 text-[16px] sm:text-[14px]"
+              placeholder="Search an alternative: lat pulldown, assisted pull-up…"
+              aria-label="Search exercises to add as an alternative"
+              value={query}
+              maxLength={120}
+              onChange={(ev) => setQuery(ev.target.value)}
+              onKeyDown={(ev) => {
+                if (ev.key !== 'Enter') return;
+                ev.preventDefault();
+                add(matches[0]?.name ?? query);
+              }}
+            />
+          </div>
+          {q.length >= 2 ? (
+            <div className="mt-1.5 flex flex-wrap gap-1.5" aria-live="polite">
+              {results.loading && !results.data ? <span className="py-1 text-[12.5px] text-ink-3">Searching…</span> : null}
+              {matches.map((r) => (
+                <button key={r.exercise_id} type="button" className="pill" data-tone="quiet" onClick={() => add(r.name)}>
+                  <Plus size={13} aria-hidden /> {r.name}
+                </button>
+              ))}
+              {!has(q) && !matches.some((r) => r.name.toLowerCase() === q.toLowerCase()) ? (
+                <button type="button" className="pill" data-tone="quiet" title="Add this name as typed" onClick={() => add(q)}>
+                  <Plus size={13} aria-hidden /> Add “{q}”
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Where the rotation's sessions fall inside its span: filled days train, the rest are rest days. */
+function SpanMap({ days, span }: { days: EditDay[]; span: number }) {
+  const placed = days.filter((d) => d.day_offset != null && d.day_offset < span);
+  if (placed.length === 0) {
+    return (
+      <p className="mt-2 text-[12px] leading-snug text-ink-3">
+        <span className="num">{days.length}</span> session{days.length === 1 ? '' : 's'} run in order across a <span className="num">{span}</span>-day cycle. Set a day offset to pin sessions to days and leave rest gaps.
+      </p>
+    );
+  }
+  const taken = new Map(placed.map((d) => [d.day_offset as number, d.name.trim() || 'Session']));
+  const rest = span - taken.size;
+  return (
+    <div className="mt-2">
+      <ol className="flex flex-wrap gap-1" aria-label={`Cycle of ${span} days`}>
+        {Array.from({ length: span }, (_, i) => {
+          const name = taken.get(i);
+          return (
+            <li
+              key={i}
+              className={cx('num flex h-6 min-w-6 items-center justify-center rounded-md border px-1 text-[10.5px] font-semibold', name ? 'border-line-strong bg-surface text-ink' : 'border-line text-ink-3')}
+              title={name ? `Day ${i + 1}: ${name}` : `Day ${i + 1}: rest`}
+            >
+              {i + 1}
+              <span className="sr-only">{name ? `: ${name}. ` : ': rest. '}</span>
+            </li>
+          );
+        })}
+      </ol>
+      <p className="mt-1 text-[12px] text-ink-3">
+        <span className="num">{taken.size}</span> pinned session{taken.size === 1 ? '' : 's'} · <span className="num">{rest}</span> rest day{rest === 1 ? '' : 's'} in a <span className="num">{span}</span>-day cycle
+        {placed.length < days.length ? ` · ${days.length - placed.length} unpinned` : ''}
+      </p>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────── unresolved exercises
+
+type CustomAnatomy = NonNullable<EditExercise['custom_exercise']>;
+
+/**
+ * Exercises the server could not match when saving. Each one lists its candidates to pick from, and can instead
+ * be kept as typed or described as a custom exercise. Nothing is saved until every item is settled.
+ */
+function UnresolvedPanel({
+  panelRef,
+  pending,
+  dayName,
+  onPick,
+  onKeep,
+  onCustom,
+}: {
+  panelRef: React.RefObject<HTMLElement | null>;
+  pending: PendingMatch[];
+  dayName: (p: PendingMatch) => string | null;
+  onPick: (p: PendingMatch, candidate: ExerciseCandidate) => void;
+  onKeep: (p: PendingMatch) => void;
+  onCustom: (p: PendingMatch, anatomy: CustomAnatomy) => void;
+}) {
+  const [customFor, setCustomFor] = useState<string | null>(null);
+  return (
+    <section ref={panelRef} role="alert" aria-label="Exercises that need a match" className="scroll-mt-4 border-l-2 border-attn pl-3.5">
+      <p className="eyebrow !text-attn">
+        Needs a match · {pending.length}
+      </p>
+      <p className="mt-1 text-[13px] leading-snug text-ink-2">The program was not saved yet. Pick the exact catalogue exercise for each item, keep the name as typed, or describe it as a custom exercise.</p>
+      <ul className="mt-3 divide-y divide-line border-y border-line">
+        {pending.map((p) => {
+          const day = dayName(p);
+          const variantIssue = p.item.field === 'variant';
+          return (
+            <li key={p.id} className="py-3">
+              <p className="text-[14px] font-semibold text-ink">
+                {p.item.exercise_name}
+                {p.item.variant_name ? <span className="font-medium text-ink-2"> · {p.item.variant_name}</span> : null}
+              </p>
+              <p className="text-[12px] text-ink-3">{[day, (p.item.reason && UNRESOLVED_REASON[p.item.reason]) ?? 'No exact match'].filter(Boolean).join(' · ')}</p>
+              {p.item.candidates.length > 0 ? (
+                <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label={`Matches for ${p.item.exercise_name}`}>
+                  {p.item.candidates.map((c) => (
+                    <button key={`${c.exercise_id}-${c.variant_id ?? ''}`} type="button" className="pill" data-tone="quiet" onClick={() => onPick(p, c)}>
+                      {c.exercise_name}
+                      {c.variant_name && c.variant_name.toLowerCase() !== c.exercise_name.toLowerCase() ? ` · ${c.variant_name}` : ''}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-1.5 text-[12.5px] text-ink-3">The catalogue has no suggestion for this one.</p>
+              )}
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                <button type="button" className="btn btn-quiet btn-sm" onClick={() => onKeep(p)}>
+                  {variantIssue ? 'Use the standard exercise' : 'Keep as typed'}
+                </button>
+                {!variantIssue ? (
+                  <button type="button" className="btn btn-quiet btn-sm" aria-expanded={customFor === p.id} onClick={() => setCustomFor(customFor === p.id ? null : p.id)}>
+                    Custom exercise…
+                  </button>
+                ) : null}
+              </div>
+              {customFor === p.id ? <CustomAnatomyForm name={p.item.exercise_name} onCancel={() => setCustomFor(null)} onUse={(anatomy) => onCustom(p, anatomy)} /> : null}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function CustomAnatomyForm({ name, onUse, onCancel }: { name: string; onUse: (anatomy: CustomAnatomy) => void; onCancel: () => void }) {
+  const [muscle, setMuscle] = useState('chest');
+  const [equipment, setEquipment] = useState('');
+  const [mode, setMode] = useState<LoadMode>('external');
+  return (
+    <div className="rise mt-2 border-l-2 border-line pl-3">
+      <p className="text-[12.5px] text-ink-2">
+        “{name}” is created as your own exercise when the program saves.
+      </p>
+      <div className="mt-2 grid grid-cols-1 gap-2.5 min-[420px]:grid-cols-2">
+        <label className="block">
+          <span className="label">Primary muscle</span>
+          <select className="input min-h-[44px]" value={muscle} onChange={(e) => setMuscle(e.target.value)}>
+            {CUSTOM_MUSCLES.map(([v, l]) => (
+              <option key={v} value={v}>
+                {l}
+              </option>
+            ))}
+          </select>
         </label>
-        <label className="block min-w-0">
-          <span className="label">
-            Alternatives <span className="ml-1 font-normal normal-case tracking-normal text-ink-3">· comma-separated fallbacks, up to {MAX_ALTERNATIVES}</span>
-          </span>
-          <input className="input min-h-[44px] sm:min-h-[36px]" value={e.alternatives} maxLength={600} placeholder="Lat pulldown, Assisted pull-up" onChange={(ev) => onPatch({ alternatives: ev.target.value })} />
+        <label className="block">
+          <span className="label">Equipment</span>
+          <select
+            className="input min-h-[44px]"
+            value={equipment}
+            onChange={(e) => {
+              const next = e.target.value;
+              setEquipment(next);
+              if (BODYWEIGHT_EQUIPMENT.includes(next) && mode === 'external') setMode('bodyweight_only');
+              else if (next && !BODYWEIGHT_EQUIPMENT.includes(next) && mode === 'bodyweight_only') setMode('external');
+            }}
+          >
+            {CUSTOM_EQUIPMENT.map(([v, l]) => (
+              <option key={v || 'none'} value={v}>
+                {l}
+              </option>
+            ))}
+          </select>
         </label>
+      </div>
+      <div className="mt-2.5">
+        <span className="label">Load mode</span>
+        <div role="radiogroup" aria-label="Load mode" className="flex flex-wrap gap-1.5">
+          {LOAD_MODES.map((m) => (
+            <button key={m.value} type="button" role="radio" aria-checked={mode === m.value} data-on={mode === m.value} data-tone="quiet" className="pill" onClick={() => setMode(m.value)} title={LOAD_MODE_LABEL[m.value]}>
+              {m.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" className="btn btn-sm" onClick={() => onUse({ primary_muscle: muscle, equipment: equipment ? [equipment] : [], movement_pattern: 'other', load_mode: mode })}>
+          Use as a custom exercise
+        </button>
+        <button type="button" className="btn btn-quiet btn-sm" onClick={onCancel}>
+          Cancel
+        </button>
       </div>
     </div>
   );
@@ -901,7 +1448,7 @@ function PrescriptionEditor({ e, onPatch }: { e: EditExercise; onPatch: (change:
 
 // ─────────────────────────────────────────────────────────────── exercise picker + custom create
 
-function ExerciseAdder({ onAdd }: { onAdd: (e: EditExercise) => void }) {
+function ExerciseAdder({ unit, onAdd }: { unit: LoadUnit; onAdd: (e: EditExercise) => void }) {
   const [query, setQuery] = useState('');
   const [creating, setCreating] = useState<string | null>(null);
   const q = useDebounced(query.trim(), 180);
@@ -909,7 +1456,7 @@ function ExerciseAdder({ onAdd }: { onAdd: (e: EditExercise) => void }) {
   const inputRef = useRef<HTMLInputElement>(null);
 
   const add = (r: ExerciseSearchResult) => {
-    onAdd(newExercise({ id: r.exercise_id, name: r.name, muscles: r.primary_muscles, load_mode: r.default_load_mode, variants: r.variants ?? [] }));
+    onAdd(newExercise({ id: r.exercise_id, name: r.name, muscles: r.primary_muscles, load_mode: r.default_load_mode, variants: r.variants ?? [] }, unit));
     setQuery('');
     inputRef.current?.focus();
   };
@@ -917,6 +1464,7 @@ function ExerciseAdder({ onAdd }: { onAdd: (e: EditExercise) => void }) {
   if (creating !== null) {
     return (
       <CreateCustomExercise
+        unit={unit}
         initialName={creating}
         onCancel={() => setCreating(null)}
         onCreated={(e) => {
@@ -932,9 +1480,9 @@ function ExerciseAdder({ onAdd }: { onAdd: (e: EditExercise) => void }) {
     <div>
       <div className="relative">
         <Search size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-ink-3" aria-hidden />
-        <input ref={inputRef} className="input !h-12 !pl-10" placeholder="Add exercise — search bench, squat, row…" aria-label="Search exercises to add" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <input ref={inputRef} className="input !h-12 !pl-10 text-[16px] sm:text-[14px]" placeholder="Add exercise: search bench, squat, row…" aria-label="Search exercises to add" value={query} onChange={(e) => setQuery(e.target.value)} />
         {query ? (
-          <button type="button" className="btn btn-quiet btn-icon btn-sm absolute right-1 top-1/2 !h-10 !min-h-[40px] !w-10 -translate-y-1/2" aria-label="Clear search" onClick={() => setQuery('')}>
+          <button type="button" className="btn btn-quiet btn-icon btn-sm absolute right-0.5 top-1/2 -translate-y-1/2" aria-label="Clear search" onClick={() => setQuery('')}>
             <X size={14} />
           </button>
         ) : null}
@@ -952,14 +1500,14 @@ function ExerciseAdder({ onAdd }: { onAdd: (e: EditExercise) => void }) {
                     <span className="block truncate text-[14px] font-semibold">{r.name}</span>
                     <span className="block truncate text-[11.5px] text-ink-3">{[...(r.primary_muscles ?? []), ...(r.equipment ?? [])].map((x) => x.replace(/_/g, ' ')).join(' · ') || LOAD_MODE_LABEL[r.default_load_mode]}</span>
                   </span>
-                  <Plus size={15} className="shrink-0 text-accent" aria-hidden />
+                  <Plus size={15} className="shrink-0 text-ink-3" aria-hidden />
                 </button>
               </li>
             ))}
           </ul>
         </div>
       ) : null}
-      <button type="button" className="btn btn-quiet btn-sm mt-1 min-h-[44px] !px-1.5 sm:min-h-[34px]" onClick={() => setCreating(query.trim())}>
+      <button type="button" className="btn btn-quiet btn-sm mt-1 !px-1.5" onClick={() => setCreating(query.trim())}>
         <Plus size={13} aria-hidden /> {q.length >= 2 ? `Create “${q}” as a custom exercise` : 'Create custom exercise'}
       </button>
     </div>
@@ -973,7 +1521,7 @@ const LOAD_MODES: { value: LoadMode; label: string }[] = [
   { value: 'assisted_bodyweight', label: 'Assisted' },
 ];
 
-function CreateCustomExercise({ initialName, onCreated, onCancel }: { initialName: string; onCreated: (e: EditExercise) => void; onCancel: () => void }) {
+function CreateCustomExercise({ unit, initialName, onCreated, onCancel }: { unit: LoadUnit; initialName: string; onCreated: (e: EditExercise) => void; onCancel: () => void }) {
   const toast = useToast();
   const [name, setName] = useState(initialName ? titleCase(initialName) : '');
   const [muscle, setMuscle] = useState('chest');
@@ -993,7 +1541,7 @@ function CreateCustomExercise({ initialName, onCreated, onCancel }: { initialNam
       const lm = LOAD_MODES.find((m) => m.value === ex.load_mode)?.value ?? mode;
       toast.push({ title: `${ex.name} created`, detail: 'Custom exercise · added to this day', tone: 'ok' });
       notifyDataChanged();
-      onCreated(newExercise({ id: ex.id, name: ex.name, muscles: [ex.primary_muscle || muscle], load_mode: lm, variants: [] }));
+      onCreated(newExercise({ id: ex.id, name: ex.name, muscles: [ex.primary_muscle || muscle], load_mode: lm, variants: [] }, unit));
     } catch (cause) {
       setError(cause);
     } finally {
@@ -1003,7 +1551,7 @@ function CreateCustomExercise({ initialName, onCreated, onCancel }: { initialNam
 
   return (
     <form
-      className="animate-enter border-l-2 border-accent pl-3"
+      className="animate-enter border-l-2 border-line-strong pl-3"
       aria-label="Create a custom exercise"
       onSubmit={(e) => {
         e.preventDefault();
@@ -1011,7 +1559,7 @@ function CreateCustomExercise({ initialName, onCreated, onCancel }: { initialNam
       }}
     >
       <div className="flex items-center justify-between gap-2">
-        <p className="eyebrow !text-accent">Custom exercise</p>
+        <p className="eyebrow">Custom exercise</p>
         <IconBtn label="Cancel creating an exercise" onClick={onCancel}>
           <X size={15} />
         </IconBtn>
@@ -1055,7 +1603,7 @@ function CreateCustomExercise({ initialName, onCreated, onCancel }: { initialNam
         <span className="label">Load mode</span>
         <div role="radiogroup" aria-label="Load mode" className="flex gap-1.5 overflow-x-auto pb-0.5">
           {LOAD_MODES.map((m) => (
-            <button key={m.value} type="button" role="radio" aria-checked={mode === m.value} data-on={mode === m.value} className="pill min-h-[44px] shrink-0 sm:min-h-[34px]" onClick={() => setMode(m.value)} title={LOAD_MODE_LABEL[m.value]}>
+            <button key={m.value} type="button" role="radio" aria-checked={mode === m.value} data-on={mode === m.value} data-tone="quiet" className="pill shrink-0" onClick={() => setMode(m.value)} title={LOAD_MODE_LABEL[m.value]}>
               {m.label}
             </button>
           ))}
@@ -1063,10 +1611,10 @@ function CreateCustomExercise({ initialName, onCreated, onCancel }: { initialNam
       </div>
       {error ? <InlineError error={error} /> : null}
       <div className="mt-3 flex flex-wrap gap-2">
-        <button type="submit" className="btn btn-primary btn-sm tactile min-h-[44px] sm:min-h-[38px]" disabled={!valid || busy}>
+        <button type="submit" className="btn btn-sm tactile" disabled={!valid || busy}>
           {busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />} Create &amp; add
         </button>
-        <button type="button" className="btn btn-quiet btn-sm min-h-[44px] sm:min-h-[38px]" disabled={busy} onClick={onCancel}>
+        <button type="button" className="btn btn-quiet btn-sm" disabled={busy} onClick={onCancel}>
           Cancel
         </button>
       </div>

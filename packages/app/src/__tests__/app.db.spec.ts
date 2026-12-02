@@ -378,6 +378,136 @@ describe('offline coach (POST /command)', () => {
     expect(copy.receipts![0]).toMatchObject({ domain: 'copy', status: 'committed' });
   });
 
+  it('proposes goal changes from chat as rich inline cards and decides them via /command/confirm', async () => {
+    const base = await run('set 2400 kcal and 170g protein');
+    expect(base.receipts![0]).toMatchObject({ domain: 'goal', status: 'committed' });
+    const activeKcal = async () => (await api.goals(userId)).active.find((g) => g.kind === 'nutrition_targets')?.energy_kcal;
+    expect(await activeKcal()).toBe(2400);
+
+    const res = await run('drop calories by 200', { channel: 'chat' });
+    expect(res.receipts![0]).toMatchObject({ domain: 'goal', status: 'needs_confirmation' });
+    expect(res.proposals).toHaveLength(1);
+    const card = res.proposals[0]!;
+    expect(card).toMatchObject({
+      kind: 'goals_propose_update',
+      title: 'Update your nutrition targets goal?',
+      approve_url: expect.stringContaining('/goals?proposal='),
+      tool_invocation_id: expect.any(String),
+      comparison: { energy_kcal: { current: 2400, proposed: 2200, delta: -200 }, protein_g: { current: 170, proposed: 170, delta: 0 } },
+    });
+    expect(card.summary).toContain('Calories 2400 kcal → 2200 kcal');
+    expect(card.safety_notes ?? []).toEqual([]);
+    expect(await activeKcal()).toBe(2400); // nothing changes until approved
+
+    const approved = await api.confirm(userId, { tool_invocation_id: card.tool_invocation_id!, decision: 'approve' });
+    expect(approved.tool_calls[0]).toMatchObject({ tool_name: 'goals_propose_update', status: 'committed' });
+    const goals = await api.goals(userId);
+    expect(goals.active.find((g) => g.kind === 'nutrition_targets')).toMatchObject({ id: card.id, energy_kcal: 2200, protein_g: 170 });
+    await expectAppError(api.confirm(userId, { tool_invocation_id: card.tool_invocation_id!, decision: 'approve' }), 'STATE_MISMATCH', 409);
+
+    // "propose …" from the quick command bar also stays a proposal; declining rejects the goal row.
+    const proposed = await run('propose bump protein to 190g');
+    expect(proposed.proposals[0]).toMatchObject({ comparison: { protein_g: { current: 170, proposed: 190 }, energy_kcal: { current: 2200, proposed: 2200 } } });
+    const declined = await api.confirm(userId, { tool_invocation_id: proposed.proposals[0]!.tool_invocation_id!, decision: 'reject' });
+    expect(declined.tool_calls[0]).toMatchObject({ status: 'rejected' });
+    expect((await api.goals(userId)).proposals.some((g) => g.id === proposed.proposals[0]!.id)).toBe(false);
+    expect(await activeKcal()).toBe(2200);
+  });
+
+  it('enforces the 800 kcal floor on relative reductions in every channel', async () => {
+    await run('set 1000 kcal');
+    for (const channel of ['quick_command', 'chat'] as const) {
+      const res = await run('drop calories by 250', { channel });
+      expect(res.receipts![0]).toMatchObject({ domain: 'goal', status: 'failed', error_code: 'GOAL_FLOOR_VIOLATION' });
+      expect(res.proposals).toHaveLength(0);
+    }
+    const ok = await run('raise calories by 1300');
+    expect(ok.receipts![0]).toMatchObject({ domain: 'goal', status: 'committed' });
+    expect((await api.goals(userId)).active.find((g) => g.kind === 'nutrition_targets')?.energy_kcal).toBe(2300);
+    const absolute = await run('change my calorie goal to 2200', { channel: 'chat' });
+    expect(absolute.proposals[0]?.comparison).toMatchObject({ energy_kcal: { current: 2300, proposed: 2200 } });
+    await api.confirm(userId, { tool_invocation_id: absolute.proposals[0]!.tool_invocation_id!, decision: 'reject' });
+  });
+
+  it('parses natural goal phrasing with the athlete\'s units', async () => {
+    const { parseGoal } = await import('../services/coach-offline');
+    expect(parseGoal('change my calorie goal to 2200')).toMatchObject({ nutrition: { energy_kcal: 2200 }, nutritionDelta: null });
+    expect(parseGoal('drop calories by 200')).toMatchObject({ nutritionDelta: { energy_kcal: -200 }, nutrition: null });
+    expect(parseGoal('raise calories by 150')).toMatchObject({ nutritionDelta: { energy_kcal: 150 } });
+    expect(parseGoal('cut 300 calories')).toMatchObject({ nutritionDelta: { energy_kcal: -300 } });
+    expect(parseGoal('bump protein to 190g')).toMatchObject({ nutrition: { protein_g: 190 } });
+    expect(parseGoal('set target weight to 165 lb')).toMatchObject({ targetWeight: { value: 165, unit: 'lb' } });
+    expect(parseGoal('set target weight to 75', { weightUnit: 'lb' })).toMatchObject({ targetWeight: { value: 75, unit: 'lb' } });
+    expect(parseGoal('train 4x a week')).toMatchObject({ sessionsPerWeek: 4 });
+    expect(parseGoal('set water target to 3000 ml')).toMatchObject({ waterTargetMl: 3000, nutrition: null });
+    expect(parseGoal('change water goal to 100 oz')).toMatchObject({ waterTargetMl: 2957 });
+    expect(parseGoal('set water goal to 100', { fluidUnit: 'fl oz' })).toMatchObject({ waterTargetMl: 2957 });
+    expect(parseGoal('set water target to 3 l')).toMatchObject({ waterTargetMl: 3000 });
+    expect(parseGoal('set rest timer to 90s')).toMatchObject({ restTimerS: 90 });
+    expect(parseGoal('set rest timer to 2 min')).toMatchObject({ restTimerS: 120 });
+    expect(parseGoal('recommend 2200 kcal')).toMatchObject({ propose: true, nutrition: { energy_kcal: 2200 } });
+    // Logs and meals are not goals.
+    expect(parseGoal('500ml water')).toBeNull();
+    expect(parseGoal('lunch 30g protein powder')).toBeNull();
+    expect(parseGoal('bench 4x8 @ 85kg rest 90s')).toBeNull();
+  });
+
+  it('stages water target and rest timer changes from chat as Tier-2 confirmations, and applies them with undo from the command bar', async () => {
+    const water = await run('set water target to 3000 ml', { channel: 'chat' });
+    expect(water.status).toBe('awaiting_confirmation');
+    expect(water.receipts![0]).toMatchObject({ domain: 'goal', status: 'needs_confirmation' });
+    expect(water.pending_confirmation).toMatchObject({
+      tool_name: 'preferences_manage', risk_tier: 2,
+      preview: { key: 'hydration.target_ml', label: 'Daily water target', after: 3000, unit: 'ml', status: 'confirmation_required' },
+    });
+    const pending = await pool.query<{ status: string; risk_tier: number }>(`SELECT status, risk_tier FROM tool_invocations WHERE id = $1`, [water.pending_confirmation!.tool_invocation_id]);
+    expect(pending.rows[0]).toEqual({ status: 'awaiting_confirmation', risk_tier: 2 });
+    const before = (await api.settings(userId)).preferences['hydration.target_ml'];
+    expect(before).not.toBe(3000);
+
+    const ok = await api.confirm(userId, { tool_invocation_id: water.pending_confirmation!.tool_invocation_id, decision: 'approve' });
+    expect(ok.tool_calls[0]).toMatchObject({ tool_name: 'preferences_manage', status: 'committed' });
+    expect(ok.message).toMatch(/Daily water target .* → 3000 ml/);
+    expect((await api.settings(userId)).preferences['hydration.target_ml']).toBe(3000);
+    const restoreRef = ok.undo_all?.[0];
+    expect(restoreRef).toMatchObject({ tool: 'preference_restore', args: { key: 'hydration.target_ml' } });
+
+    const rest = await run('please suggest setting my rest timer to 90s');
+    expect(rest.pending_confirmation).toMatchObject({ preview: { key: 'training.rest_timer_default_s', after: 90, unit: 's' } });
+    const declined = await api.confirm(userId, { tool_invocation_id: rest.pending_confirmation!.tool_invocation_id, decision: 'reject' });
+    expect(declined.message).toContain('Cancelled');
+
+    const outOfRange = await run('set rest timer to 5s', { channel: 'chat' });
+    expect(outOfRange.receipts![0]).toMatchObject({ status: 'failed', error_code: 'VALIDATION_FAILED' });
+
+    // Direct quick command: applied now, with an undo that restores the previous value.
+    const restBefore = (await api.settings(userId)).preferences['training.rest_timer_default_s'];
+    const direct = await run('set rest timer to 3 min');
+    expect(direct.receipts![0]).toMatchObject({ domain: 'goal', status: 'committed' });
+    expect((await api.settings(userId)).preferences['training.rest_timer_default_s']).toBe(180);
+    const undo = direct.receipts![0]!.undo[0]!;
+    expect(undo).toMatchObject({ tool: 'preference_restore', args: { key: 'training.rest_timer_default_s', value: restBefore ?? null } });
+    await api.undo(userId, undo);
+    expect((await api.settings(userId)).preferences['training.rest_timer_default_s']).toBe(restBefore);
+
+    // Restore the water target for later tests.
+    await api.undo(userId, restoreRef!);
+  });
+
+  it('exposes every Tier-2 confirmation in pending_confirmations for compound water and rest timer changes', async () => {
+    const compound = await run('set water target to 3000 ml; set rest timer to 90s', { channel: 'chat' });
+    expect(compound.status).toBe('awaiting_confirmation');
+    expect(compound.pending_confirmations).toHaveLength(2);
+    expect(compound.pending_confirmation).toEqual(compound.pending_confirmations![0]);
+    expect(compound.pending_confirmations!.map((p) => p.preview.key)).toEqual([
+      'hydration.target_ml',
+      'training.rest_timer_default_s',
+    ]);
+    for (const p of compound.pending_confirmations!) {
+      await api.confirm(userId, { tool_invocation_id: p.tool_invocation_id, decision: 'reject' });
+    }
+  });
+
   it('stages everything without writing when bulk_stage_only is set', async () => {
     const { rows: before } = await pool.query<{ n: number }>(`SELECT count(*)::int AS n FROM meal_entries WHERE user_id = $1`, [userId]);
     const res = await run('breakfast 2 hard-boiled eggs and 1 banana; 500ml water; weight 78kg', { bulk_stage_only: true });

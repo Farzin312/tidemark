@@ -8,6 +8,7 @@ import { ESTIMATED_TIP, isEstimatedItem } from '../../lib/client/foods';
 import { fmt, fmtTime, SLOT_LABEL, toNumber } from '../../lib/client/format';
 import { mealsFromEntries } from '../../lib/client/repeat';
 import { macrosFor, type MacroLine } from '../../lib/client/staging';
+import { energyValue, useUnits } from '../../lib/client/units';
 import { ChannelBadge } from '../activity/Receipts';
 import { Delta, Num, TotalNum, totalsState } from '../ui/Num';
 import { cx } from '../ui/kit';
@@ -301,6 +302,7 @@ function ItemRow({
   onCorrected?: (item: MealItemDto, grams: number) => void;
   single: boolean;
 }) {
+  const units = useUnits();
   const [draft, setDraft] = useState<string | null>(null);
   const [swap, setSwap] = useState<{ target: 'cooked' | 'raw'; loading: boolean; options: FoodSearchResult[]; error: string | null } | null>(null);
   const grams = draft === null ? null : toNumber(draft);
@@ -413,8 +415,8 @@ function ItemRow({
             <span className="num font-semibold text-ink">{fmt(grams)} g</span>
           </span>
           <span className="text-[12.5px] text-ink-2">
-            <Num value={scaled(energy.value)} unit="kcal" estimated why="Preview — recomputed on save" /> (
-            <Delta value={energy.value === null ? null : (scaled(energy.value) ?? 0) - energy.value} />)
+            <Num value={energyValue(scaled(energy.value), units)} unit={units.energy_unit} estimated why="Preview — recomputed on save" /> (
+            <Delta value={energy.value === null ? null : energyValue((scaled(energy.value) ?? 0) - energy.value, units)} />)
           </span>
           <span className="ml-auto flex gap-1.5">
             <button type="button" className="btn btn-quiet btn-sm min-h-[44px] sm:min-h-[32px]" onClick={() => setDraft(null)}>
@@ -454,7 +456,7 @@ function ItemRow({
                     <span className="min-w-0 flex-1 basis-[160px] truncate text-[13px] text-ink">{opt.name}</span>
                     <SourceChip food={opt} />
                     <span className="text-[12.5px] text-ink-2">
-                      <Num value={m.energy_kcal} unit="kcal" /> (<Delta value={delta} />)
+                      <Num value={energyValue(m.energy_kcal, units)} unit={units.energy_unit} /> (<Delta value={energyValue(delta, units)} />)
                     </span>
                     <button
                       type="button"

@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { useEffect, useState, type ReactNode } from 'react';
 import { api, isQueued, notifyDataChanged, type GoalValues, type ProgressOverviewDto, type SettingsPatch, type SettingsView } from '../../lib/client/api';
 import { fmt, toNumber } from '../../lib/client/format';
+import { displayToKcal, FLUID_UNIT_PREF, formatEnergy, kcalToDisplay, useUnits, type Units } from '../../lib/client/units';
 import { KCAL_PER_KG } from '../../lib/client/goal-math';
 import { useApi, type ApiState } from '../../lib/client/hooks';
 import {
@@ -147,6 +148,7 @@ function Guide({ settings, onSettings, onDone, className }: { settings: Settings
   // Steps 2 and 3 compare against the goals in effect, so they wait for that answer before saving.
   const waitingOnGoals = goals.initial;
 
+  const units = useUnits(settings);
   const profile = settings.profile;
   const imperial = profile.unit_system === 'imperial';
   const weightUnit = imperial ? 'lb' : 'kg';
@@ -203,8 +205,10 @@ function Guide({ settings, onSettings, onDone, className }: { settings: Settings
   const estimate = day1Estimate({ weightKg: goodKg, heightCm: heightBad ? null : heightCm, birthYear: birthBad ? null : birthYear, sex: a.sex, activity: a.activity, year });
   const suggestion = suggestTargets(estimate, goodKg, a.focus);
   const followGoal = nutrition !== null && macros.kcal === undefined;
-  const kcalText = macros.kcal ?? (nutrition?.energy_kcal != null ? str(nutrition.energy_kcal) : suggestion ? String(suggestion.kcal) : '');
-  const kcal = toNumber(kcalText);
+  const seedKcal = nutrition?.energy_kcal ?? suggestion?.kcal ?? null;
+  const kcalText = macros.kcal ?? (seedKcal === null ? '' : String(Math.round(kcalToDisplay(seedKcal, units.energy_unit))));
+  const typedEnergy = toNumber(kcalText);
+  const kcal = macros.kcal === undefined ? seedKcal : typedEnergy === null ? null : displayToKcal(typedEnergy, units.energy_unit);
   const proteinSeed = followGoal ? nutrition.protein_g : proteinFor(goodKg, a.focus);
   const proteinText = macros.protein ?? str(proteinSeed);
   const protein = toNumber(proteinText);
@@ -288,7 +292,7 @@ function Guide({ settings, onSettings, onDone, className }: { settings: Settings
       notifyDataChanged();
       goals.reload();
       toast.push({
-        title: values.energy_kcal != null ? `Daily target set · ${fmt(values.energy_kcal)} kcal` : 'Goal saved',
+        title: values.energy_kcal != null ? `Daily target set · ${formatEnergy(values.energy_kcal, units)}` : 'Goal saved',
         detail: notes.length > 0 ? notes.join(' · ') : 'Adjust it any time on Goals',
         tone: notes.length > 0 ? 'attn' : 'ok',
       });
@@ -353,6 +357,7 @@ function Guide({ settings, onSettings, onDone, className }: { settings: Settings
     setBusy('save');
     try {
       const next = await api.settings.patch({
+        preferences: { [FLUID_UNIT_PREF]: to === 'metric' ? 'ml' : 'fl oz' },
         profile: to === 'metric' ? { unit_system: to, body_weight_unit: 'kg', load_unit: 'kg', length_unit: 'cm', distance_unit: 'km' } : { unit_system: to, body_weight_unit: 'lb', load_unit: 'lb', length_unit: 'in', distance_unit: 'mi' },
       });
       setDraft((d) => convertDraft(d, to === 'imperial'));
@@ -418,6 +423,7 @@ function Guide({ settings, onSettings, onDone, className }: { settings: Settings
         ) : null}
         {step === 1 ? (
           <TargetsStep
+            units={units}
             a={a}
             set={set}
             weightUnit={weightUnit}
@@ -427,7 +433,7 @@ function Guide({ settings, onSettings, onDone, className }: { settings: Settings
             fields={{ kcal: kcalText, protein: proteinText, carbs: carbsText, fat: fatText }}
             numbers={{ kcal, protein, carbs, fat }}
             onMacro={(patch) => setMacros((m) => ({ ...m, ...patch }))}
-            onUseEstimate={() => suggestion && setMacros({ kcal: String(suggestion.kcal), protein: String(suggestion.proteinG), carbs: String(suggestion.carbsG), fat: String(suggestion.fatG) })}
+            onUseEstimate={() => suggestion && setMacros({ kcal: String(Math.round(kcalToDisplay(suggestion.kcal, units.energy_unit))), protein: String(suggestion.proteinG), carbs: String(suggestion.carbsG), fat: String(suggestion.fatG) })}
             inEffect={followGoal}
             bad={{ target: targetBad, kcal: kcalBad }}
             pace={gapKg === null || targetKg === null ? null : { gapKg, rateKg, targetText: a.targetWeight.trim() }}
@@ -527,7 +533,7 @@ function BodyStep({
   const level = ACTIVITY_LEVELS.find((l) => l.value === a.activity);
 
   return (
-    <div className={cx(disabled && 'opacity-80 transition-opacity')}>
+    <div className={cx(disabled && ' transition-opacity')}>
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-y border-line py-3">
         <p className="min-w-0">
           <span className="block text-[13.5px] font-medium text-ink">Units</span>
@@ -622,6 +628,7 @@ function BodyStep({
 // ─────────────────────────────────────────────────────────────── 2 · goal & daily targets
 
 function TargetsStep({
+  units,
   a,
   set,
   weightUnit,
@@ -637,6 +644,7 @@ function TargetsStep({
   pace,
   onBack,
 }: {
+  units: Units;
   a: Answers;
   set: (patch: Draft) => void;
   weightUnit: 'kg' | 'lb';
@@ -654,7 +662,7 @@ function TargetsStep({
   onBack: () => void;
 }) {
   const focus = GOAL_FOCUS.find((g) => g.value === a.focus);
-  const matchesEstimate = suggestion !== null && numbers.kcal === suggestion.kcal && numbers.protein === suggestion.proteinG && numbers.carbs === suggestion.carbsG && numbers.fat === suggestion.fatG;
+  const matchesEstimate = suggestion !== null && Math.round(numbers.kcal ?? 0) === suggestion.kcal && numbers.protein === suggestion.proteinG && numbers.carbs === suggestion.carbsG && numbers.fat === suggestion.fatG;
   const { kcal, protein, carbs, fat } = numbers;
   const macroKcal = protein !== null && carbs !== null && fat !== null ? protein * 4 + carbs * 4 + fat * 9 : null;
   const mismatch = macroKcal !== null && kcal !== null && kcal > 0 && Math.abs(macroKcal - kcal) > Math.max(50, kcal * 0.05);
@@ -668,20 +676,20 @@ function TargetsStep({
 
       {/* The working hangs off a rule on the open canvas: an estimate, shown with its arithmetic. */}
       <div className="mt-4 border-l-2 border-accent pl-4">
-        <p className="eyebrow">Day-1 estimate · {estimate?.method === 'per_kg' ? '32 kcal per kg' : 'Mifflin-St Jeor'}</p>
+        <p className="eyebrow">Day-1 estimate · {estimate?.method === 'per_kg' ? `${formatEnergy(32, units)} per kg` : 'Mifflin-St Jeor'}</p>
         {estimate ? (
           <>
             <p className="mt-1.5 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-ink">
               <span>
                 <span className="text-[24px] font-semibold leading-none tracking-[-0.03em]">
-                  <Num value={Math.round(estimate.tdeeKcal)} unit="kcal" estimated why={why} />
+                  <Num value={kcalToDisplay(estimate.tdeeKcal, units.energy_unit)} unit={units.energy_unit} estimated why={why} />
                 </span>
                 <span className="ml-1.5 text-[12px] text-ink-3">burned per day</span>
               </span>
               {suggestion ? (
                 <span>
                   <span className="text-[24px] font-semibold leading-none tracking-[-0.03em]">
-                    <Num value={suggestion.kcal} unit="kcal" estimated why={why} />
+                    <Num value={kcalToDisplay(suggestion.kcal, units.energy_unit)} unit={units.energy_unit} estimated why={why} />
                   </span>
                   <span className="ml-1.5 text-[12px] text-ink-3">
                     to eat{focus && focus.energy !== 1 ? ` · ${focus.label.toLowerCase()} ${focus.energy > 1 ? '+' : '−'}${Math.round(Math.abs(focus.energy - 1) * 100)}%` : ''}
@@ -720,8 +728,8 @@ function TargetsStep({
         ) : null}
       </div>
       <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-3 @xl/guide:grid-cols-4">
-        <Field label="Energy (kcal)">
-          <input className="input input-num" inputMode="numeric" placeholder="—" aria-invalid={invalid.kcal} value={fields.kcal} onChange={(e) => onMacro({ kcal: e.target.value })} />
+        <Field label={`Energy (${units.energy_unit})`}>
+          <input className="input input-num" inputMode="numeric" placeholder={String(Math.round(kcalToDisplay(2000, units.energy_unit)))} aria-invalid={invalid.kcal} value={fields.kcal} onChange={(e) => onMacro({ kcal: e.target.value })} />
         </Field>
         <Field label="Protein (g)">
           <input className="input input-num" inputMode="numeric" placeholder="—" value={fields.protein} onChange={(e) => onMacro({ protein: e.target.value })} />
@@ -735,9 +743,9 @@ function TargetsStep({
       </div>
       <p className={cx('mt-2 text-[11.5px]', invalid.kcal ? 'text-err' : 'text-ink-3')}>
         {invalid.kcal
-          ? `Tidemark never sets an energy target at or below ${fmt(ENERGY_FLOOR_KCAL)} kcal.`
+          ? `Tidemark never sets an energy target at or below ${formatEnergy(ENERGY_FLOOR_KCAL, units)}.`
           : mismatch && macroKcal !== null
-            ? `These macros add up to ${fmt(Math.round(macroKcal))} kcal, not ${fmt(Math.round(kcal ?? 0))}.`
+            ? `These macros add up to ${formatEnergy(macroKcal, units)} against a target of ${formatEnergy(kcal ?? 0, units)}.`
             : 'A blank field means no target for it, not zero.'}
       </p>
 

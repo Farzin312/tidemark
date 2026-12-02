@@ -7,6 +7,7 @@ import { hasExerciseModifierConflict, normalizeExerciseText } from '../services/
 describe('exercise modifier guard', () => {
   it.each([
     ['Reverse Nordic Curl', 'Nordic Hamstring Curl'],
+    ['Hamstring curls', 'Nordic Hamstring Curl'],
     ['Reverse Lunge', 'Lunge'],
     ['Reverse Fly', 'Fly'],
     ['Curl', 'Reverse Curl'],
@@ -18,6 +19,22 @@ describe('exercise modifier guard', () => {
     ['Incline Bench Press', 'Decline Bench Press'],
     ['Seated Leg Curl', 'Lying Leg Curl'],
     ['Seated Shoulder Press', 'Standing Shoulder Press'],
+    ['Flat Dumbbell Bench Press', 'Incline Dumbbell Bench Press'],
+    ['Weighted neutral-grip pull-ups', 'Wide-grip pull-ups'],
+    ['Standard-grip lat pulldowns', 'Wide-grip lat pulldowns'],
+    ['Close-grip lat pulldown', 'Underhand-grip lat pulldown'],
+    ['Single-arm cable row', 'Bilateral cable row'],
+    ['Single-leg leg curl', 'Lying leg curl'],
+    ['Bulgarian split squat', 'Split squat'],
+    ['Weighted pull-up', 'Assisted pull-up'],
+    ['Bodyweight pull-up', 'Weighted pull-up'],
+    ['Band-assisted pull-up', 'Machine-assisted pull-up'],
+    ['DB bench press', 'BB bench press'],
+    ['Cable lateral raise', 'Machine lateral raise'],
+    ['Smith squat', 'Barbell squat'],
+    ['Trap-bar deadlift', 'Barbell deadlift'],
+    ['Landmine row', 'KB row'],
+    ['EZ-bar preacher curl', 'Standing barbell curl'],
   ])('separates %s from %s', (query, candidate) => {
     expect(hasExerciseModifierConflict(normalizeExerciseText(query), candidate)).toBe(true);
     expect(hasExerciseModifierConflict(normalizeExerciseText(candidate), query)).toBe(true);
@@ -28,6 +45,12 @@ describe('exercise modifier guard', () => {
     ['Straight Leg Deadlift', 'Stiff-Legged Deadlift'],
     ['Bench Press', 'Incline Barbell Bench Press'],
     ['Leg Curl', 'Seated Leg Curl'],
+    ['SLDL', 'Stiff-Legged Deadlift'],
+    ['RDL', 'Romanian Deadlift'],
+    ['Single-arm cable rows', 'One-Arm Cable Row'],
+    ['Narrow-grip lat pulldown', 'Close-grip lat pulldown'],
+    ['Pronated-grip lat pulldown', 'Standard-grip lat pulldown'],
+    ['Underhand-grip lat pulldown', 'Supinated-grip lat pulldown'],
   ])('allows %s and %s to be compared', (query, candidate) => {
     expect(hasExerciseModifierConflict(normalizeExerciseText(query), candidate)).toBe(false);
   });
@@ -62,6 +85,19 @@ it('publishes the optional nullable variant name in the MCP workout plan schema'
     properties: { days: { items: { properties: { planned_exercises: { items: { properties: {
       variant_name: { anyOf: [{ type: 'string', minLength: 1, maxLength: 120 }, { type: 'null' }] },
     } } } } } } },
+  });
+});
+
+it('publishes distinct optional, swap, unilateral and deload prescriptions in the MCP schema', () => {
+  expect(getToolDescriptor('training_program_manage')?.inputSchema).toMatchObject({
+    properties: { days: { items: { properties: {
+      is_deload: { type: 'boolean' },
+      planned_exercises: { items: { properties: {
+        optional: { type: 'boolean' }, alternatives: { type: 'array' }, is_unilateral: { type: 'boolean' },
+        progression_rule: { properties: { type: { enum: ['double_progression', 'linear_load', 'rpe_cap', 'manual'] } } },
+        resolution_mode: { enum: ['require_match', 'preserve_unresolved'] },
+      } } },
+    } } } },
   });
 });
 

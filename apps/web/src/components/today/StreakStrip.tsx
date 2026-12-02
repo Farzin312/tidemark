@@ -1,6 +1,9 @@
+'use client';
+
 import type { ReactNode } from 'react';
 import type { StreakDayDto, StreaksSummaryDto } from '../../lib/client/api';
 import { fmt, fmtDate, weekdayShort } from '../../lib/client/format';
+import { energyValue, useUnits, type Units } from '../../lib/client/units';
 import { cx, Meter } from '../ui/kit';
 
 /**
@@ -22,6 +25,7 @@ export function StreakStrip({
   onPick: (date: string) => void;
   className?: string;
 }) {
+  const units = useUnits();
   const s = streaks;
   const days = [...(s.last_7_days ?? [])].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
   const streak = s.logging_streak_days;
@@ -39,7 +43,7 @@ export function StreakStrip({
             </p>
           ) : (
             <p className="mt-1 flex items-baseline gap-2">
-              <span className="num text-[34px] font-semibold leading-none tracking-[-0.04em] text-ink">{fmt(streak)}</span>
+              <span className="num num-display text-[34px] font-semibold leading-none text-ink">{fmt(streak)}</span>
               <span className="text-[15px] font-medium text-ink-2">day streak</span>
             </p>
           )}
@@ -55,9 +59,9 @@ export function StreakStrip({
         </div>
 
         {days.length > 0 ? (
-          <ol className="flex gap-1" aria-label="Last 7 days">
+          <ol className="flex gap-0.5 md:gap-1" aria-label="Last 7 days">
             {days.map((d, i) => (
-              <DayDot key={d.date} day={d} isToday={d.date === today} isSelected={d.date === selected} align={i < 2 ? 'left' : i > days.length - 3 ? 'right' : undefined} onPick={onPick} />
+              <DayDot key={d.date} day={d} isToday={d.date === today} isSelected={d.date === selected} align={i < 2 ? 'left' : i > days.length - 3 ? 'right' : undefined} units={units} onPick={onPick} />
             ))}
           </ol>
         ) : null}
@@ -102,16 +106,17 @@ function Stat({ label, note, meter, children }: { label: string; note: string; m
   );
 }
 
-function dayTip(d: StreakDayDto): string {
+function dayTip(d: StreakDayDto, units: Units): string {
   const what = [d.has_meal ? 'Meals' : null, d.has_workout ? 'Workout' : null, d.has_cardio ? 'Cardio' : null, d.has_weigh_in ? 'Weigh-in' : null].filter(Boolean);
   if (what.length === 0 && !d.active) return 'Nothing logged';
-  const numbers = [d.kcal !== null ? `${fmt(d.kcal)} kcal` : null, d.protein_g !== null ? `${fmt(d.protein_g)} g protein` : null].filter(Boolean);
+  const energy = energyValue(d.kcal, units);
+  const numbers = [energy !== null ? `${fmt(energy)} ${units.energy_unit}` : null, d.protein_g !== null ? `${fmt(d.protein_g)} g protein` : null].filter(Boolean);
   return [...(what.length > 0 ? what : ['Logged']), ...numbers].join(' · ');
 }
 
 /** One day: accent ring = something logged, gold core = trained, cobalt pip = weighed in. Shape, not hue alone. */
-function DayDot({ day, isToday, isSelected, align, onPick }: { day: StreakDayDto; isToday: boolean; isSelected: boolean; align?: 'left' | 'right'; onPick: (date: string) => void }) {
-  const tip = dayTip(day);
+function DayDot({ day, isToday, isSelected, align, units, onPick }: { day: StreakDayDto; isToday: boolean; isSelected: boolean; align?: 'left' | 'right'; units: Units; onPick: (date: string) => void }) {
+  const tip = dayTip(day, units);
   const trained = day.has_workout || day.has_cardio;
   return (
     <li className="flex flex-col items-center">
@@ -122,7 +127,7 @@ function DayDot({ day, isToday, isSelected, align, onPick }: { day: StreakDayDto
         aria-current={isSelected ? 'date' : undefined}
         data-tip={tip}
         data-tip-align={align}
-        className="grid h-9 w-9 place-items-center rounded-full outline-offset-2 transition-transform duration-150 active:scale-95"
+        className="grid h-11 w-11 place-items-center rounded-full outline-offset-2 transition-transform duration-150 active:scale-95 md:h-9 md:w-9"
       >
         <svg viewBox="0 0 36 36" className="h-9 w-9" aria-hidden>
           <circle cx={18} cy={18} r={12} fill="none" stroke={day.active ? 'var(--accent)' : 'var(--line-strong)'} strokeWidth={day.active ? 3 : 1.5} strokeDasharray={day.active ? undefined : '2 3.5'} />

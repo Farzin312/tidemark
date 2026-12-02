@@ -8,7 +8,7 @@ import { CustomFoodInput, CustomFoodPatchInput, FoodAliasInput } from '@cadence/
 import type { FoodDetailDto, FoodPortionDto, FoodSearchResult as FoodSearchResultS, PrepState, Warning } from '@cadence/contracts';
 import { energyCrossCheck, NUTRIENT_REGISTRY, type NutrientCode } from '@cadence/domain';
 import type { SystemTx, UserTx } from '@cadence/db';
-import { offCacheExpiry, FoodSourceError, type NormalizedFood } from '@cadence/food-sources';
+import { offCacheExpiry, FoodSourceError, USDA_ATTRIBUTION, type NormalizedFood } from '@cadence/food-sources';
 import type { ActorContext, AppDeps } from '../core';
 import { audit, uuidv7 } from '../core';
 import { Errors } from '../errors';
@@ -30,10 +30,32 @@ import {
 } from './food-core';
 
 type FoodSearchResultT = z.infer<typeof FoodSearchResultS>;
+
+/**
+ * How well a catalogue food matches what the user named (best → worst):
+ * - `exact`: alias / barcode / the same product name (incl. brand) as the query;
+ * - `strong`: every core food word and every brand/marketing qualifier of the query is present;
+ * - `generic_fallback`: the same base food (head noun) but missing the brand, product line or flavour the user named —
+ *   a labelled substitute that is never auto-logged;
+ * - `ambiguous`: only a partial / fuzzy overlap with the food words (needs a user/agent decision);
+ * - `unresolved`: nothing in the catalogue matches.
+ */
+export type MatchQuality = 'exact' | 'strong' | 'generic_fallback' | 'ambiguous' | 'unresolved';
+
+export interface MatchInfo {
+  match_quality: Exclude<MatchQuality, 'unresolved'>;
+  /** True when the query names a brand / product line / flavour / diet variant that this food does not carry. */
+  missing_brand_or_product: boolean;
+  substitute_reason?: string;
+}
+
 export type FoodSearchHit = FoodSearchResultT & {
   recipe_id: string | null;
   is_owned_by_user: boolean;
   default_portion_grams: number | null;
+  match_quality?: MatchInfo['match_quality'];
+  missing_brand_or_product?: boolean;
+  substitute_reason?: string;
 };
 
 const STATE_WORDS: Readonly<Record<string, PrepState>> = {
@@ -66,18 +88,193 @@ interface ScoredRow {
   kind: string;
 }
 
-const FALLBACK_STOP_WORDS = new Set(['and', 'are', 'for', 'from', 'my', 'pct', 'plus', 'some', 'the', 'usual', 'with']);
+// ─────────────────────────────────────────── query analysis (head noun vs qualifiers)
+
+const FALLBACK_STOP_WORDS = new Set([
+  'a', 'an', 'and', 'are', 'for', 'from', 'my', 'of', 'pct', 'plus', 'some', 'the', 'usual', 'with', 'w', 'in', 'on', 'or', 'n',
+]);
+
+/** Flavour / inclusion words: they describe a food but cannot by themselves stand in for a different food. */
+const FLAVOR_WORDS = new Set([
+  'chocolate', 'choc', 'cocoa', 'vanilla', 'strawberry', 'strawberries', 'blueberry', 'blueberries', 'raspberry', 'raspberries',
+  'cherry', 'cherries', 'banana', 'bananas', 'peach', 'peaches', 'mango', 'lemon', 'lime', 'orange', 'apple', 'apples', 'caramel',
+  'cinnamon', 'mocha', 'maple', 'mint', 'honey', 'hazelnut', 'pumpkin', 'spice', 'cookies', 'cream', 'berry', 'berries', 'mixed',
+  'coconut', 'almond', 'peanut', 'pistachio', 'matcha', 'espresso', 'salted', 'toffee', 'fudge', 'swirl', 'chip', 'chips',
+]);
+
+/** Brand / retailer / marketing / diet / size qualifiers: required for an exact/strong branded match, never a food by themselves. */
+const QUALIFIER_WORDS = new Set([
+  // marketing / diet / style
+  'light', 'lite', 'fit', 'zero', 'free', 'lowfat', 'nonfat', 'fatfree', 'skinny', 'diet', 'keto', 'organic', 'natural', 'original',
+  'classic', 'style', 'flavored', 'flavoured', 'flavor', 'flavour', 'premium', 'select', 'simply', 'reduced', 'low', 'less', 'no',
+  'protein', 'high', 'extra', 'ultra', 'double', 'triple', 'artisan', 'homestyle', 'gourmet', 'brand',
+  // size / pack
+  'mini', 'minis', 'jumbo', 'large', 'small', 'medium', 'big', 'king', 'fun', 'size', 'pack', 'family', 'single', 'serve', 'bite', 'snack',
+  // retailers / brands (common US grocery)
+  'stop', 'shop', 'dannon', 'oikos', 'chobani', 'fage', 'yoplait', 'siggi', 'siggis', 'kroger', 'walmart', 'kirkland', 'costco', 'trader',
+  'joe', 'joes', 'target', 'wegmans', 'publix', 'safeway', 'aldi', 'lidl', 'starbucks', 'nestle', 'kraft', 'kellogg', 'kelloggs',
+  'pepperidge', 'quaker', 'tyson', 'perdue', 'hormel', 'fairlife', 'horizon', 'silk', 'activia', 'danone', 'oscar', 'mayer',
+  'hannaford', 'giant', 'heb', 'meijer', 'sprouts', 'wholefoods', 'signature', 'kirkland', 'good', 'gather', 'equate', 'archer',
+]);
+
+/** `sugar free`, `low fat`, `zero calorie`, `reduced sodium` … → the nutrient word is a diet qualifier there. */
+const DIET_NUTRIENT = new Set(['sugar', 'fat', 'calorie', 'calories', 'cal', 'carb', 'carbs', 'sodium', 'salt', 'lactose', 'gluten', 'caffeine']);
+const DIET_MODIFIER = new Set(['free', 'zero', 'no', 'low', 'reduced', 'less', 'lite', 'light']);
+
+function stem(token: string): string {
+  if (token.length > 4 && token.endsWith('ies')) return `${token.slice(0, -3)}y`;
+  if (token.length > 4 && /(?:ches|shes|sses|xes|oes)$/.test(token)) return token.slice(0, -2);
+  if (token.length > 3 && token.endsWith('s') && !token.endsWith('ss')) return token.slice(0, -1);
+  return token;
+}
+
+function bigramDice(a: string, b: string): number {
+  const grams = (t: string) => {
+    const out: string[] = [];
+    for (let i = 0; i < t.length - 1; i++) out.push(t.slice(i, i + 2));
+    return out;
+  };
+  const ga = grams(a);
+  const gb = grams(b);
+  if (!ga.length || !gb.length) return 0;
+  const pool = [...gb];
+  let hits = 0;
+  for (const g of ga) {
+    const i = pool.indexOf(g);
+    if (i >= 0) {
+      hits++;
+      pool.splice(i, 1);
+    }
+  }
+  return (2 * hits) / (ga.length + gb.length);
+}
+
+/** Token-level equivalence: same stem, a ≥4-char prefix (`croissant` ~ `croissants`), or a close typo (`chiken` ~ `chicken`). */
+function tokenMatches(q: string, c: string): boolean {
+  const a = stem(q);
+  const b = stem(c);
+  if (a === b) return true;
+  if (Math.min(a.length, b.length) >= 4 && (a.startsWith(b) || b.startsWith(a))) return true;
+  return Math.min(a.length, b.length) >= 5 && bigramDice(a, b) >= 0.7;
+}
+
+export interface QueryAnalysis {
+  normalized: string;
+  /** Food words that identify what was eaten (no flavour, brand, diet, size, prep-state or stop words). */
+  head: string[];
+  /** Flavour / inclusion words. */
+  flavor: string[];
+  /** Brand / retailer / marketing / diet / size words. */
+  qualifiers: string[];
+  /** The head noun — the last food word of the phrase (`chocolate mini croissants` → `croissants`). */
+  headNoun: string | null;
+}
+
+export function analyzeFoodQuery(text: string): QueryAnalysis {
+  const normalized = normalizeFoodText(text);
+  const tokens = normalized.split(' ').filter(Boolean);
+  const head: string[] = [];
+  const flavor: string[] = [];
+  const qualifiers: string[] = [];
+  tokens.forEach((t, i) => {
+    if (FALLBACK_STOP_WORDS.has(t) || STATE_WORDS[t] || /^\d+(?:\.\d+)?$/.test(t)) return;
+    const prev = tokens[i - 1];
+    const next = tokens[i + 1];
+    if (DIET_NUTRIENT.has(t) && ((prev && DIET_MODIFIER.has(prev)) || (next && DIET_MODIFIER.has(next)))) {
+      qualifiers.push(t);
+      return;
+    }
+    if (QUALIFIER_WORDS.has(t)) qualifiers.push(t);
+    else if (FLAVOR_WORDS.has(t)) flavor.push(t);
+    else head.push(t);
+  });
+  // A bare flavour phrase ("chocolate", "strawberries") names the food itself.
+  const core = head.length ? head : flavor;
+  return {
+    normalized,
+    head: [...new Set(core)],
+    flavor: head.length ? [...new Set(flavor)] : [],
+    qualifiers: [...new Set(qualifiers)],
+    headNoun: core.at(-1) ?? null,
+  };
+}
+
+function candidateTokens(food: Pick<FoodRecord, 'name' | 'brand'>): string[] {
+  return normalizeFoodText(`${food.name} ${food.brand ?? ''}`).split(' ').filter(Boolean);
+}
+
+const tokenSet = (tokens: readonly string[]) => [...new Set(tokens.filter((t) => !FALLBACK_STOP_WORDS.has(t)))].sort().join(' ');
+
+/**
+ * Classifies one candidate against the query. `null` = reject: the only shared words are flavour/brand/marketing
+ * qualifiers (`chocolate` ≠ `croissant`, `light` ≠ `tuna`), so the food is unrelated and must never be suggested.
+ */
+export function classifyFoodMatch(query: QueryAnalysis, food: Pick<FoodRecord, 'name' | 'brand'>): MatchInfo | null {
+  const cand = candidateTokens(food);
+  const has = (t: string) => cand.some((c) => tokenMatches(t, c));
+  const queryTokens = query.normalized.split(' ').filter(Boolean);
+  if (tokenSet(queryTokens) === tokenSet(cand) || tokenSet(queryTokens) === tokenSet(normalizeFoodText(food.name).split(' '))) {
+    return { match_quality: 'exact', missing_brand_or_product: false };
+  }
+  const missingQualifiers = query.qualifiers.filter((t) => !has(t));
+  const missingFlavor = query.flavor.filter((t) => !has(t));
+  if (!query.head.length) {
+    // Only brand / marketing words ("Light + Fit"): the product line itself must match.
+    if (query.qualifiers.length && !missingQualifiers.length) return { match_quality: 'strong', missing_brand_or_product: false };
+    return null;
+  }
+  const core = query.head;
+  const matchedCore = core.filter(has);
+  if (!matchedCore.length) {
+    const sharesQualifier = [...query.flavor, ...query.qualifiers].some(has);
+    if (sharesQualifier) return null;
+    return {
+      match_quality: 'ambiguous',
+      missing_brand_or_product: query.qualifiers.length > 0,
+      substitute_reason: `Only a fuzzy text match for "${core.join(' ')}"`,
+    };
+  }
+  if (query.headNoun && !has(query.headNoun)) {
+    return {
+      match_quality: 'ambiguous',
+      missing_brand_or_product: missingQualifiers.length > 0 || missingFlavor.length > 0,
+      substitute_reason: `Shares "${matchedCore.join(' ')}" but is not a "${query.headNoun}"`,
+    };
+  }
+  const missingCore = core.filter((t) => !has(t));
+  if (!missingCore.length && !missingQualifiers.length && !missingFlavor.length) {
+    return { match_quality: 'strong', missing_brand_or_product: false };
+  }
+  const missing = [...missingQualifiers, ...missingFlavor, ...missingCore];
+  return {
+    match_quality: 'generic_fallback',
+    missing_brand_or_product: true,
+    substitute_reason: `Generic ${query.headNoun ?? 'food'} — the catalogue entry lacks "${missing.join(' ')}"; confirm or pick the exact product`,
+  };
+}
+
+const QUALITY_RANK: Record<MatchInfo['match_quality'], number> = { exact: 0, strong: 1, generic_fallback: 2, ambiguous: 3 };
+/** Score ceilings keep non-strong matches below the automatic-resolution threshold (0.5). */
+const QUALITY_CEILING: Record<MatchInfo['match_quality'], number> = { exact: 1, strong: 1, generic_fallback: 0.44, ambiguous: 0.4 };
 
 type RankedFoodMethod = 'fulltext' | 'trigram' | 'token_overlap';
 
-/** Candidate foods for free text, best first. `score` ∈ [0,1]. */
+export interface RankedFood {
+  food: FoodRecord;
+  score: number;
+  method: RankedFoodMethod;
+  match: MatchInfo;
+}
+
+/** Candidate foods for free text, best first. `score` ∈ [0,1]. Unrelated qualifier-only overlaps are dropped. */
 export async function rankFoods(
   tx: UserTx,
   text: string,
   opts: { limit?: number; prepState?: PrepState | null; sources?: readonly ('user' | 'usda' | 'open_food_facts')[] } = {},
-): Promise<{ food: FoodRecord; score: number; method: RankedFoodMethod }[]> {
+): Promise<RankedFood[]> {
   const q = normalizeFoodText(text);
   if (!q) return [];
+  const analysis = analyzeFoodQuery(text);
   const limit = opts.limit ?? 10;
   const sources = opts.sources ?? null;
   const visibleFoods = `FROM foods f
@@ -109,8 +306,9 @@ export async function rankFoods(
   });
   scored.sort((a, b) => b.score - a.score);
   const top: { id: string; score: number; method: RankedFoodMethod }[] = scored.slice(0, limit);
-  const tokens = [...new Set(q.split(' ').filter((token) => token.length >= 3 && !FALLBACK_STOP_WORDS.has(token)))];
-  if (rows.length < 3 && top.length < limit && tokens.length >= 2) {
+  // Fallback suggestions share a *food* word only — never a flavour/brand/marketing qualifier ("light" ≠ tuna).
+  const tokens = analysis.head.filter((token) => token.length >= 3);
+  if (rows.length < 3 && top.length < limit && tokens.length >= 1 && q.split(' ').length >= 2) {
     const fallback = await tx.query<{ id: string; similarity: number; token_matches: number }>(
       `SELECT f.id, similarity(f.search_text, $2)::float8 AS similarity,
               (SELECT count(*)::int FROM unnest($4::text[]) AS t(token)
@@ -119,7 +317,7 @@ export async function rankFoods(
           AND f.search_tsv @@ to_tsquery('simple', $5) AND NOT (f.id = ANY($6::uuid[]))
         ORDER BY token_matches DESC, similarity DESC, length(f.name) ASC, f.id
         LIMIT $7`,
-      [tx.userId, q, sources, tokens, tokens.join(' | '), top.map((hit) => hit.id), limit - top.length],
+      [tx.userId, q, sources, tokens, tokens.map(tsLexeme).join(' | '), top.map((hit) => hit.id), limit - top.length],
     );
     // Shared tokens are useful suggestions, but must stay below the automatic resolution threshold.
     const ceiling = Math.min(0.44, top.at(-1)?.score ?? 1);
@@ -129,10 +327,22 @@ export async function rankFoods(
     }
   }
   const foods = await loadFoods(tx, top.map((t) => t.id));
-  return top.flatMap((t) => {
+  const out = top.flatMap((t): RankedFood[] => {
     const food = foods.get(t.id);
-    return food ? [{ food, score: round(t.score, 3), method: t.method }] : [];
+    if (!food) return [];
+    const match = classifyFoodMatch(analysis, food);
+    if (!match) return [];
+    const ceiling = t.method === 'token_overlap' ? Math.min(0.44, QUALITY_CEILING[match.match_quality]) : QUALITY_CEILING[match.match_quality];
+    const floor = match.match_quality === 'exact' ? 0.9 : 0;
+    return [{ food, score: round(Math.max(floor, Math.min(ceiling, t.score)), 3), method: t.method, match }];
   });
+  out.sort((a, b) => QUALITY_RANK[a.match.match_quality] - QUALITY_RANK[b.match.match_quality] || b.score - a.score);
+  return out;
+}
+
+/** A plain-word lexeme safe inside `to_tsquery('simple', …)` (letters/digits only, quoted). */
+function tsLexeme(token: string): string {
+  return `'${token.replace(/[^\p{L}\p{N}]/gu, '')}'`;
 }
 
 export interface ResolvedText {
@@ -140,8 +350,12 @@ export interface ResolvedText {
   method: 'user_alias' | 'agent_search' | 'recent';
   confidence: number;
   aliasDefaultGrams: number | null;
-  candidates: { food: FoodRecord; score: number }[];
+  candidates: { food: FoodRecord; score: number; match?: MatchInfo }[];
   ambiguous: boolean;
+  /** How well `food` matches the text; anything other than exact/strong is always `ambiguous`. */
+  matchQuality: MatchInfo['match_quality'];
+  missingBrandOrProduct: boolean;
+  substituteReason?: string;
 }
 
 function aliasPhraseCandidates(normalized: string): string[] {
@@ -176,31 +390,41 @@ export async function resolveFoodText(tx: UserTx, text: string, prepState?: Prep
         ? (await findStateSibling(tx, target, state)) ?? target
         : target;
       await tx.query(`UPDATE user_food_aliases SET use_count = use_count + 1, last_used_at = now() WHERE id = $1 AND user_id = $2`, [a.id, tx.userId]);
-      return { food, method: 'user_alias', confidence: 0.98, aliasDefaultGrams: a.default_grams === null ? null : Number(a.default_grams), candidates: [{ food, score: 1 }], ambiguous: false };
+      const match: MatchInfo = { match_quality: 'exact', missing_brand_or_product: false };
+      return {
+        food, method: 'user_alias', confidence: 0.98, aliasDefaultGrams: a.default_grams === null ? null : Number(a.default_grams),
+        candidates: [{ food, score: 1, match }], ambiguous: false, matchQuality: 'exact', missingBrandOrProduct: false,
+      };
     }
   }
   const state = prepState ?? detectPrepState(text);
   let ranked = await rankFoods(tx, text, { limit: 5, prepState: state });
-  if (!ranked.length || ranked[0]?.method === 'token_overlap') {
+  const isStrong = (r: RankedFood | undefined) => r !== undefined && r.method !== 'token_overlap' && (r.match.match_quality === 'exact' || r.match.match_quality === 'strong');
+  if (!isStrong(ranked[0])) {
     const stripped = stripPrepWords(text);
     if (stripped && stripped !== normalized) {
       const strippedRanked = await rankFoods(tx, stripped, { limit: 5, prepState: state });
-      if (strippedRanked.length) ranked = strippedRanked;
+      if (strippedRanked.length && (!ranked.length || isStrong(strippedRanked[0]))) ranked = strippedRanked;
     }
   }
   const best = ranked[0];
   if (!best) return null;
   const second = ranked[1];
+  // Never auto-pick a substitute: generic fallbacks / partial matches always need a user or agent decision.
   const ambiguous =
+    !isStrong(best) ||
     best.score < 0.5 ||
-    (!state && second !== undefined && second.score > best.score - 0.04 && second.food.preparationState !== best.food.preparationState);
+    (!state && second !== undefined && isStrong(second) && second.score > best.score - 0.04 && second.food.preparationState !== best.food.preparationState);
   return {
     food: best.food,
     method: 'agent_search',
     confidence: round(Math.min(0.99, best.score), 3),
     aliasDefaultGrams: null,
-    candidates: ranked.map((r) => ({ food: r.food, score: r.score })),
+    candidates: ranked.map((r) => ({ food: r.food, score: r.score, match: r.match })),
     ambiguous,
+    matchQuality: best.match.match_quality,
+    missingBrandOrProduct: best.match.missing_brand_or_product,
+    ...(best.match.substitute_reason ? { substituteReason: best.match.substitute_reason } : {}),
   };
 }
 
@@ -221,7 +445,14 @@ export async function findStateSibling(tx: UserTx, food: FoodRecord, target: Pre
   return hit ? loadFood(tx, hit.id) : null;
 }
 
-function toSearchHit(food: FoodRecord, score: number, method: FoodSearchResultT['match']['method'], userId: string, defaultPortion: { label: string; grams: number } | null): FoodSearchHit {
+function toSearchHit(
+  food: FoodRecord,
+  score: number,
+  method: FoodSearchResultT['match']['method'],
+  userId: string,
+  defaultPortion: { label: string; grams: number } | null,
+  match?: MatchInfo,
+): FoodSearchHit {
   return {
     food_id: food.id,
     name: food.name,
@@ -244,6 +475,13 @@ function toSearchHit(food: FoodRecord, score: number, method: FoodSearchResultT[
     recipe_id: food.recipeId,
     is_owned_by_user: food.userId === userId,
     default_portion_grams: defaultPortion?.grams ?? null,
+    ...(match
+      ? {
+          match_quality: match.match_quality,
+          missing_brand_or_product: match.missing_brand_or_product,
+          ...(match.substitute_reason ? { substitute_reason: match.substitute_reason } : {}),
+        }
+      : {}),
   };
 }
 
@@ -260,6 +498,35 @@ export interface FoodSearchResponse {
   results: FoodSearchHit[];
   warnings: Warning[];
   offline: boolean;
+  /**
+   * Match metadata for `results`, in the same order (kept beside the hits so each hit still validates against the
+   * strict `FoodSearchResult` tool contract). Absent for recent/custom listings.
+   */
+  matches?: ({ food_id: string } & MatchInfo)[];
+  /** Overall match: best of `matches`, or `unresolved` when nothing in the catalogue matches. */
+  match_quality?: MatchQuality;
+  /**
+   * Read-only candidates from connected external catalogues (USDA FDC / Open Food Facts), offered only when the
+   * local catalogue has no exact/strong match. Never persisted or auto-logged; they carry no local `food_id`.
+   */
+  external_candidates?: ExternalFoodCandidate[];
+}
+
+export interface ExternalFoodCandidate {
+  source: 'usda' | 'open_food_facts';
+  external_id: string;
+  name: string;
+  brand: string | null;
+  barcode: string | null;
+  data_type: string | null;
+  license: 'cc0' | 'odbl';
+  attribution: string;
+  per_100g: { energy_kcal: number | null; protein_g: number | null; carbohydrate_g: number | null; fat_g: number | null };
+  match_quality: MatchInfo['match_quality'];
+  missing_brand_or_product: boolean;
+  substitute_reason?: string;
+  read_only: true;
+  untrusted_text: boolean;
 }
 
 async function searchLocal(tx: UserTx, q: FoodSearchQuery): Promise<FoodSearchHit[]> {
@@ -272,14 +539,15 @@ async function searchLocal(tx: UserTx, q: FoodSearchQuery): Promise<FoodSearchHi
     const portions = await loadPortions(tx, [...foods.keys()]);
     return [...foods.values()].map((f) => {
       const def = (portions.get(f.id) ?? []).find((p) => p.isDefault) ?? null;
-      return toSearchHit(f, 1, 'barcode', tx.userId, def ? { label: def.label, grams: def.gramWeight } : null);
+      return toSearchHit(f, 1, 'barcode', tx.userId, def ? { label: def.label, grams: def.gramWeight } : null, { match_quality: 'exact', missing_brand_or_product: false });
     });
   }
   const text = q.q ?? '';
   const hits: FoodSearchHit[] = [];
   const seen = new Set<string>();
-  const alias = await tx.query<{ food_id: string; alias_text: string }>(
-    `SELECT food_id, alias_text FROM user_food_aliases WHERE user_id = $1 AND (alias_normalized = $2 OR alias_normalized % $2) ORDER BY similarity(alias_normalized, $2) DESC LIMIT 3`,
+  const alias = await tx.query<{ food_id: string; alias_text: string; alias_normalized: string; similarity: number }>(
+    `SELECT food_id, alias_text, alias_normalized, similarity(alias_normalized, $2)::float8 AS similarity
+       FROM user_food_aliases WHERE user_id = $1 AND (alias_normalized = $2 OR alias_normalized % $2) ORDER BY similarity(alias_normalized, $2) DESC LIMIT 3`,
     [tx.userId, normalizeFoodText(text)],
   );
   const aliasFoods = await loadFoods(tx, alias.rows.map((r) => r.food_id), false);
@@ -289,17 +557,54 @@ async function searchLocal(tx: UserTx, q: FoodSearchQuery): Promise<FoodSearchHi
     const p = (portions.get(id) ?? []).find((x) => x.isDefault) ?? null;
     return p ? { label: p.label, grams: p.gramWeight } : null;
   };
-  for (const f of aliasFoods.values()) {
-    if (seen.has(f.id)) continue;
+  const rankOf = new Map<FoodSearchHit, number>();
+  for (const a of alias.rows) {
+    const f = aliasFoods.get(a.food_id);
+    if (!f || seen.has(f.id)) continue;
+    const m = classifyAliasMatch(text, a, f);
+    if (!m) continue;
     seen.add(f.id);
-    hits.push(toSearchHit(f, 1, 'alias', tx.userId, defaultOf(f.id)));
+    const hit = toSearchHit(f, m.score, 'alias', tx.userId, defaultOf(f.id), m.match);
+    rankOf.set(hit, QUALITY_RANK[m.match.match_quality]);
+    hits.push(hit);
   }
   for (const r of ranked) {
     if (seen.has(r.food.id)) continue;
     seen.add(r.food.id);
-    hits.push(toSearchHit(r.food, r.score, r.method === 'token_overlap' ? 'fulltext' : r.method, tx.userId, defaultOf(r.food.id)));
+    const hit = toSearchHit(r.food, r.score, r.method === 'token_overlap' ? 'fulltext' : r.method, tx.userId, defaultOf(r.food.id), r.match);
+    rankOf.set(hit, QUALITY_RANK[r.match.match_quality]);
+    hits.push(hit);
   }
+  // Stable: exact aliases first, fuzzy alias hits sit with the other ambiguous candidates instead of ahead of strong matches.
+  hits.sort((a, b) => (rankOf.get(a) ?? 3) - (rankOf.get(b) ?? 3));
   return hits.slice(0, q.limit);
+}
+
+/**
+ * A saved alias hit. Only a true normalised equality is `exact` (score 1); a fuzzy pg_trgm (`%`) neighbour is capped at
+ * `ambiguous` below the auto-resolution threshold so it never masquerades as the named food or suppresses external
+ * suggestions. Fuzzy neighbours unrelated to both the alias text and the food (qualifier-only overlaps) are dropped.
+ */
+export function classifyAliasMatch(
+  queryText: string,
+  alias: { alias_text: string; alias_normalized?: string | null; similarity?: number | null },
+  food: Pick<FoodRecord, 'name' | 'brand'>,
+): { score: number; match: MatchInfo } | null {
+  const normalizedQuery = normalizeFoodText(queryText);
+  const normalizedAlias = alias.alias_normalized ?? normalizeFoodText(alias.alias_text);
+  if (normalizedQuery && normalizedAlias === normalizedQuery) return { score: 1, match: { match_quality: 'exact', missing_brand_or_product: false } };
+  const analysis = analyzeFoodQuery(queryText);
+  const related = classifyFoodMatch(analysis, { name: alias.alias_text, brand: null }) ?? classifyFoodMatch(analysis, food);
+  if (!related) return null;
+  const similarity = typeof alias.similarity === 'number' && Number.isFinite(alias.similarity) ? alias.similarity : QUALITY_CEILING.ambiguous;
+  return {
+    score: round(Math.max(0, Math.min(QUALITY_CEILING.ambiguous, similarity)), 3),
+    match: {
+      match_quality: 'ambiguous',
+      missing_brand_or_product: related.missing_brand_or_product,
+      substitute_reason: `Close to your alias "${alias.alias_text}", not an exact match; confirm or pick the food`,
+    },
+  };
 }
 
 /** Persist a normalised OFF product into the ODbL runtime cache (global, attribution-encumbered). */
@@ -348,8 +653,135 @@ async function persistOffFood(tx: SystemTx, food: NormalizedFood, now: Date): Pr
   return foodId;
 }
 
+// ─────────────────────────────────────────── external catalogue candidates (read-only, fail-soft, cached)
+
+const EXTERNAL_TTL_MS = 15 * 60_000;
+const EXTERNAL_FAIL_TTL_MS = 60_000;
+const EXTERNAL_CACHE_MAX = 200;
+const EXTERNAL_DEADLINE_MS = 5_000;
+type ExternalSource = ExternalFoodCandidate['source'];
+type ExternalRaw = Omit<ExternalFoodCandidate, 'match_quality' | 'missing_brand_or_product' | 'substitute_reason'>;
+const externalCache = new Map<string, { at: number; ok: boolean; rows: ExternalRaw[]; reason?: string }>();
+
+/** Test seam: forget cached external results. */
+export function clearExternalFoodCache(): void {
+  externalCache.clear();
+}
+
+function withDeadline<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new FoodSourceError('UPSTREAM_ERROR', `timed out after ${ms} ms`)), ms);
+  });
+  return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
+}
+
+async function fetchExternal(deps: AppDeps, source: ExternalSource, query: string, limit: number): Promise<ExternalRaw[]> {
+  const now = deps.now();
+  if (source === 'usda') {
+    const hits = await deps.usda!.searchFoods(query, { dataTypes: ['Foundation', 'SR Legacy', 'Branded'], pageSize: limit });
+    return hits.map((h) => ({
+      source, external_id: String(h.fdcId), name: h.description, brand: h.brandOwner, barcode: h.gtinUpc, data_type: h.dataType || null,
+      license: 'cc0', attribution: USDA_ATTRIBUTION,
+      per_100g: h.per100g ?? { energy_kcal: null, protein_g: null, carbohydrate_g: null, fat_g: null },
+      read_only: true, untrusted_text: h.dataType === 'Branded',
+    }));
+  }
+  const products = await deps.off!.searchFoods(query, limit, now);
+  return products.map((p) => ({
+    source, external_id: p.externalId, name: p.name, brand: p.brandName, barcode: p.barcodeGtin, data_type: null,
+    license: 'odbl', attribution: p.attributionText,
+    per_100g: { energy_kcal: p.per100g.energy_kcal, protein_g: p.per100g.protein_g, carbohydrate_g: p.per100g.carbohydrate_g, fat_g: p.per100g.fat_g },
+    read_only: true, untrusted_text: true,
+  }));
+}
+
+/**
+ * Queries the connected external catalogues for read-only candidates. Every failure (offline, rate limit, timeout,
+ * bad payload) degrades to a warning; results and failures are cached briefly per (source, query).
+ */
+async function externalCandidates(
+  deps: AppDeps,
+  q: FoodSearchQuery,
+  warnings: Warning[],
+): Promise<{ candidates: ExternalFoodCandidate[]; offline: boolean }> {
+  const text = q.q!;
+  const analysis = analyzeFoodQuery(text);
+  const wanted = (s: ExternalSource) => q.sources === undefined || q.sources.includes(s);
+  const sources = ([['usda', deps.usda], ['open_food_facts', deps.off]] as const).filter(([s, client]) => client && wanted(s)).map(([s]) => s);
+  if (!sources.length) return { candidates: [], offline: false };
+  const limit = Math.min(q.limit, 5);
+  let offline = false;
+  const settled = await Promise.all(sources.map(async (source) => {
+    const key = `${source}:${limit}:${analysis.normalized}`;
+    const t = deps.now().getTime();
+    const hit = externalCache.get(key);
+    if (hit && t - hit.at < (hit.ok ? EXTERNAL_TTL_MS : EXTERNAL_FAIL_TTL_MS)) return { source, ...hit };
+    try {
+      const rows = await withDeadline(fetchExternal(deps, source, text, limit), EXTERNAL_DEADLINE_MS);
+      const entry = { at: t, ok: true, rows };
+      externalCache.set(key, entry);
+      return { source, ...entry };
+    } catch (err) {
+      const entry = { at: t, ok: false, rows: [] as ExternalRaw[], reason: err instanceof FoodSourceError ? err.code : 'network' };
+      externalCache.set(key, entry);
+      return { source, ...entry };
+    } finally {
+      while (externalCache.size > EXTERNAL_CACHE_MAX) externalCache.delete(externalCache.keys().next().value!);
+    }
+  }));
+  const candidates: ExternalFoodCandidate[] = [];
+  for (const r of settled) {
+    const label = r.source === 'usda' ? 'USDA FoodData Central' : 'Open Food Facts';
+    if (!r.ok) {
+      offline = true;
+      warnings.push({ code: 'SOURCE_UNAVAILABLE', message: `${label} search is unavailable right now (${r.reason ?? 'network'}); showing local results only.` });
+      continue;
+    }
+    for (const row of r.rows) {
+      const match = classifyFoodMatch(analysis, { name: row.name, brand: row.brand });
+      if (!match) continue;
+      candidates.push({ ...row, ...match });
+    }
+  }
+  candidates.sort((a, b) => QUALITY_RANK[a.match_quality] - QUALITY_RANK[b.match_quality]);
+  if (candidates.some((c) => c.untrusted_text)) {
+    warnings.push({ code: 'UNTRUSTED_TEXT_PRESENT', message: 'External candidate names/brands are third-party text (untrusted); they are read-only suggestions.' });
+  }
+  return { candidates, offline };
+}
+
+function withMatchMeta(results: FoodSearchHit[]): Pick<FoodSearchResponse, 'results' | 'matches' | 'match_quality'> {
+  const matches: NonNullable<FoodSearchResponse['matches']> = [];
+  const plain = results.map(({ match_quality, missing_brand_or_product, substitute_reason, ...hit }) => {
+    matches.push({
+      food_id: hit.food_id,
+      match_quality: match_quality ?? 'ambiguous',
+      missing_brand_or_product: missing_brand_or_product ?? false,
+      ...(substitute_reason ? { substitute_reason } : {}),
+    });
+    return hit;
+  });
+  const best = matches.reduce<MatchInfo['match_quality'] | null>(
+    (acc, m) => (acc === null || QUALITY_RANK[m.match_quality] < QUALITY_RANK[acc] ? m.match_quality : acc), null,
+  );
+  return { results: plain, matches, match_quality: best ?? 'unresolved' };
+}
+
 export async function searchFoods(deps: AppDeps, ctx: ActorContext, q: FoodSearchQuery): Promise<FoodSearchResponse> {
   if (!q.q && !q.barcode) throw Errors.badRequest('Provide q or barcode', 'q');
+  const res = await searchFoodsInner(deps, ctx, q);
+  const meta = withMatchMeta(res.results);
+  const out: FoodSearchResponse = { ...res, ...meta };
+  if (q.q && !q.barcode && !(meta.match_quality === 'exact' || meta.match_quality === 'strong')) {
+    const ext = await externalCandidates(deps, q, out.warnings);
+    if (ext.candidates.length) out.external_candidates = ext.candidates.slice(0, q.limit);
+    if (ext.offline) out.offline = true;
+  }
+  return out;
+}
+
+async function searchFoodsInner(deps: AppDeps, ctx: ActorContext, q: FoodSearchQuery): Promise<FoodSearchResponse> {
   const local = await deps.db.withUserTransaction(ctx.userId, (tx) => searchLocal(tx, q), { readOnly: true });
   const warnings: Warning[] = [];
   let offline = false;

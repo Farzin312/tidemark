@@ -3,26 +3,27 @@
 import { ClipboardPaste, Loader2, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { api, isQueued, notifyDataChanged, runUndo, type UndoAction } from '../../lib/client/api';
+import { useUnits, displayToKg, kgToDisplay, displayToCm, cmToDisplay, type Units, type BodyWeightUnit, type LengthUnit } from '../../lib/client/units';
 import { addDays, fmtDate, fmtTrim, localDate, toNumber } from '../../lib/client/format';
 import type { QuickAction } from '../../lib/client/quicklog';
 import { AiPrefill } from '../coach/QuickLogBar';
 import { useToast } from '../ui/Toast';
-import { cx, InlineError, Segmented } from '../ui/kit';
+import { cx, InlineError } from '../ui/kit';
 
 type ColKey = 'weight' | 'waist' | 'fat' | 'rhr';
-type Units = 'metric' | 'imperial';
+type InputUnits = Pick<Units, 'body_weight_unit' | 'length_unit'>;
 
 interface Col {
   key: ColKey;
   metric: string;
   label: string;
-  unit: (u: Units) => string;
-  range: (u: Units) => [number, number];
+  unit: (u: InputUnits) => string;
+  range: (u: InputUnits) => [number, number];
 }
 
 const COLS: Col[] = [
-  { key: 'weight', metric: 'body_weight', label: 'Weight', unit: (u) => (u === 'metric' ? 'kg' : 'lb'), range: (u) => (u === 'metric' ? [20, 400] : [44, 880]) },
-  { key: 'waist', metric: 'waist', label: 'Waist', unit: (u) => (u === 'metric' ? 'cm' : 'in'), range: (u) => (u === 'metric' ? [30, 250] : [12, 100]) },
+  { key: 'weight', metric: 'body_weight', label: 'Weight', unit: (u) => u.body_weight_unit, range: (u) => [kgToDisplay(20, u.body_weight_unit), kgToDisplay(400, u.body_weight_unit)] },
+  { key: 'waist', metric: 'waist', label: 'Waist', unit: (u) => u.length_unit, range: (u) => [cmToDisplay(30, u.length_unit), cmToDisplay(250, u.length_unit)] },
   { key: 'fat', metric: 'body_fat_pct', label: 'Body fat', unit: () => 'pct', range: () => [2, 70] },
   { key: 'rhr', metric: 'resting_heart_rate', label: 'Resting HR', unit: () => 'bpm', range: () => [25, 220] },
 ];
@@ -35,7 +36,7 @@ interface RowDraft {
 
 const blank = (date: string): RowDraft => ({ date, cells: { weight: '', waist: '', fat: '', rhr: '' } });
 
-function cellState(col: Col, text: string, units: Units): { value: number | null; bad: boolean } {
+function cellState(col: Col, text: string, units: InputUnits): { value: number | null; bad: boolean } {
   if (text.trim() === '') return { value: null, bad: false };
   const n = toNumber(text);
   const [lo, hi] = col.range(units);
@@ -47,10 +48,11 @@ function cellState(col: Col, text: string, units: Units): { value: number | null
  * Single reading or multi-day backfill: stacked 2×2 cards on <sm (zero horizontal scroll),
  * compact spreadsheet table on sm+.
  */
-export function Backfill({ defaultUnits, onSaved }: { defaultUnits: Units; onSaved?: () => void }) {
+export function Backfill({ onSaved }: { onSaved?: () => void }) {
+  const preferences = useUnits();
   const toast = useToast();
   const today = localDate();
-  const [units, setUnits] = useState<Units>(defaultUnits);
+  const [units, setUnits] = useState<InputUnits>(preferences);
   const [rows, setRows] = useState<RowDraft[]>(() => [blank(localDate())]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -128,26 +130,37 @@ export function Backfill({ defaultUnits, onSaved }: { defaultUnits: Units; onSav
 
   const prefill = (actions: QuickAction[]): boolean => {
     const next = { ...(rows[0] ?? blank(today)).cells };
-    let nextUnits = units;
     let hit = false;
     for (const a of actions) {
       if (a.kind === 'weight') {
-        nextUnits = a.unit === 'lb' ? 'imperial' : 'metric';
-        next.weight = fmtTrim(a.value, 2);
+        next.weight = fmtTrim(kgToDisplay(displayToKg(a.value, a.unit), units.body_weight_unit), 2);
         hit = true;
       } else if (a.kind === 'measure') {
         const col = COLS.find((c) => c.metric === a.metric);
         if (!col) continue;
-        const want = col.unit(nextUnits);
-        const value = a.unit === want ? a.value : a.unit === 'in' && want === 'cm' ? a.value * 2.54 : a.unit === 'cm' && want === 'in' ? a.value / 2.54 : a.value;
+        const want = col.unit(units);
+        const value = (a.unit === 'cm' || a.unit === 'in') && (want === 'cm' || want === 'in')
+          ? cmToDisplay(displayToCm(a.value, a.unit), want)
+          : a.value;
         next[col.key] = fmtTrim(value, 1);
         hit = true;
       }
     }
     if (!hit) return false;
-    setUnits(nextUnits);
     setRows((list) => (list.length === 0 ? [{ date: today, cells: next }] : list.map((r, i) => (i === 0 ? { ...r, cells: next } : r))));
     return true;
+  };
+
+  const changeUnits = (next: InputUnits) => {
+    setRows((list) => list.map((row) => {
+      const cells = { ...row.cells };
+      const weight = toNumber(cells.weight);
+      const waist = toNumber(cells.waist);
+      if (weight !== null && units.body_weight_unit !== next.body_weight_unit) cells.weight = fmtTrim(kgToDisplay(displayToKg(weight, units.body_weight_unit), next.body_weight_unit), 3);
+      if (waist !== null && units.length_unit !== next.length_unit) cells.waist = fmtTrim(cmToDisplay(displayToCm(waist, units.length_unit), next.length_unit), 2);
+      return { ...row, cells };
+    }));
+    setUnits(next);
   };
 
   const applyPaste = () => {
@@ -177,7 +190,7 @@ export function Backfill({ defaultUnits, onSaved }: { defaultUnits: Units; onSav
   return (
     <div>
       <div className="flex flex-wrap items-center gap-2">
-        <AiPrefill example="Weight 77.8kg, waist 81.5cm" onPlan={prefill} />
+        <AiPrefill example={`Weight ${fmtTrim(kgToDisplay(77.8, units.body_weight_unit === 'st' ? 'lb' : units.body_weight_unit), 1)}${units.body_weight_unit === 'st' ? 'lb' : units.body_weight_unit}, waist ${fmtTrim(cmToDisplay(81.5, units.length_unit), 1)}${units.length_unit}`} onPlan={prefill} />
         <button type="button" className="btn btn-sm tactile" onClick={() => addEarlier(1)}>
           <Plus size={13} /> Earlier day
         </button>
@@ -187,24 +200,19 @@ export function Backfill({ defaultUnits, onSaved }: { defaultUnits: Units; onSav
         <button type="button" className="btn btn-sm tactile" aria-expanded={pasteOpen} onClick={() => setPasteOpen((v) => !v)}>
           <ClipboardPaste size={13} /> Paste
         </button>
-        <Segmented
-          className="ml-auto"
-          label="Units"
-          size="sm"
-          value={units}
-          onChange={setUnits}
-          options={[
-            { value: 'metric', label: 'kg · cm' },
-            { value: 'imperial', label: 'lb · in' },
-          ]}
-        />
+        <select className="input input-sm !w-auto" aria-label="Weight unit" value={units.body_weight_unit} onChange={(e) => changeUnits({ ...units, body_weight_unit: e.target.value as BodyWeightUnit })}>
+          {['kg', 'lb', 'st'].map((unit) => <option key={unit}>{unit}</option>)}
+        </select>
+        <select className="input input-sm !w-auto" aria-label="Length unit" value={units.length_unit} onChange={(e) => changeUnits({ ...units, length_unit: e.target.value as LengthUnit })}>
+          {['cm', 'in'].map((unit) => <option key={unit}>{unit}</option>)}
+        </select>
       </div>
 
       {pasteOpen ? (
         <div className="animate-enter mt-3 rounded-xl border border-dashed border-line-strong p-3">
           <label className="block">
-            <span className="label">Date, weight, waist, body fat, resting HR (use “-” to skip)</span>
-            <textarea className="input num min-h-[96px] py-2 text-[13px]" placeholder={`${addDays(today, -2)} 78.4 82.0 - 57\n${addDays(today, -1)} 78.1 - - 58`} value={pasteText} onChange={(e) => setPasteText(e.target.value)} />
+            <span className="label">Date, weight ({units.body_weight_unit}), waist ({units.length_unit}), body fat (%), resting HR (bpm). Use “-” to skip.</span>
+            <textarea className="input num min-h-[96px] py-2 text-[13px]" placeholder={`${addDays(today, -2)} ${fmtTrim(kgToDisplay(78.4, units.body_weight_unit), 2)} ${fmtTrim(cmToDisplay(82, units.length_unit), 1)} - 57\n${addDays(today, -1)} ${fmtTrim(kgToDisplay(78.1, units.body_weight_unit), 2)} - - 58`} value={pasteText} onChange={(e) => setPasteText(e.target.value)} />
           </label>
           <div className="mt-2 flex justify-end gap-2">
             <button type="button" className="btn btn-quiet btn-sm" onClick={() => setPasteOpen(false)}>
@@ -230,13 +238,13 @@ export function Backfill({ defaultUnits, onSaved }: { defaultUnits: Units; onSav
                 <Trash2 size={13} />
               </button>
             </div>
-            <div className="mt-2.5 grid grid-cols-2 gap-2">
+            <div className="mt-2.5 grid grid-cols-2 gap-3">
               {COLS.map((col) => {
                 const s = cellState(col, row.cells[col.key], units);
                 const unitLabel = UNIT_LABEL[col.unit(units)] ?? col.unit(units);
                 return (
                   <label key={col.key} className="block">
-                    <span className="mb-0.5 block text-[10.5px] font-semibold text-ink-3">
+                    <span className="mb-1 block text-[12px] font-semibold text-ink-3">
                       {col.label} <span className="font-normal">({unitLabel})</span>
                     </span>
                     <input
@@ -244,7 +252,7 @@ export function Backfill({ defaultUnits, onSaved }: { defaultUnits: Units; onSav
                       inputMode="decimal"
                       placeholder="—"
                       aria-invalid={s.bad}
-                      title={s.bad ? `Expected ${col.range(units)[0]}–${col.range(units)[1]} ${unitLabel}` : undefined}
+                      title={s.bad ? `Expected ${fmtTrim(col.range(units)[0], 2)}–${fmtTrim(col.range(units)[1], 2)} ${unitLabel}` : undefined}
                       value={row.cells[col.key]}
                       onChange={(e) => setCell(i, col.key, e.target.value)}
                     />
@@ -291,7 +299,7 @@ export function Backfill({ defaultUnits, onSaved }: { defaultUnits: Units; onSav
                         placeholder="—"
                         aria-label={`${col.label} on ${row.date ? fmtDate(row.date) : `row ${i + 1}`}`}
                         aria-invalid={s.bad}
-                        title={s.bad ? `Expected ${col.range(units)[0]}–${col.range(units)[1]} ${UNIT_LABEL[col.unit(units)] ?? col.unit(units)}` : undefined}
+                        title={s.bad ? `Expected ${fmtTrim(col.range(units)[0], 2)}–${fmtTrim(col.range(units)[1], 2)} ${UNIT_LABEL[col.unit(units)] ?? col.unit(units)}` : undefined}
                         value={row.cells[col.key]}
                         onChange={(e) => setCell(i, col.key, e.target.value)}
                       />

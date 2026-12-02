@@ -257,6 +257,64 @@ describe('base tiers', () => {
   });
 });
 
+describe('preferences_manage allow-list, bounds and tiers', () => {
+  const mcp: PolicyContext = { channel: 'mcp' };
+  const agent: PolicyContext = { channel: 'agent' };
+  const f = DEFAULT_POLICY_FACTS;
+  const set = (key: string, value: unknown) => parseToolInput('preferences_manage', { action: 'set', key, value, idempotency_key: IDEM });
+
+  it('keeps agent.*, notifications.*, security and unit keys UI-only', () => {
+    for (const key of ['agent.auto_execute_tier1', 'notifications.daily_digest', 'security.mfa_required', 'units.fluid_unit', 'ui.units', 'training.rest_timer_s']) {
+      expect(set(key, true).success, key).toBe(false);
+    }
+  });
+
+  it.each([
+    ['hydration.target_ml', 500, true],
+    ['hydration.target_ml', 3000, true],
+    ['hydration.target_ml', 10000, true],
+    ['hydration.target_ml', 499, false],
+    ['hydration.target_ml', 10001, false],
+    ['hydration.target_ml', 2500.5, false],
+    ['hydration.target_ml', '3000', false],
+    ['training.rest_timer_default_s', 15, true],
+    ['training.rest_timer_default_s', 90, true],
+    ['training.rest_timer_default_s', 600, true],
+    ['training.rest_timer_default_s', 14, false],
+    ['training.rest_timer_default_s', 601, false],
+    ['training.rest_timer_default_s', 90.5, false],
+  ])('%s = %s → valid %s', (key, value, ok) => {
+    expect(set(key, value).success).toBe(ok);
+  });
+
+  it('requires Tier-2 confirmation for the water target and rest timer, Tier 1 for display keys', () => {
+    const parsed = (key: string, value: unknown) => {
+      const r = set(key, value);
+      if (!r.success) throw new Error(JSON.stringify(r.issues));
+      return r.data;
+    };
+    for (const ch of [mcp, agent]) {
+      expect(TOOLS.preferences_manage.baseTier(parsed('hydration.target_ml', 3000), ch, f)).toBe(2);
+      expect(TOOLS.preferences_manage.baseTier(parsed('training.rest_timer_default_s', 90), ch, f)).toBe(2);
+      expect(TOOLS.preferences_manage.baseTier(parsed('nutrition.show_micronutrients', true), ch, f)).toBe(1);
+      expect(TOOLS.preferences_manage.baseTier(parsed('nutrition.preferred_sources', ['usda']), ch, f)).toBe(1);
+      expect(TOOLS.preferences_manage.baseTier(parsed('nutrition.default_meal_slot_by_hour', { '7': 'breakfast' }), ch, f)).toBe(1);
+    }
+    expect(effectiveTier(TOOLS.preferences_manage, parsed('hydration.target_ml', 3000), mcp, f)).toBe(2);
+    expect(effectiveTier(TOOLS.preferences_manage, parsed('training.rest_timer_default_s', 90), agent, { ...f, autoExecuteTier1: true })).toBe(2);
+    expect(tierDisposition(2)).toBe('confirm');
+  });
+
+  it('maps each confirmed key to a valid scope', () => {
+    expect(requiredScopesFor('preferences_manage', { action: 'set', key: 'hydration.target_ml', value: 3000 }).allOf).toEqual(['nutrition:write']);
+    expect(requiredScopesFor('preferences_manage', { action: 'set', key: 'training.rest_timer_default_s', value: 90 }).allOf).toEqual(['training:write']);
+    expect(requiredScopesFor('preferences_manage', { action: 'set', key: 'nutrition.show_micronutrients', value: true }).allOf).toEqual(['nutrition:write']);
+    for (const key of ['hydration.target_ml', 'training.rest_timer_default_s']) {
+      for (const scope of requiredScopesFor('preferences_manage', { action: 'set', key, value: 100 }).allOf) expect(SCOPES).toContain(scope);
+    }
+  });
+});
+
 describe('effectiveTier (B-02)', () => {
   const tier1 = { baseTier: () => 1 as const, isDestructive: () => false };
   const tier2 = { baseTier: () => 2 as const, isDestructive: () => false };

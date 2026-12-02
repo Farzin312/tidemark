@@ -311,8 +311,11 @@ export function aggregateTotals(items: readonly NutrientContribution[], codes: r
   const known: Record<string, number | null> = {};
   for (const code of codes) {
     if (items.length === 0) {
+      // Nothing resolved/logged: the sum over zero items is 0, but it is never "complete" coverage. The domain algebra
+      // (`aggregateNutrients([])`) reports `unavailable` for an empty set; mirror it so an unresolved/empty meal
+      // preview cannot claim complete 0 kcal (`unavailable` is the contract's "incomplete — no data" state).
       known[code] = 0;
-      coverage[code] = { known_sum: 0, estimated_sum: null, known_count: 0, estimated_count: 0, unknown_count: 0, total_count: 0, known_kcal_share: null, completeness_status: 'complete' };
+      coverage[code] = { known_sum: null, estimated_sum: null, known_count: 0, estimated_count: 0, unknown_count: 0, total_count: 0, known_kcal_share: null, completeness_status: 'unavailable' };
       continue;
     }
     const list: NutrientItem[] = items.map((it) => {
@@ -527,12 +530,37 @@ export async function loadDayItems(tx: UserTx, from: string, to: string): Promis
   return rows;
 }
 
+/**
+ * Unicode-safe search normalisation: NFKD + strip combining marks (`café` → `cafe`, `crème brûlée` → `creme brulee`),
+ * lower-case, `%` → ` pct `, and every run of non-letter/non-digit code points → one space. Letters from any script
+ * (`yaourt`, `йогурт`, `豆腐`) are kept instead of being erased.
+ */
 export function normalizeFoodText(s: string): string {
   return s
     .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
+    .replace(/\p{M}/gu, '')
     .toLowerCase()
     .replace(/%/g, ' pct ')
-    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
+}
+
+/**
+ * Marks a preview/total as incomplete when some requested items could not be resolved: per-nutrient coverage that
+ * would otherwise read `complete` is downgraded to `partial` (or `unavailable` when nothing resolved), because the
+ * unresolved items' nutrients are unknown, so the known sums are lower bounds.
+ */
+export function markUnresolved(totals: NutrientTotals, unresolvedCount: number): NutrientTotals {
+  if (unresolvedCount <= 0) return totals;
+  const coverage: Record<string, NutrientCoverage> = {};
+  for (const [code, c] of Object.entries(totals.coverage ?? {})) {
+    coverage[code] = {
+      ...c,
+      unknown_count: c.unknown_count + unresolvedCount,
+      total_count: c.total_count + unresolvedCount,
+      completeness_status: c.known_count + c.estimated_count === 0 ? 'unavailable' : 'partial',
+    };
+  }
+  const unknown = [...new Set([...(totals.unknown ?? []), ...Object.keys(coverage)])];
+  return { ...totals, coverage, unknown };
 }

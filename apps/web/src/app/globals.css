@@ -39,28 +39,39 @@
   --color-amber: var(--amber);
 }
 
-/* ───────────────────────────────────────────────────────────── Atelier · Warm Alabaster (light) */
+/* ───────────────────────────────────────────────────────────── Warm Alabaster (light)
+   One restrained palette for every route: warm neutrals, one terracotta accent, quiet semantic status.
+   Every text / icon token is WCAG 2.2 AA (>= 4.5:1) on --bg, --surface and --elevated. Muted copy uses
+   --ink-3 at full strength: never dilute it with an opacity modifier (`text-ink-3/70`). */
 :root {
   color-scheme: light;
   --bg: #f7f5f0;
   --surface: #efece4;
   --elevated: #fdfcf9;
-  --sunken: #e7e3d9;
+  --sunken: #e6e2d7;
   --ink: #181715;
-  --ink-2: #504b44;
-  --ink-3: #6b655b;
-  --line: #dcd7cb;
-  --line-strong: #b4ad9e;
-  --accent: #c84b31;
-  --accent-ink: #a93a22;
+  --ink-2: #4d4841;
+  --ink-3: #635d54;
+  --line: #dad4c8;
+  --line-strong: #b0a898;
+  --accent: #bc3e23;
+  --accent-ink: #a5351e;
   --on-accent: #ffffff;
   --accent-soft: color-mix(in oklab, var(--accent) 11%, var(--bg));
-  --ok: #3f6b4f;
-  --attn: #8a5a00;
-  --err: #a3261b;
-  --gold: #b07d12;
-  --cobalt: #2563eb;
-  --amber: #d97706;
+  --ok: #2f6443;
+  --attn: #855200;
+  --err: #a8241a;
+  --gold: #845808;
+  --cobalt: #1d55cf;
+  /* Deprecated alias: the safety-amber Kinetic accent is retired. Resolves to the ochre caution tone. */
+  --amber: var(--attn);
+  /* Heart-rate zones: fills that carry a --zone-ink label at >= 5:1. */
+  --zone-1: #586b75;
+  --zone-2: #2a6f5e;
+  --zone-3: #8f6108;
+  --zone-4: #b84e0a;
+  --zone-5: #b33422;
+  --zone-ink: #ffffff;
   --scrim: rgb(24 23 21 / 0.34);
   --shadow-pill: 0 8px 24px rgb(24 23 21 / 0.1);
   --shadow-sheet: 0 18px 44px rgb(24 23 21 / 0.18);
@@ -70,27 +81,32 @@
   --hatch: repeating-linear-gradient(135deg, var(--line-strong) 0 1.5px, transparent 1.5px 5px);
 }
 
-/* ───────────────────────────────────────────────────────────── Atelier · Warm Obsidian (dark) */
+/* ───────────────────────────────────────────────────────────── Warm Obsidian (dark) */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #111110;
-  --surface: #191816;
-  --elevated: #22201d;
-  --sunken: #0a0a09;
+  --bg: #121210;
+  --surface: #1a1917;
+  --elevated: #23211e;
+  --sunken: #0b0b0a;
   --ink: #f4f1ea;
-  --ink-2: #bfb8ac;
-  --ink-3: #989185;
-  --line: #2d2a26;
-  --line-strong: #4b463f;
-  --accent: #e06348;
-  --accent-ink: #ec8168;
-  --on-accent: #1a0b07;
-  --ok: #8fb89a;
-  --attn: #d9a441;
-  --err: #f08a7c;
-  --gold: #e3b341;
-  --cobalt: #60a5fa;
-  --amber: #f59e0b;
+  --ink-2: #c2bbb0;
+  --ink-3: #9d968a;
+  --line: #2e2b27;
+  --line-strong: #524d45;
+  --accent: #e06449;
+  --accent-ink: #f0856d;
+  --on-accent: #180a06;
+  --ok: #7ec096;
+  --attn: #e3ae48;
+  --err: #f28b7e;
+  --gold: #e5b84b;
+  --cobalt: #6caeff;
+  --zone-1: #8aa0ab;
+  --zone-2: #5eb8a2;
+  --zone-3: #e0ad48;
+  --zone-4: #ee8838;
+  --zone-5: #e56a54;
+  --zone-ink: #121210;
   --scrim: rgb(0 0 0 / 0.58);
   --shadow-pill: 0 8px 24px rgb(0 0 0 / 0.4);
   --shadow-sheet: 0 18px 44px rgb(0 0 0 / 0.55);
@@ -99,49 +115,11 @@
   --seg-on: #35322d;
 }
 
-/* ───────────────────────────────────────────────────────────── Kinetic · chalk on graphite (gym console)
-   A scoped token swap: same token names, amber accent, square geometry. */
-.kinetic {
-  color-scheme: dark;
-  --bg: #17181a;
-  --surface: #1e2023;
-  --elevated: #26292d;
-  --sunken: #0f1011;
-  --ink: #f3f1ea;
-  --ink-2: #b9b6ad;
-  --ink-3: #93918a;
-  --line: #34373c;
-  --line-strong: #f3f1ea;
-  --accent: #f59e0b;
-  --accent-ink: #f59e0b;
-  --on-accent: #16171a;
-  --accent-soft: color-mix(in oklab, #f59e0b 14%, #17181a);
-  --ok: #7fbf95;
-  --attn: #f59e0b;
-  --err: #f28b82;
-  --gold: #fcd34d;
-  --shadow-panel: none;
-  --seg-on: var(--accent);
-  background-color: var(--bg);
-  background-image:
-    linear-gradient(to right, rgb(243 241 234 / 0.045) 1px, transparent 1px),
-    linear-gradient(to bottom, rgb(243 241 234 / 0.045) 1px, transparent 1px);
-  background-size: 28px 28px;
-  color: var(--ink);
-}
-:root[data-theme="light"] .kinetic,
-:root:not([data-theme]) .kinetic {
-  --accent: #f59e0b;
-}
-/* One industrial geometry for the whole console: 8px shell, 6px panels, 3px controls. */
-.kinetic:not([role="dialog"]) {
-  border-radius: 8px;
-}
-
 /* ───────────────────────────────────────────────────────────── Base
    Element resets live in `@layer base` so every `@layer components` rule (and every utility) outranks them.
    Unlayered, the global `:focus-visible` outline stacked on top of `.input:focus` and drew two rings. */
 @layer base {
+  code, kbd { font-family: var(--font-mono); }
   html {
     background: var(--bg);
     -webkit-text-size-adjust: 100%;
@@ -201,18 +179,36 @@
 }
 
 @layer components {
-  /* Every quantity: kcal, grams, kg/lb, e1RM, pace, bpm, tokens, cost. */
+  /* Every quantity: kcal, grams, kg/lb, e1RM, pace, bpm, tokens, cost. Tabular, with a plain zero: a
+     slashed zero reads as a terminal dump. */
   .num {
-    font-family: var(--font-mono);
-    font-variant-numeric: tabular-nums slashed-zero;
-    font-feature-settings: "tnum" 1, "zero" 1;
-    letter-spacing: -0.02em;
+    font-family: var(--font-sans);
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+    letter-spacing: -0.015em;
   }
+  /* Editorial KPI numerals: Geist with tabular figures. Use beside `.num` on a large headline value
+     (`<Num className="num-display" />`); dense tables, timestamps and metadata stay on plain `.num`. */
+  .num-display {
+    font-family: var(--font-sans);
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+    letter-spacing: -0.03em;
+  }
+  /* Condensed athletic readouts (Barlow Condensed): the hero dial numeral, rest countdown, elapsed clock,
+     PR callouts. Declared after `.num` so `class="num kin"` resolves to the condensed face. */
   .kin {
     font-family: var(--font-kinetic);
     font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+    font-weight: 600;
     letter-spacing: 0.01em;
     text-transform: uppercase;
+  }
+  /* `.kinetic` once swapped in a black-and-amber token set. It is now only a scope marker for the training
+     console: it inherits the active Light / Dark theme and keeps gym-floor controls comfortably large. */
+  .kinetic {
+    color: var(--ink);
   }
   .display {
     font-family: var(--font-display);
@@ -237,7 +233,7 @@
     color: var(--ink-3);
   }
   .idx {
-    font-family: var(--font-mono);
+    font-family: var(--font-sans);
     font-size: 11px;
     font-variant-numeric: tabular-nums;
     color: var(--accent-ink);
@@ -264,12 +260,6 @@
     border: 1px solid var(--line);
     background: var(--surface);
     border-radius: 14px;
-  }
-  .kinetic .panel,
-  .kinetic .panel-sunk {
-    border-radius: 6px;
-    background: color-mix(in oklab, var(--surface) 86%, transparent);
-    box-shadow: none;
   }
 
   /* ── View tabs: an underline bar that directs one view at a time. Scrolls sideways; never wraps. */
@@ -316,6 +306,7 @@
     border-bottom-color: var(--accent);
   }
   .tab-badge {
+    font-feature-settings: "tnum" 1;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -325,7 +316,7 @@
     border-radius: 999px;
     background: var(--surface);
     color: var(--ink-2);
-    font-family: var(--font-mono);
+    font-family: var(--font-sans);
     font-size: 10.5px;
     font-variant-numeric: tabular-nums;
     font-weight: 600;
@@ -338,12 +329,6 @@
   .tab-badge[data-tone="attn"] {
     background: var(--accent);
     color: var(--on-accent);
-  }
-  .kinetic .tab {
-    font-family: var(--font-kinetic);
-    font-size: 15px;
-    letter-spacing: 0.07em;
-    text-transform: uppercase;
   }
 
   /* ── Buttons */
@@ -379,7 +364,7 @@
     transform: scale(0.97);
   }
   .btn:disabled {
-    opacity: 0.45;
+    opacity: 0.5;
   }
   .btn-primary {
     background: var(--accent);
@@ -398,6 +383,15 @@
   .btn-ink:hover:not(:disabled) {
     background: color-mix(in oklab, var(--ink) 86%, var(--bg));
     border-color: color-mix(in oklab, var(--ink) 86%, var(--bg));
+  }
+  /* A disabled filled button is a deliberate flat state, not a washed-out fill: an opacity wash over
+     terracotta or ink turns muddy on the dark canvas. */
+  .btn-primary:disabled,
+  .btn-ink:disabled {
+    background: var(--surface);
+    border-color: var(--line);
+    color: var(--ink-3);
+    opacity: 1;
   }
   .btn-quiet {
     border-color: transparent;
@@ -425,16 +419,19 @@
     width: 32px;
   }
   .kinetic .btn {
-    border-radius: 3px;
-    font-family: var(--font-kinetic);
-    font-size: 16px;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    min-height: 48px;
+    min-height: 44px;
   }
   .kinetic .btn-sm {
-    min-height: 38px;
-    font-size: 14px;
+    min-height: 36px;
+  }
+  /* A standalone text link used as a control ("Cardio →", "Edit macro targets"): a real hit box around the
+     words. 32px on desktop, 44px on phones and touch screens (see the touch block below). */
+  .link-target {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    min-height: 32px;
+    padding-block: 0.25rem;
   }
 
   /* ── Pills & chips */
@@ -475,19 +472,17 @@
     border-color: var(--accent);
     color: var(--on-accent);
   }
-  .kinetic .pill {
-    border-radius: 3px;
-    font-family: var(--font-kinetic);
-    font-size: 14.5px;
-    letter-spacing: 0.07em;
-    text-transform: uppercase;
-    min-height: 38px;
-    border-color: var(--line);
+  /* A quiet toggle (chart layers, filters): the selected state is a tonal fill, never a solid ink block. */
+  .pill[data-tone="quiet"] {
+    color: var(--ink-3);
   }
-  .kinetic .pill[data-on="true"] {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--on-accent);
+  .pill[data-tone="quiet"][data-on="true"] {
+    background: var(--surface);
+    border-color: var(--line-strong);
+    color: var(--ink);
+  }
+  .kinetic .pill {
+    min-height: 36px;
   }
   /* ── Segmented control: a quiet tray; the selected option lifts. Wraps to rows when it must. */
   .seg {
@@ -541,22 +536,8 @@
     padding: 0 0.7rem;
     font-size: 12px;
   }
-  .kinetic .seg {
-    border-radius: 5px;
-    background: var(--sunken);
-  }
   .kinetic .seg-opt {
-    border-radius: 3px;
     min-height: 38px;
-    font-family: var(--font-kinetic);
-    font-size: 14.5px;
-    letter-spacing: 0.07em;
-    text-transform: uppercase;
-  }
-  .kinetic .seg-opt[data-on="true"] {
-    background: var(--accent);
-    color: var(--on-accent);
-    box-shadow: none;
   }
   .chip {
     display: inline-flex;
@@ -571,6 +552,9 @@
     letter-spacing: 0.02em;
     color: var(--ink-2);
     white-space: nowrap;
+  }
+  :is(button, a).chip {
+    min-height: 24px;
   }
   .chip-dashed {
     border-style: dashed;
@@ -620,7 +604,7 @@
   }
   .input::placeholder {
     color: var(--ink-3);
-    opacity: 0.85;
+    opacity: 1;
   }
   /* One ring, never two: the border turns accent and a soft 3px halo follows. No outline. */
   .input:focus,
@@ -642,14 +626,10 @@
     }
   }
   .input-num {
-    font-family: var(--font-mono);
+    font-feature-settings: "tnum" 1;
+    font-family: var(--font-sans);
     font-variant-numeric: tabular-nums;
     text-align: right;
-  }
-  .kinetic .input {
-    border-radius: 3px;
-    background: var(--sunken);
-    border-color: var(--line);
   }
   .label {
     display: block;
@@ -661,22 +641,25 @@
 
   /* ── Honest nutrient grammar (05 §5.4): unknown ≠ zero ≠ estimated */
   .num-unknown {
-    font-family: var(--font-mono);
+    font-feature-settings: "tnum" 1;
+    font-variant-numeric: tabular-nums;
+    font-family: var(--font-sans);
     color: var(--ink-3);
-    opacity: 0.75;
     border-bottom: 1px dotted var(--ink-3);
     cursor: help;
     padding: 0 0.12em;
   }
   /* Estimated: a terracotta tilde and a quiet dotted rule. Typography, never a badge. */
   .num-est {
-    border-bottom: 1px dotted var(--line-strong);
+    border-bottom: 1px dotted color-mix(in oklab, var(--line-strong) 75%, transparent);
+    padding-bottom: 1px;
     cursor: help;
   }
   .num-est > .tilde {
     color: var(--accent-ink);
     font-style: normal;
-    margin-right: 0.06em;
+    font-weight: 500;
+    margin-right: 0.05em;
   }
   .num-gte {
     color: var(--accent-ink);
@@ -684,7 +667,7 @@
   }
   .num-frac {
     margin-left: 0.4em;
-    font-family: var(--font-mono);
+    font-family: var(--font-sans);
     font-size: 0.62em;
     font-variant-numeric: tabular-nums;
     color: var(--ink-3);
@@ -743,6 +726,7 @@
 
   /* ── Skeleton: a composited sweep (transform only); a flat block under reduced motion */
   .skel {
+    display: block;
     position: relative;
     overflow: hidden;
     border-radius: 8px;
@@ -1017,7 +1001,7 @@
     border-radius: 5px;
     border: 1px solid color-mix(in oklab, var(--attn) 40%, var(--line));
     color: var(--attn);
-    font-family: var(--font-mono);
+    font-family: var(--font-sans);
     font-size: 9.5px;
     font-weight: 600;
     letter-spacing: 0.1em;
@@ -1185,37 +1169,45 @@
     animation: thinking 1.2s ease-in-out infinite;
   }
 
-  /* ── Touch: comfortable targets on coarse pointers without changing the desktop density */
-  @media (pointer: coarse) {
-    .btn {
-      min-height: 44px;
+  /* ── Touch targets (WCAG 2.2 AA 2.5.8). Desktop density keeps every control at 24px or more; phones
+     (< 768px) and touch screens get a real 44×44px box. Declared `!important` inside this layer on purpose:
+     a layered important rule outranks an important utility, so a local `!min-h-9` can never shrink a control
+     back under 44px on a phone. */
+  @media (pointer: coarse), (max-width: 767px) {
+    .btn,
+    .btn-sm,
+    .kinetic .btn,
+    .kinetic .btn-sm {
+      min-height: 44px !important;
     }
-    .btn-sm {
-      min-height: 38px;
-    }
-    .btn-sm::before {
-      content: "";
-      position: absolute;
-      inset: -3px 0;
-    }
-    .btn-icon {
-      width: 44px;
-    }
+    .btn-icon,
     .btn-icon.btn-sm {
-      width: 38px;
+      width: 44px;
+      min-width: 44px !important;
     }
-    .btn-icon.btn-sm::before {
-      inset: -3px;
+    :is(button, a, label, summary, [role="button"], [role="radio"], [role="tab"], [role="checkbox"]).pill,
+    .seg-opt,
+    .seg[data-size="sm"] .seg-opt,
+    .kinetic .seg-opt {
+      min-height: 44px !important;
+      min-width: 44px;
+      justify-content: center;
     }
-    .pill,
-    .seg[data-size="sm"] .seg-opt {
-      min-height: 36px;
+
+    [role="switch"] {
+      min-height: 44px !important;
+      min-width: 44px !important;
+      justify-content: center;
     }
-    .seg-opt {
-      min-height: 40px;
+    :is(button, a).chip {
+      min-height: 44px !important;
     }
+    .link-target {
+      min-height: 44px !important;
+    }
+    .input,
     .input-sm {
-      min-height: 40px;
+      min-height: 44px !important;
     }
   }
 }

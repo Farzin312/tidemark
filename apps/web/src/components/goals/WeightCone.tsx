@@ -3,7 +3,8 @@
 import { Loader2 } from 'lucide-react';
 import { useId, useMemo, useState, type CSSProperties } from 'react';
 import { api, notifyDataChanged, type ProgressOverviewDto } from '../../lib/client/api';
-import { fmt, fmtDate, fmtTrim, localDate, signed, toNumber } from '../../lib/client/format';
+import { useUnits, displayToKg, kgToDisplay, weightDeltaUnit, formatEnergy, kcalToDisplay } from '../../lib/client/units';
+import { fmtDate, fmtTrim, localDate, signed, toNumber } from '../../lib/client/format';
 import { bandPath, extent, linear, linePath, niceTicks } from '../../lib/client/geometry';
 import { dailyEnergyGap, projectCone } from '../../lib/client/goal-math';
 import type { QuickAction } from '../../lib/client/quicklog';
@@ -31,10 +32,14 @@ export function WeightCone({
   const [wrapRef, measuredW] = useContainerWidth<HTMLDivElement>(680);
   const toast = useToast();
   const latest = weight?.trend[weight.trend.length - 1] ?? null;
-  const toKg = weight?.unit === 'lb' ? 1 / 2.20462 : 1;
+  const toKg = displayToKg(1, weight?.unit ?? 'kg');
   const start = latest ? latest.value * toKg : null;
   const half = latest && latest.ci95_low !== null && latest.ci95_high !== null ? ((latest.ci95_high - latest.ci95_low) / 2) * toKg : 0;
-  const unit = 'kg';
+  const units = useUnits();
+  const unit = units.body_weight_unit;
+  const rateUnit = weightDeltaUnit(units);
+  const display = (kg: number) => kgToDisplay(kg, unit);
+  const displayRate = (kg: number) => kgToDisplay(kg, rateUnit);
 
   const [targetText, setTargetText] = useState<string | null>(null);
   const [paceState, setPaceState] = useState<number | null>(null);
@@ -42,7 +47,8 @@ export function WeightCone({
   const [error, setError] = useState<unknown>(null);
 
   const defaultTarget = active?.target_weight_kg ?? (start !== null ? Math.round((start - 2) * 2) / 2 : null);
-  const target = targetText !== null ? toNumber(targetText) : defaultTarget;
+  const typedTarget = targetText === null ? null : toNumber(targetText);
+  const target = targetText === null ? defaultTarget : typedTarget === null ? null : displayToKg(typedTarget, unit);
   const pace = paceState ?? Math.abs(active?.target_rate_kg_per_week ?? 0.35);
   const today = localDate();
 
@@ -73,8 +79,8 @@ export function WeightCone({
       const res = await api.goals.activate({ kind: 'body_weight', target_weight_kg: target, target_rate_kg_per_week: Number(rate.toFixed(2)) });
       notifyDataChanged();
       toast.push({
-        title: `Weight goal set · ${fmtTrim(target, 1)} ${unit}`,
-        detail: [`${signed(rate, 2)} kg/wk`, ...res.safety_notes].join(' · '),
+        title: `Weight goal set · ${fmtTrim(display(target), 1)} ${unit}`,
+        detail: [`${signed(displayRate(rate), 2)} ${rateUnit}/wk`, ...res.safety_notes].join(' · '),
         tone: res.safety_notes.length > 0 ? 'attn' : 'ok',
       });
     } catch (cause) {
@@ -87,7 +93,7 @@ export function WeightCone({
   const prefill = (actions: QuickAction[]): boolean => {
     const goal = actions.find((a): a is QuickAction & { kind: 'goal' } => a.kind === 'goal' && (a.values.target_weight_kg != null || a.values.target_rate_kg_per_week != null));
     if (!goal) return false;
-    if (goal.values.target_weight_kg != null) setTargetText(fmtTrim(goal.values.target_weight_kg, 1));
+    if (goal.values.target_weight_kg != null) setTargetText(fmtTrim(display(goal.values.target_weight_kg), 1));
     if (goal.values.target_rate_kg_per_week != null) setPaceState(Math.min(1, Math.max(0.05, Math.abs(goal.values.target_rate_kg_per_week))));
     return true;
   };
@@ -121,20 +127,20 @@ export function WeightCone({
               height={H}
               xs={pts.map((p) => x(p.week))}
               tipY={6}
-              label={`Projected weight from ${fmtTrim(start, 1)} to ${fmtTrim(target, 1)} ${unit} at ${fmtTrim(pace, 2)} kg per week`}
+              label={`Projected weight from ${fmtTrim(display(start), 1)} to ${fmtTrim(display(target), 1)} ${unit} at ${fmtTrim(displayRate(pace), 2)} ${rateUnit} per week`}
               tip={(i) => {
                 const p = pts[i];
                 if (!p) return null;
                 return (
                   <>
-                    <span className="block text-[10.5px] font-bold uppercase tracking-[0.1em] opacity-70">
+                    <span className="block text-[10.5px] font-bold uppercase tracking-[0.1em]">
                       {p.week === 0 ? 'Today' : `Week ${p.week}`} · {fmtDate(p.date, { weekday: false })}
                     </span>
                     <span className="num block text-[13px] font-semibold">
-                      ~{fmtTrim(p.plan, 1)} {unit} on plan
+                      ~{fmtTrim(display(p.plan), 1)} {unit} on plan
                     </span>
-                    <span className="num block opacity-80">
-                      likely {fmtTrim(p.lo, 1)}–{fmtTrim(p.hi, 1)}
+                    <span className="num block">
+                      likely {fmtTrim(display(p.lo), 1)}–{fmtTrim(display(p.hi), 1)}
                     </span>
                   </>
                 );
@@ -153,22 +159,22 @@ export function WeightCone({
                     {ticks.map((t) => (
                       <g key={t}>
                         <line x1={pad.l} x2={W - pad.r} y1={y(t)} y2={y(t)} stroke="var(--line)" strokeDasharray="2 6" />
-                        <text x={pad.l - 7} y={y(t)} textAnchor="end" dominantBaseline="central" fontSize={11} fontFamily="var(--font-mono)" fill="var(--ink-3)">
-                          {fmtTrim(t, 1)}
+                        <text x={pad.l - 7} y={y(t)} textAnchor="end" dominantBaseline="central" fontSize={11} fontFamily="var(--font-sans)" className="tabular-nums" fill="var(--ink-3)">
+                          {fmtTrim(display(t), 1)}
                         </text>
                       </g>
                     ))}
                     {pts
                       .filter((p) => p.week % weekStep === 0)
                       .map((p) => (
-                        <text key={p.week} x={x(p.week)} y={H - 8} textAnchor={p.week === 0 ? 'start' : 'middle'} fontSize={11} fontFamily="var(--font-mono)" fill="var(--ink-3)">
+                        <text key={p.week} x={x(p.week)} y={H - 8} textAnchor={p.week === 0 ? 'start' : 'middle'} fontSize={11} fontFamily="var(--font-sans)" className="tabular-nums" fill="var(--ink-3)">
                           {p.week === 0 ? 'now' : `${p.week}w`}
                         </text>
                       ))}
                     {/* target line */}
                     <line x1={pad.l} x2={W - pad.r} y1={targetY} y2={targetY} stroke="var(--ok)" strokeWidth={1.4} strokeDasharray="6 5" />
-                    <text x={W - pad.r} y={targetLabelY} textAnchor="end" fontSize={11} fontWeight={700} fontFamily="var(--font-mono)" fill="var(--ok)">
-                      TARGET {fmtTrim(target, 1)} {unit}
+                    <text x={W - pad.r} y={targetLabelY} textAnchor="end" fontSize={11} fontWeight={700} fontFamily="var(--font-sans)" className="tabular-nums" fill="var(--ok)">
+                      TARGET {fmtTrim(display(target), 1)} {unit}
                     </text>
                     <path d={bandPath(pts.map((p) => ({ x: x(p.week), y: y(p.hi) })), pts.map((p) => ({ x: x(p.week), y: y(p.lo) })))} fill={`url(#${gradId})`} />
                     {measured !== null ? (
@@ -205,7 +211,7 @@ export function WeightCone({
               }}
             </ScrubChart>
           ) : (
-            <p className="px-2 py-10 text-center text-[13px] text-ink-3">Enter a target between 20 and 400 {unit}.</p>
+            <p className="px-2 py-10 text-center text-[13px] text-ink-3">Enter a target between {fmtTrim(display(20), 2)} and {fmtTrim(display(400), 2)} {unit}.</p>
           )}
         </div>
         <ul className="mt-2.5 flex flex-wrap gap-x-5 gap-y-1 px-1 text-[11.5px] text-ink-3">
@@ -217,7 +223,7 @@ export function WeightCone({
           </li>
           {measured !== null ? (
             <li className="flex items-center gap-1.5">
-              <span className="h-0 w-4 border-t-2 border-dashed border-cobalt" /> Measured ({signed(measured, 2)} kg/wk)
+              <span className="h-0 w-4 border-t-2 border-dashed border-cobalt" /> Measured ({signed(displayRate(measured), 2)} {rateUnit}/wk)
             </li>
           ) : null}
         </ul>
@@ -226,19 +232,18 @@ export function WeightCone({
       <div className="min-w-0 border-t border-line pt-6 lg:col-span-4 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
         <div>
           <div className="mb-3">
-            <AiPrefill example="Reach 76 kg at 0.4 kg/week" onPlan={prefill} />
+            <AiPrefill example={rateUnit === 'lb' ? 'Goal weight 168 lb at 0.9 lb/week' : 'Goal weight 76 kg at 0.4 kg/week'} onPlan={prefill} />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="min-w-0">
               <span className="label">Trend now</span>
               <p className="text-[22px] font-semibold leading-none text-ink sm:text-[24px]">
-                <Num value={start} decimals={1} unit={unit} estimated why="Current smoothed trend weight" />
+                <Num value={display(start)} decimals={1} unit={unit} estimated why="Current smoothed trend weight" />
               </p>
-              {weight.unit === 'lb' && latest ? <p className="num mt-1 text-[11px] text-ink-3">≈ {fmtTrim(latest.value, 1)} lb</p> : null}
             </div>
             <label className="block">
               <span className="label">Target ({unit})</span>
-              <input className="input input-num" inputMode="decimal" aria-invalid={targetBad} value={targetText ?? (defaultTarget !== null ? fmtTrim(defaultTarget, 1) : '')} onChange={(e) => setTargetText(e.target.value)} />
+              <input className="input input-num" inputMode="decimal" aria-invalid={targetBad} value={targetText ?? (defaultTarget !== null ? fmtTrim(display(defaultTarget), 1) : '')} onChange={(e) => setTargetText(e.target.value)} />
             </label>
           </div>
 
@@ -246,7 +251,7 @@ export function WeightCone({
             <span className="label flex items-baseline justify-between gap-2">
               <span>Rate</span>
               <span className="num text-[13px] normal-case tracking-normal text-ink">
-                {direction === 0 ? 'hold' : `${signed(rate, 2)} kg/wk`}
+                {direction === 0 ? 'hold' : `${signed(displayRate(rate), 2)} ${rateUnit}/wk`}
               </span>
             </span>
             <input
@@ -257,7 +262,7 @@ export function WeightCone({
               step={0.05}
               value={pace}
               style={{ '--fill': `${((pace - 0.05) / 0.95) * 100}%` } as CSSProperties}
-              aria-valuetext={`${fmtTrim(pace, 2)} kilograms per week`}
+              aria-valuetext={`${fmtTrim(displayRate(pace), 2)} ${rateUnit} per week`}
               onChange={(e) => setPaceState(Number(e.target.value))}
             />
             <span className="flex justify-between text-[10.5px] text-ink-3">
@@ -282,7 +287,7 @@ export function WeightCone({
             <div>
               <dt className="text-[10.5px] font-bold uppercase tracking-[0.1em] text-ink-3">Daily gap</dt>
               <dd className="mt-0.5 text-[14.5px] font-semibold text-ink">
-                <span className="num">{direction === 0 ? '0' : signed(Math.round(gap))}</span> <span className="text-[11px] font-medium text-ink-3">kcal</span>
+                <span className="num">{direction === 0 ? '0' : signed(kcalToDisplay(gap, units.energy_unit))}</span> <span className="text-[11px] font-medium text-ink-3">{units.energy_unit}</span>
               </dd>
             </div>
             <div>
@@ -295,7 +300,7 @@ export function WeightCone({
 
           {suggested !== null && direction !== 0 ? (
             <button type="button" className="btn btn-sm tactile mt-4 w-full" onClick={() => onUseEnergy(suggested)} title="Estimated expenditure plus daily energy gap">
-              Use ~{fmt(suggested)} kcal in targets
+              Use ~{formatEnergy(suggested, units)} in targets
             </button>
           ) : null}
           {error ? <InlineError error={error} /> : null}

@@ -23,7 +23,7 @@ import {
   type ValidationIssue,
 } from './tool-registry';
 
-export const AGENT_PROMPT_VERSION = 'agent-system@1.1.0';
+export const AGENT_PROMPT_VERSION = 'agent-system@1.2.0';
 export const DEFAULT_MAX_STEPS = 8;
 export const DEFAULT_MAX_TOOL_CALLS_PER_STEP = 6;
 const LOW_CONFIDENCE = 0.75;
@@ -82,6 +82,22 @@ export interface PlannerContext {
   /** Up to 20 relevant `user_food_aliases` (extra entries are dropped). */
   aliases?: ReadonlyArray<{ alias: string; food_name: string; default_grams: number | null }>;
   openWorkout?: unknown;
+  /** Canonical public web URL (`CADENCE_PUBLIC_URL`); enables absolute deep links in replies. Never a secret. */
+  appUrl?: string;
+}
+
+/** In-app routes the assistant may link to (relative to `appUrl`). */
+export const PLANNER_WEB_ROUTES = ['/nutrition?date=YYYY-MM-DD', '/training', '/goals', '/progress', '/activity', '/settings#apps'] as const;
+
+function plannerWebBase(appUrl: string | undefined): string | null {
+  if (!appUrl) return null;
+  try {
+    const u = new URL(appUrl);
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) return null;
+    return `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return null;
+  }
 }
 
 export interface RunAgentPlannerInput {
@@ -173,6 +189,7 @@ export function buildSystemPrompt(ctx: PlannerContext, registry: ToolRegistry, r
       auto_execute_tier1: ctx.autoExecuteTier1,
       aliases: (ctx.aliases ?? []).slice(0, 20),
       open_workout: ctx.openWorkout ?? null,
+      web: { base_url: plannerWebBase(ctx.appUrl), routes: PLANNER_WEB_ROUTES },
     },
   };
   return [
@@ -189,11 +206,15 @@ export function buildSystemPrompt(ctx: PlannerContext, registry: ToolRegistry, r
     '5. Every write needs a fresh idempotency_key; reuse it only when retrying the same call.',
     '6. Always call meals_preview_log before meals_commit_log.',
     '7. Log food only when the user reports eating or drinking it or explicitly asks to record it. For planned, future or hypothetical meals, answer the question and leave the diary untouched.',
-    '8. For an unlisted or branded food, search by name or barcode with foods_search. If no suitable match exists, create it with foods_manage using supplied label values, leaving unknown nutrients blank. Set is_estimated and explain the source when using estimated values. For confirmed consumption, then use meals_preview_log and meals_commit_log.',
+    '8. For an unlisted or branded food, search by name or barcode with foods_search. If no suitable match exists, offer to create it and call foods_manage create only after the user confirms, using supplied label values and leaving unknown nutrients blank. Set is_estimated and explain the source when using estimated values. Never create a custom food on your own. For confirmed consumption, then use meals_preview_log and meals_commit_log.',
     '9. Use recipes_manage for reusable recipes and use recipe_id to log a serving. Use preferences_manage to look up or remember food aliases.',
-    '10. Match exercises precisely. Reverse Nordic Curl differs from Nordic Hamstring Curl, and Stiff-Legged Deadlift differs from Romanian Deadlift. If no exact name or alias matches, clarify or use exercises_manage to create the named lift or add a variant.',
-    '11. Use workouts_query for sessions, active workouts and set history. Use training_program_manage to inspect, duplicate or edit routines.',
+    '10. Match exercises precisely. Reverse Nordic Curl differs from Nordic Hamstring Curl, and Stiff-Legged Deadlift differs from Romanian Deadlift. If no exact name or alias matches, or a tool returns AMBIGUOUS_INPUT with unresolved exercises or variants, ask_clarification with the close-match candidates as options (or offer exercises_manage to create the named lift or add a variant). Never substitute a different lift or variant.',
+    '11. Use workouts_query for sessions, active workouts, set history and plan adherence. Use training_program_manage to inspect, duplicate or edit routines (optional, alternatives, is_unilateral, progression_rule, deload days), to skip the next workout (action advance) or to push it later (action defer with defer_days).',
     '12. Finish with present_summary (max 600 chars), or ask_clarification if you need the user. For routine logs, confirm what was recorded in a short, voice-friendly sentence.',
+    '13. Food match precision: foods_search and meals_preview_log report match_quality (exact, strong, generic_fallback, ambiguous, unresolved). Only exact and strong matches identify the named food. Never substitute an unrelated food because it shares a flavour, brand or diet word: chocolate does not make dark chocolate a chocolate croissant, and light does not make tuna a Light + Fit Greek yogurt.',
+    '14. When items are generic_fallback, ambiguous or unresolved, say so plainly, quote substitute_reason, and ask_clarification with the candidates as options. Totals that exclude unresolved items are partial lower bounds; never present them as complete.',
+    '15. When pointing the user to the app, use web.base_url with web.routes from the run context or a web_url returned by a tool. Never invent other URLs.',
+    '16. You can propose changes the athlete then reviews and approves inline in chat: calorie, macro, weight, frequency and measurement goals (goals_propose_update), the daily water target and default rest timer (preferences_manage set hydration.target_ml or training.rest_timer_default_s), meal edits and deletes (meals_revise), training programs and schedules (training_program_manage), and cardio or custom catalogue updates (cardio_log, foods_manage, recipes_manage, exercises_manage).',
     '',
     'Risk-tier policy (enforced server-side; you cannot override it):',
     '- Tier 0 reads and previews run immediately.',
@@ -243,13 +264,19 @@ function defaultRevisionTarget(args: unknown): { entityId: string; expectedRevis
   return null;
 }
 
-/** Previews whose commit must not be Tier 1: needs_disambiguation, commit_tier 2, or low confidence. */
+/** Item match qualities that only name a substitute (never the food the user said). */
+const SUBSTITUTE_MATCHES: ReadonlySet<unknown> = new Set(['generic_fallback', 'ambiguous', 'unresolved']);
+
+/**
+ * Previews whose commit must not be Tier 1: needs_disambiguation, commit_tier 2, low confidence, or any item whose
+ * `match_quality` is only a substitute (defence in depth: the server already marks those as needing a choice).
+ */
 function ambiguousPreviewToken(result: unknown): string | null {
   if (!isRec(result) || typeof result.preview_token !== 'string') return null;
-  const lowConfidence =
-    Array.isArray(result.items) &&
-    result.items.some((it) => isRec(it) && typeof it.confidence === 'number' && it.confidence < LOW_CONFIDENCE);
-  const ambiguous = result.status === 'needs_disambiguation' || result.commit_tier === 2 || lowConfidence;
+  const items = Array.isArray(result.items) ? result.items.filter(isRec) : [];
+  const lowConfidence = items.some((it) => typeof it.confidence === 'number' && it.confidence < LOW_CONFIDENCE);
+  const substitute = items.some((it) => SUBSTITUTE_MATCHES.has(it.match_quality) || it.resolution === 'ambiguous' || it.resolution === 'unresolved');
+  const ambiguous = result.status === 'needs_disambiguation' || result.commit_tier === 2 || lowConfidence || substitute;
   return ambiguous ? result.preview_token : null;
 }
 

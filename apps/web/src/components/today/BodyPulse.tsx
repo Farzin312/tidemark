@@ -6,6 +6,7 @@ import type { ProgressOverviewDto, TodayDashboardDto } from '@cadence/contracts'
 import { addDays, daysBetween, fmtDate, fmtTrim } from '../../lib/client/format';
 import type { ApiState } from '../../lib/client/hooks';
 import { fromKg } from '../../lib/client/training-math';
+import { energyValue, useUnits } from '../../lib/client/units';
 import { Spark } from '../charts/Spark';
 import { useCoach } from '../coach/CoachProvider';
 import { IconSpark } from '../ui/CadenceIcons';
@@ -24,6 +25,7 @@ const TDEE_METHOD: Record<string, string> = {
  */
 export function BodyPulse({ body, progress, className }: { body: TodayDashboardDto['body'] | null; progress: ApiState<ProgressOverviewDto>; className?: string }) {
   const coach = useCoach();
+  const units = useUnits();
   const p = progress.data;
   const unit = p?.weight.unit ?? 'kg';
   const conv = (kg: number | null) => (kg === null ? null : fromKg(kg, unit));
@@ -47,7 +49,7 @@ export function BodyPulse({ body, progress, className }: { body: TodayDashboardD
         <div className="min-w-0">
           <p className="eyebrow">Trend weight</p>
           <p className="mt-1.5 text-[32px] font-medium leading-none tracking-[-0.04em] text-ink sm:text-[38px]">
-            <Num value={trendNow} decimals={1} unit={unit} estimated why="Smoothed trend (estimate)" unknownTip="Appears after your first weigh-in" />
+            <Num value={trendNow} decimals={1} unit={unit} estimated why="Smoothed trend (estimate)" unknownTip="Appears after your first weigh-in" className="num-display" />
           </p>
           <p className="mt-2 text-[12.5px] text-ink-3">
             Scale <Num value={latestValue} decimals={1} unit={unit} unknownTip="No weigh-in yet" />
@@ -63,8 +65,8 @@ export function BodyPulse({ body, progress, className }: { body: TodayDashboardD
               <Skeleton className="inline-block h-7 w-28" />
             ) : (
               <Num
-                value={tdee?.estimate_kcal ?? null}
-                unit="kcal"
+                value={energyValue(tdee?.estimate_kcal ?? null, units)}
+                unit={units.energy_unit}
                 estimated
                 why={tdee ? (TDEE_METHOD[tdee.method] ?? 'Adaptive estimate') : undefined}
                 unknownTip="Needs a profile or two weeks of data"
@@ -94,7 +96,7 @@ export function BodyPulse({ body, progress, className }: { body: TodayDashboardD
                 const r = series.raw[i] ?? null;
                 return (
                   <>
-                    <span className="block text-[10.5px] font-bold uppercase tracking-[0.1em] opacity-70">{series.from ? fmtDate(addDays(series.from, i)) : ''}</span>
+                    <span className="block text-[10.5px] font-bold uppercase tracking-[0.1em]">{series.from ? fmtDate(addDays(series.from, i)) : ''}</span>
                     <span className="num block">
                       {t !== null ? `~${fmtTrim(t, 1)} ${unit}` : '—'} · {r !== null ? `scale ${fmtTrim(r, 1)}` : 'no weigh-in'}
                     </span>
@@ -117,7 +119,7 @@ export function BodyPulse({ body, progress, className }: { body: TodayDashboardD
           </>
         )}
       </div>
-      <Link href="/progress" className="mt-4 inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-ink-2 hover:text-ink">
+      <Link href="/progress" className="link-target mt-3 text-[12.5px] font-semibold text-ink-2 hover:text-ink">
         Progress &amp; TDEE <ArrowRight size={13} aria-hidden />
       </Link>
     </div>

@@ -2,8 +2,7 @@
 
 import { useState, type KeyboardEvent } from 'react';
 import { fmtTrim } from '../../lib/client/format';
-import { BARS, e1rm, fromKg, loadPlates, PLATES, type BarKind, type Plate } from '../../lib/client/training-math';
-import { AnimatedNumber } from '../ui/AnimatedNumber';
+import { BARS, e1rm, fromKg, loadPlates, plateLabel, platesFor, type BarKind, type Plate, type PlateUnit } from '../../lib/client/training-math';
 import { Num } from '../ui/Num';
 import { cx } from '../ui/kit';
 
@@ -16,15 +15,28 @@ function totalOf(plates: readonly Plate[], bar: BarKind): number {
   return BARS[bar].kg + 2 * plates.reduce((s, p) => s + p.kg, 0);
 }
 
+/** Kilograms in the lifter's unit, rounded the way a loaded bar reads (`135`, `102.5`). */
+function shown(kg: number, unit: PlateUnit): string {
+  return fmtTrim(fromKg(kg, unit), unit === 'kg' ? 2 : 1);
+}
+
+/** `Plates · 135 lb`: the label of the button that opens the calculator for a barbell lift. */
+export function plateButtonLabel(loadKg: number | null, unit: PlateUnit): string {
+  return loadKg === null || !Number.isFinite(loadKg) || loadKg <= 0 ? 'Plates' : `Plates · ${shown(loadKg, unit)} ${unit}`;
+}
+
 /**
- * Interactive Barbell Plate Loader. Tap a plate on the rack to slide a pair onto the bar; tap a plate on a
- * sleeve to pull that pair off.
+ * Barbell plate calculator, opened on demand for barbell-type lifts (or from the session Tools menu). The
+ * rack follows the lifter's load unit: 25/20/15/10/5/2.5/1.25 kg or 45/35/25/10/5/2.5 lb, in the calibrated
+ * matte finishes from `training-math`. Tap a plate on the rack to slide a pair on; tap one on a sleeve to pull
+ * that pair off.
  */
 export function PlateLoader({
   loadKg,
   onLoadKg,
   bar,
   onBar,
+  unit,
   reps,
 }: {
   /** Target total on the bar, in kg. */
@@ -32,20 +44,24 @@ export function PlateLoader({
   onLoadKg: (kg: number) => void;
   bar: BarKind;
   onBar: (bar: BarKind) => void;
+  /** The lifter's load unit: picks the plate set and every label. */
+  unit: PlateUnit;
   reps: number | null;
 }) {
-  const [manual, setManual] = useState<{ plates: Plate[]; bar: BarKind } | null>(null);
-  const derived = loadPlates(loadKg ?? BARS[bar].kg, bar);
-  const manualValid = manual !== null && manual.bar === bar && loadKg !== null && Math.abs(totalOf(manual.plates, bar) - loadKg) < 0.001;
+  const [manual, setManual] = useState<{ plates: Plate[]; bar: BarKind; unit: PlateUnit } | null>(null);
+  const rack = platesFor(unit);
+  const derived = loadPlates(loadKg ?? BARS[bar].kg, bar, unit);
+  const manualValid = manual !== null && manual.bar === bar && manual.unit === unit && loadKg !== null && Math.abs(totalOf(manual.plates, bar) - loadKg) < 0.001;
   const plates = manualValid && manual ? manual.plates : derived.perSide;
   const total = totalOf(plates, bar);
   const remainder = loadKg === null ? 0 : loadKg - total;
   const est = reps !== null && reps >= 1 ? e1rm(total, reps) : null;
+  const other: PlateUnit = unit === 'kg' ? 'lb' : 'kg';
 
   const place = (next: Plate[]) => {
     const sorted = [...next].sort((a, b) => b.kg - a.kg);
-    setManual({ plates: sorted, bar });
-    onLoadKg(Number(totalOf(sorted, bar).toFixed(3)));
+    setManual({ plates: sorted, bar, unit });
+    onLoadKg(Number(totalOf(sorted, bar).toFixed(6)));
   };
   const add = (plate: Plate) => {
     if (plates.length >= MAX_PER_SIDE) return;
@@ -65,13 +81,13 @@ export function PlateLoader({
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
           <p className="eyebrow">On the bar</p>
-          <p className="kin mt-0.5 text-[52px] leading-[0.9] text-ink sm:text-[58px]">
-            <AnimatedNumber value={total} duration={360} rollOnMount={false} format={(n) => fmtTrim(n, 2)} className="!font-[var(--font-kinetic)]" />
-            <span className="ml-1.5 text-[22px] text-ink-3">kg</span>
+          <p className="mt-1 flex items-baseline gap-1.5 text-ink">
+            <span className="num kin text-[48px] leading-[0.9]">{shown(total, unit)}</span>
+            <span className="text-[15px] font-medium text-ink-3">{unit}</span>
           </p>
-          <p className="mt-1 text-[12.5px] text-ink-2">
-            <span className="num">{fmtTrim(fromKg(total, 'lb'), 1)}</span> lb · e1RM{' '}
-            <Num value={est} decimals={1} unit="kg" estimated why={`Epley estimate at ${reps ?? '—'} reps (up to 12 reps).`} unknownTip="Enter 1–12 reps for e1RM" />
+          <p className="mt-1.5 text-[12.5px] text-ink-2">
+            <span className="num">{shown(total, other)}</span> {other} · e1RM{' '}
+            <Num value={est === null ? null : fromKg(est, unit)} decimals={1} unit={unit} estimated why={`Epley estimate at ${reps ?? '—'} reps (up to 12 reps).`} unknownTip="Enter 1–12 reps for e1RM" />
           </p>
         </div>
         <div role="radiogroup" aria-label="Bar" className="flex flex-wrap gap-1.5">
@@ -82,6 +98,7 @@ export function PlateLoader({
               role="radio"
               aria-checked={bar === b}
               data-on={bar === b}
+              data-tone="quiet"
               className="pill num"
               onClick={() => {
                 setManual(null);
@@ -95,7 +112,7 @@ export function PlateLoader({
       </div>
 
       {/* the bar */}
-      <svg viewBox="0 0 520 124" className="mt-3 block w-full" role="group" aria-label={`Barbell loaded to ${fmtTrim(total, 2)} kilograms. ${plates.length} plates per side.`}>
+      <svg viewBox="0 0 520 124" className="mt-4 block w-full" role="group" aria-label={`Barbell loaded to ${shown(total, unit)} ${unit}. ${plates.length} plate${plates.length === 1 ? '' : 's'} per side.`}>
         <rect x={150} y={CY - 3.5} width={220} height={7} rx={2} fill="var(--ink-3)" />
         <rect x={10} y={CY - 6} width={140} height={12} rx={3} fill="var(--line-strong)" opacity={0.85} />
         <rect x={370} y={CY - 6} width={140} height={12} rx={3} fill="var(--line-strong)" opacity={0.85} />
@@ -106,7 +123,7 @@ export function PlateLoader({
         ))}
         {placed.map(({ p, i, x }) => {
           const h = FULL_H * p.h;
-          const label = `Remove the ${p.kg} kg pair`;
+          const face = `${plateLabel(p)} ${p.unit}`;
           const onKey = (e: KeyboardEvent) => {
             if (e.key === 'Enter' || e.key === ' ' || e.key === 'Backspace' || e.key === 'Delete') {
               e.preventDefault();
@@ -114,9 +131,9 @@ export function PlateLoader({
             }
           };
           return (
-            <g key={`${i}-${p.kg}`} className="plate-in" style={{ animationDelay: `${i * 22}ms`, animationDuration: '220ms' }}>
-              <g role="button" tabIndex={0} aria-label={label} onClick={() => removeAt(i)} onKeyDown={onKey} className="cursor-pointer outline-none [&:focus-visible>rect]:stroke-[var(--ink)] [&:hover>rect]:brightness-110">
-                <title>{`${p.kg} kg · ${p.name} — tap to remove`}</title>
+            <g key={`${i}-${p.value}`} className="plate-in" style={{ animationDelay: `${i * 22}ms`, animationDuration: '220ms' }}>
+              <g role="button" tabIndex={0} aria-label={`Remove the ${face} pair`} onClick={() => removeAt(i)} onKeyDown={onKey} className="cursor-pointer outline-none [&:focus-visible>rect]:stroke-[var(--ink)] [&:hover>rect]:brightness-110">
+                <title>{`${face} · ${p.name} — tap to remove`}</title>
                 <rect x={SLEEVE_X + 166 + x} y={CY - h / 2} width={p.w} height={h} rx={3} fill={p.color} stroke="rgb(0 0 0 / 0.35)" strokeWidth={1} />
                 {p.w >= 14 ? (
                   <text
@@ -130,7 +147,7 @@ export function PlateLoader({
                     fill={p.ink}
                     transform={`rotate(-90 ${SLEEVE_X + 166 + x + p.w / 2} ${CY})`}
                   >
-                    {p.kg}
+                    {plateLabel(p)}
                   </text>
                 ) : null}
               </g>
@@ -147,41 +164,40 @@ export function PlateLoader({
         ) : null}
       </svg>
 
-      {/* the rack: every button keeps a >= 44x44px hit box */}
-      <div className="mt-1 flex flex-wrap items-end justify-center gap-x-1.5 gap-y-2" role="group" aria-label="Plate rack">
-        {PLATES.map((p) => {
-          const d = 30 + p.h * 26;
+      {/* the rack: every button keeps a 44×44px hit box */}
+      <div className="mt-2 flex flex-wrap items-end justify-center gap-x-1.5 gap-y-2" role="group" aria-label={`Plate rack, ${unit}`}>
+        {rack.map((p) => {
+          const d = 30 + p.h * 22;
           const full = plates.length >= MAX_PER_SIDE;
+          const face = `${plateLabel(p)} ${p.unit}`;
           return (
             <button
-              key={p.kg}
+              key={`${p.unit}-${p.value}`}
               type="button"
-              className="plate-btn flex min-h-[44px] min-w-[44px] flex-col items-center justify-end gap-1 rounded-[4px] p-0.5 hover:!translate-y-[-1px] disabled:opacity-40"
+              className="plate-btn flex min-h-[44px] min-w-[44px] flex-col items-center justify-end rounded-lg p-0.5 disabled:opacity-40"
               onClick={() => add(p)}
               disabled={full}
-              aria-label={`Add a ${p.kg} kg pair (${p.name})`}
-              title={`+${p.kg} kg per side`}
+              aria-label={`Add a ${face} pair`}
+              title={`+${face} per side`}
             >
-              <span className="grid place-items-center rounded-full border border-black/30 shadow-[inset_0_0_0_5px_rgb(0_0_0/0.14)]" style={{ width: d, height: d, background: p.color, color: p.ink }}>
-                <span className="num text-[11px] font-bold">{p.kg}</span>
+              <span className="grid place-items-center rounded-full border border-black/25" style={{ width: d, height: d, background: p.color, color: p.ink }}>
+                <span className="num text-[11px] font-bold">{plateLabel(p)}</span>
               </span>
-              <span className="text-[9.5px] font-bold uppercase tracking-[0.08em] text-ink-3">{p.name}</span>
             </button>
           );
         })}
       </div>
 
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5 text-[12px] text-ink-2">
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 text-[12.5px] text-ink-2">
         <p className="min-w-0">
-          Per side:{' '}
-          {plates.length > 0 ? <span className="num text-ink">{summarise(plates)}</span> : <span className="text-ink-3">empty</span>}
+          Per side: {plates.length > 0 ? <span className="num text-ink">{summarise(plates)}</span> : <span className="text-ink-3">empty</span>}
         </p>
         <button
           type="button"
           className="btn btn-quiet btn-sm"
           disabled={plates.length === 0}
           onClick={() => {
-            setManual({ plates: [], bar });
+            setManual({ plates: [], bar, unit });
             onLoadKg(BARS[bar].kg);
           }}
         >
@@ -189,12 +205,16 @@ export function PlateLoader({
         </button>
       </div>
       {Math.abs(remainder) > 0.001 ? (
-        <p className={cx('mt-1.5 text-[11.5px] leading-snug', derived.belowBar ? 'text-ink-3' : 'text-attn')}>
+        <p className={cx('mt-1.5 text-[12px] leading-snug', derived.belowBar ? 'text-ink-3' : 'text-attn')}>
           {derived.belowBar ? (
             <>Below the empty {BARS[bar].label} bar.</>
           ) : (
             <>
-              Nearest load below (−<span className="num">{fmtTrim(Math.abs(remainder), 2)} kg</span>).
+              Nearest loadable total is{' '}
+              <span className="num">
+                {shown(Math.abs(remainder), unit)} {unit}
+              </span>{' '}
+              under the target.
             </>
           )}
         </p>
@@ -205,6 +225,6 @@ export function PlateLoader({
 
 function summarise(plates: readonly Plate[]): string {
   const counts = new Map<number, number>();
-  for (const p of plates) counts.set(p.kg, (counts.get(p.kg) ?? 0) + 1);
-  return [...counts.entries()].map(([kg, n]) => (n > 1 ? `${n}×${kg}` : `${kg}`)).join(' + ');
+  for (const p of plates) counts.set(p.value, (counts.get(p.value) ?? 0) + 1);
+  return [...counts.entries()].map(([value, n]) => (n > 1 ? `${n} × ${value}` : `${value}`)).join(' + ');
 }
