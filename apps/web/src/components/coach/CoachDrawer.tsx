@@ -3,20 +3,18 @@
 import { Eraser, Maximize2, PanelRightClose, PanelRightOpen, X } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import { TideAvatar } from '../mascot/TideMascot';
 import { IconCoach } from '../ui/CadenceIcons';
 import { cx } from '../ui/kit';
 import { AutoLogToggle } from './AutoLogToggle';
 import { EngineBadge } from './Cards';
 import { CoachComposer } from './CoachComposer';
 import { useCoach } from './CoachProvider';
-import { CoachEmptyState, CoachThread } from './CoachThread';
+import { CoachEmptyState, CoachStarters, CoachThread, useCoachToday } from './CoachThread';
 
-/**
- * The Coach drawer: the same frameless thread and composer as `/coach`, on the open canvas. One header row
- * (Coach · engine · Auto-log · Expand · Clear · Dock · Close) — no mode strip, no starter scroller.
- */
 export function CoachDrawer() {
   const { open, setOpen, thread, engine, clear, docked, setDocked } = useCoach();
+  const context = useCoachToday(open);
   const close = () => setOpen(false);
 
   useEffect(() => {
@@ -35,6 +33,7 @@ export function CoachDrawer() {
   }, [open]);
   if (!open && !visited) return null;
   const empty = thread.length === 0;
+  const tide = context.data?.gamification?.mascot;
 
   return (
     <>
@@ -48,42 +47,58 @@ export function CoachDrawer() {
         )}
         style={{ boxShadow: open ? 'var(--shadow-sheet)' : 'none' }}
       >
-        <header className="safe-t flex items-center gap-1 border-b border-line/70 py-2 pl-5 pr-2">
-          <IconCoach size={19} className="shrink-0 text-ink" />
-          <p className="ml-1 text-[15px] font-semibold tracking-[-0.015em] text-ink">Coach</p>
-          {!engine.loading && <span aria-hidden className="text-ink-3">{' · '}</span>}
-          <div className="ml-1 min-w-0 flex-1">
-            <EngineBadge engine={engine} />
+        <header className="flex shrink-0 items-center gap-2 border-b border-line/80 px-3 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))]">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1.5">
+              {context.mascotOn ? (
+                <TideAvatar stage={tide?.stage} mood={tide?.mood} size={24} />
+              ) : (
+                <IconCoach size={20} tone="accent" />
+              )}
+              <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-ink">Coach</h2>
+            </div>
+            {!engine.loading ? (
+              <div className="flex min-w-0 overflow-hidden">
+                <EngineBadge engine={engine} />
+              </div>
+            ) : null}
           </div>
-          <AutoLogToggle compact className="mr-1" />
-          <Link href="/coach" onClick={close} className="btn btn-quiet btn-icon shrink-0" title="Open full Coach" aria-label="Open the full Coach page">
-            <Maximize2 size={15} />
-          </Link>
-          {!empty ? (
-            <button type="button" className="btn btn-quiet btn-icon shrink-0" onClick={clear} title="Clear thread" aria-label="Clear thread">
-              <Eraser size={15} />
+          <div className="flex shrink-0 items-center gap-0.5">
+            <AutoLogToggle compact className="mr-0.5 shrink-0 max-sm:min-h-11 [@media(pointer:coarse)]:min-h-11" />
+            <Link href="/coach" onClick={close} className="btn btn-quiet btn-icon btn-sm shrink-0" title="Expand Coach" aria-label="Expand Coach">
+              <Maximize2 size={15} />
+            </Link>
+            {!empty ? (
+              <button type="button" className="btn btn-quiet btn-icon btn-sm shrink-0" onClick={clear} title="Clear thread" aria-label="Clear thread">
+                <Eraser size={15} />
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="btn btn-quiet btn-icon btn-sm hidden shrink-0 xl:inline-flex"
+              onClick={() => setDocked(!docked)}
+              aria-pressed={docked}
+              title={docked ? 'Undock Coach' : 'Dock Coach'}
+              aria-label={docked ? 'Undock Coach' : 'Dock Coach'}
+            >
+              {docked ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
             </button>
-          ) : null}
-          <button
-            type="button"
-            className="btn btn-quiet btn-icon hidden shrink-0 xl:inline-flex"
-            onClick={() => setDocked(!docked)}
-            aria-pressed={docked}
-            title={docked ? 'Float over the page' : 'Dock beside the page'}
-            aria-label={docked ? 'Undock coach' : 'Dock coach beside the page'}
-          >
-            {docked ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
-          </button>
-          <button type="button" className="btn btn-quiet btn-icon shrink-0" onClick={close} aria-label="Close coach">
-            <X size={18} />
-          </button>
+            <button type="button" className="btn btn-quiet btn-icon btn-sm shrink-0" onClick={close} title="Close Coach" aria-label="Close Coach">
+              <X size={18} />
+            </button>
+          </div>
         </header>
 
-        <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-4 pt-5">
-          {empty ? <CoachEmptyState compact onNavigate={close} className="pt-2" /> : <CoachThread onNavigate={close} />}
+        <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">
+          {empty ? (
+            <div className="flex min-h-full flex-col justify-center gap-5 py-4">
+              <CoachEmptyState compact context={context} />
+              <CoachStarters compact onNavigate={close} />
+            </div>
+          ) : <CoachThread onNavigate={close} className="pb-6 pt-4" />}
         </div>
 
-        <div className="border-t border-line bg-bg px-4 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] pt-3 sm:px-5">
+        <div className="shrink-0 border-t border-line/80 bg-bg px-4 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] pt-3">
           <CoachComposer variant="drawer" />
         </div>
       </aside>

@@ -8,6 +8,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { CadenceApi, createAppContainer, parseMealDump, runTool, type AppContainer } from '../index';
 import { resolveFoodText } from '../services/foods';
+import { getGamificationSummary } from '../services/gamification';
 import { prepareSpecs } from '../services/nutrition';
 import type { ToolResult } from '../services/tools';
 import { resolveExercise } from '../services/training';
@@ -552,6 +553,62 @@ it('logs hydration at Tier 1 with the nutrition scope, idempotency and audit', a
   expect(await api.hydration(user, {})).toMatchObject({ total_ml: 0 });
   await api.confirm(user, { tool_invocation_id: staged.invocationId });
   expect(await api.hydration(user, {})).toMatchObject({ total_ml: 200 });
+});
+
+it('routes BYOM hydration to the shared tools and sends the verified Tide context', async () => {
+  const user = await account('admin');
+  await api.updateSettings(user, {
+    profile: { sex_for_energy_equations: 'female' },
+    preferences: { 'mascot.gender': 'girl', 'mascot.kit': 'tangerine', 'mascot.title': 'Tide Captain', 'agent.auto_execute_tier1': true },
+  });
+  const prompts: string[] = [];
+  const provider = createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8').on('data', (chunk: string) => { body += chunk; }).on('end', () => {
+      const request = JSON.parse(body) as { messages: { role: string; content: string }[] };
+      const { messages } = request;
+      prompts.push(messages.find((message) => message.role === 'system')?.content ?? '');
+      const read = messages.find((message) => message.role === 'user')?.content.startsWith('How much');
+      const toolResult = messages.find((message) => message.role === 'tool');
+      const [name, args] = toolResult
+        ? ['present_summary', { text: 'Hydration: 500 ml water and 120 mg sodium.' }]
+        : read ? ['progress_summary', { period: 'today', sections: ['nutrition'] }]
+        : ['preferences_manage', { action: 'log_hydration', water_ml: 500, sodium_mg: 120, note: 'After training', idempotency_key: randomUUID() }];
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ id: 'fixture', model: 'fixture', choices: [{
+        message: { role: 'assistant', content: null, tool_calls: [{
+          id: randomUUID(), type: 'function', function: { name, arguments: JSON.stringify(args) },
+        }] },
+        finish_reason: 'tool_calls',
+      }] }));
+    });
+  });
+  await new Promise<void>((resolve) => provider.listen(0, '127.0.0.1', resolve));
+  try {
+    await api.createModel(user, {
+      display_name: 'Hydration fixture', purpose: 'chat', provider_label: 'ollama', provider_kind: 'openai_compatible',
+      base_url: `http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1`, model_id: 'fixture', is_default: true,
+    });
+    const logged = await api.command(user, { channel: 'chat', text: 'Log 500ml water with 120mg sodium after training' });
+    expect(logged).toMatchObject({
+      provider_mode: 'byom', status: 'completed', tool_calls: [{ tool_name: 'preferences_manage', risk_tier: 1 }],
+    });
+    expect(await api.hydration(user, {})).toMatchObject({ total_ml: 500, sodium_mg: 120 });
+    const read = await api.command(user, { channel: 'chat', text: 'How much water did I drink?' });
+    expect(read).toMatchObject({
+      provider_mode: 'byom', status: 'completed', tool_calls: [{ tool_name: 'progress_summary', risk_tier: 0 }],
+    });
+    expect(await api.hydration(user, {})).toMatchObject({ total_ml: 500, sodium_mg: 120, entries: [{ ml: 500 }] });
+    expect(prompts[0]).toContain('"profile_sex":"female"');
+    expect(prompts[0]).toContain('"customization":{"gender":"girl","kit":"tangerine","accessory":"none","aura":"none","title":"Tide Captain"}');
+    expect(prompts[0]).toContain('"daily_combo_completed":false');
+    expect(prompts[0]).toContain('Mode: full assistant');
+    expect(prompts[0]).toContain('"prompt_version":"agent-system@1.3.0"');
+    const progress = await catalogTool(user, 'progress_summary', { period: 'today', sections: ['nutrition'] });
+    expect(progress.data).toMatchObject({ sections: { nutrition: { hydration: { water_ml: 500, sodium_mg: 120 } } } });
+  } finally {
+    await new Promise<void>((resolve, reject) => provider.close((error) => error ? reject(error) : resolve()));
+  }
 });
 
 it('validates the stored Tier-1 auto-execute preference as a boolean', async () => {
@@ -1254,6 +1311,61 @@ it('updates onboarding profile over MCP with per-field scopes and saves a confir
   expect(origin.rows).toEqual([{ origin: 'mcp_confirmed' }]);
 });
 
+it('persists and restores mascot customization with the same level gate across Settings, agent and MCP', async () => {
+  const user = await account();
+  const mcp = { userId: user, actor: 'mcp_client', channel: 'mcp', mcpClientRowId: catalogClientId } as const;
+  const set = (key: string, value: unknown) => runTool(app.deps, mcp, 'preferences_manage', {
+    action: 'set', key, value, idempotency_key: randomUUID(),
+  }, { channel: 'mcp', scopes: ['nutrition:write'] });
+  const expectedError = { code: 'VALIDATION_FAILED', message: 'Obsidian Kit unlocks at Level 3 (you are Level 1)' };
+  await expect(set('mascot.kit', 'obsidian')).resolves.toMatchObject({ ok: false, error: expectedError });
+  await expect(api.updateSettings(user, { preferences: { 'mascot.kit': 'obsidian' } })).rejects.toMatchObject(expectedError);
+  await expect(api.undo(user, { tool: 'preference_restore', args: { key: 'mascot.kit', value: 'obsidian' } })).rejects.toMatchObject(expectedError);
+
+  await api.updateSettings(user, { preferences: { 'mascot.title': '  Captain Tide  ', 'mascot.gender': 'auto' } });
+  await expect(set('mascot.gender', 'boy')).resolves.toMatchObject({ ok: true, tier: 1, data: { before: 'auto', after: 'boy' } });
+  await expect(set('mascot.accessory', 'headband')).resolves.toMatchObject({ ok: true, tier: 1, data: { before: 'none', after: 'headband' } });
+  await expect(set('mascot.aura', 'cobalt_ring')).resolves.toMatchObject({ ok: true, tier: 1, data: { before: 'none', after: 'cobalt_ring' } });
+  const title = await set('mascot.title', null);
+  expect(title).toMatchObject({
+    ok: true, status: 'committed', tier: 1,
+    data: { before: 'Captain Tide', after: null, undo: { tool: 'preference_restore', args: { key: 'mascot.title', value: 'Captain Tide' } } },
+  });
+  if (!title.ok) throw new Error(title.error.message);
+  await api.undo(user, title.data.undo as object);
+  const read = await runTool(app.deps, mcp, 'preferences_manage', { action: 'get', keys: ['mascot.title', 'mascot.gender'] }, {
+    channel: 'mcp', scopes: ['profile:read'],
+  });
+  expect(read).toMatchObject({ ok: true, data: { preferences: { 'mascot.title': 'Captain Tide', 'mascot.gender': 'boy' } } });
+
+  for (let i = 0; i < 4; i++) {
+    await api.logCardio(user, { activity_type: 'walk', duration_s: 600, started_at: `2026-11-30T1${i}:00:00Z` });
+  }
+  expect((await api.gamification(user)).level.level).toBeGreaterThanOrEqual(3);
+  const kit = await runTool(app.deps, { userId: user, actor: 'agent', channel: 'agent' }, 'preferences_manage', {
+    action: 'set', key: 'mascot.kit', value: 'obsidian', idempotency_key: randomUUID(),
+  }, { channel: 'agent', autoExecuteTier1: true });
+  expect(kit).toMatchObject({ ok: true, status: 'committed', tier: 1, data: { before: 'cobalt', after: 'obsidian' } });
+  expect((await api.settings(user)).preferences['mascot.kit']).toBe('obsidian');
+});
+
+it('retains Tide XP when the next training week begins without a new workout', async () => {
+  const user = await account();
+  await api.createGoal(user, { kind: 'training_frequency', mode: 'activate', effective_from: '2026-11-23', sessions_per_week: 1 });
+  const routine = await api.startWorkout(user, { title: 'Sunday session', started_at: '2026-11-29T15:00:00Z' });
+  await api.finishWorkout(user, routine.session.id, {});
+  const summaryAt = (iso: string) => app.deps.db.withUserTransaction(user, (tx) => getGamificationSummary(tx, new Date(iso)));
+  const sunday = await summaryAt('2026-11-29T22:00:00Z');
+  const monday = await summaryAt('2026-11-30T06:00:00Z');
+  expect(sunday.medals.find(({ id }) => id === 'goal_crusher')).toMatchObject({ tier: 'bronze', value: 1 });
+  expect(monday.level).toEqual(sunday.level);
+  expect(monday.xp_breakdown).toEqual(sunday.xp_breakdown);
+  await api.createGoal(user, { kind: 'training_frequency', mode: 'activate', effective_from: '2026-12-01', sessions_per_week: 2 });
+  const nextMonth = await summaryAt('2026-12-01T06:00:00Z');
+  expect(nextMonth.medals.find(({ id }) => id === 'goal_crusher')).toMatchObject({ tier: 'bronze', value: 1 });
+  expect(nextMonth.level.xp).toBeGreaterThanOrEqual(monday.level.xp);
+});
+
 it('derives gamification (rings, XP, mascot, medals) from existing records with zero new tables', async () => {
   const user = await account();
   const empty = GamificationSummaryDto.parse(await api.gamification(user));
@@ -1262,8 +1374,8 @@ it('derives gamification (rings, XP, mascot, medals) from existing records with 
     rings: { rings_closed: 0, perfect_day: false, fuel: { target: null, closed: false }, hydrate: { target: 2500, value: null } },
     mascot: { stage: 'rookie' },
   });
-  expect(empty.medals).toHaveLength(18);
-  expect(empty.monthly_challenges.length).toBeGreaterThan(0);
+  expect(empty.medals).toHaveLength(24);
+  expect(empty.monthly_challenges).toHaveLength(8);
 
   await api.createGoal(user, { kind: 'nutrition_targets', mode: 'activate', effective_from: '2026-11-01', energy_kcal: 2000, protein_g: 100 });
   const food = await api.createFood(user, { name: 'Fixture power bowl', preparation_state: 'prepared', per_100g: { energy_kcal: 200, protein_g: 12 } });
@@ -1287,6 +1399,13 @@ it('derives gamification (rings, XP, mascot, medals) from existing records with 
   });
   expect(g.xp_breakdown).toMatchObject({ meals_logged: 10, completed_workouts: 80, cardio_sessions: 40, weigh_ins: 10, hydration_target_days: 15 });
   expect(g.xp_breakdown.prs).toBeGreaterThanOrEqual(50);
+  expect(g.xp_breakdown.daily_quests).toBe(210);
+  expect(g.daily_combo_completed).toBe(true);
+  expect(g.daily_quests.every(({ completed }) => completed)).toBe(true);
+  for (const [id, value] of [['monthly_hydration', 1], ['monthly_cardio', 1], ['monthly_volume', 1050]] as const) {
+    expect(g.monthly_challenges.find((challenge) => challenge.id === id)).toMatchObject({ value, tier: 'locked' });
+  }
+  expect(g.medals.find((m) => m.id === 'ring_closer')?.value).toBe(4);
   expect(g.level.xp).toBe(Object.values(g.xp_breakdown).reduce((a, b) => a + b, 0));
   expect(g.level.level).toBeGreaterThan(1);
   expect(g.streak).toMatchObject({ current_days: 1, last_active_date: today, at_risk: false });
@@ -1294,7 +1413,7 @@ it('derives gamification (rings, XP, mascot, medals) from existing records with 
   expect(g.medals.find((m) => m.id === 'first_iron')).toMatchObject({ tier: 'bronze', value: 1 });
   expect(g.medals.find((m) => m.id === 'tonnage_titan')!.value).toBe(1050);
 
-  // Same summary from Today (prefetched goals/streaks/body trend) and from the MCP progress_summary section.
+  // Same summary from Today and the MCP progress_summary section.
   expect((await api.today(user, {})).gamification).toEqual(g);
   const mcpCtx = { userId: user, actor: 'mcp_client' as const, channel: 'mcp' as const };
   const full = await runTool(app.deps, mcpCtx, 'progress_summary', { sections: ['gamification'] }, { channel: 'mcp', scopes: ['nutrition:read', 'training:read', 'metrics:read', 'goals:read'] });

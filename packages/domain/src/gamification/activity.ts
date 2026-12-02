@@ -1,5 +1,9 @@
 import { calendarDate, dayNumber } from '../body/trends';
-import type { GamificationDaySummary, GamificationInput, GamificationStreakSummary, TideRingProgress } from './types';
+import {
+  DAILY_COMBO_MIN_QUESTS, DAILY_QUEST_RULES, XP_AWARDS,
+  type DailyQuestDto, type DailyQuestId, type GamificationDaySummary, type GamificationInput,
+  type GamificationStreakSummary, type TideRingProgress,
+} from './types';
 
 const NUTRITION_TARGET_FRACTION = 0.9;
 
@@ -58,6 +62,29 @@ function summarizeDay(row: GamificationDaySummary, input: GamificationInput) {
   };
 }
 
+export function streakMultiplier(currentDays: number): number {
+  if (currentDays >= 60) return 2;
+  if (currentDays >= 21) return 1.5;
+  if (currentDays >= 7) return 1.25;
+  if (currentDays >= 3) return 1.1;
+  return 1;
+}
+
+/** A zero target marks a quest whose corresponding goal has yet to be configured. */
+function dailyQuests(day: ReturnType<typeof summarizeDay>): DailyQuestDto[] {
+  const { protein, hydrate } = day.rings;
+  const quest = (id: DailyQuestId, progress: number, target: number, completed = target > 0 && progress >= target) => ({
+    id, ...DAILY_QUEST_RULES[id], progress, target, completed,
+  });
+  return [
+    quest('quest_fuel', day.meals, 1),
+    quest('quest_protein', protein.value ?? 0, (protein.target ?? 0) * NUTRITION_TARGET_FRACTION, protein.closed),
+    quest('quest_move', day.workouts + day.cardio, 1),
+    quest('quest_hydrate', hydrate.value ?? 0, hydrate.target ?? 0, hydrate.closed),
+    quest('quest_weigh_in', Number(day.weighedIn), 1),
+  ];
+}
+
 function summarizeStreak(today: number, activeDays: Set<number>, input: GamificationInput['streak']): GamificationStreakSummary {
   const reportedLast = input?.last_active_date == null ? null : dayNumber(input.last_active_date);
   const reportedCurrent = count(input?.current_days);
@@ -113,8 +140,13 @@ export function summarizeGamificationActivity(input: GamificationInput) {
   const totals = {
     meals_logged: 0, meal_days: 0, completed_workouts: 0, volume_kg: 0, prs: 0, cardio_sessions: 0,
     weigh_ins: 0, hydration_target_days: 0, hydration_days: 0, fuel_days: 0, protein_days: 0, macro_days: 0,
+    dual_macro_fuel_days: 0, perfect_days_count: 0, total_rings_closed: 0, strength_days_count: 0, daily_quests_xp: 0,
   };
   const activeDays = new Set<number>();
+  let questStreak = 0;
+  let previousActiveDay: number | null = null;
+  let todayQuests: DailyQuestDto[] = [];
+  let todayCombo = false;
   let recentStrengthDays = 0;
   let recentCardioDays = 0;
 
@@ -131,7 +163,25 @@ export function summarizeGamificationActivity(input: GamificationInput) {
     totals.fuel_days += Number(day.rings.fuel.closed);
     totals.protein_days += Number(day.rings.protein.closed);
     totals.macro_days += Number(day.macroDay);
-    if (day.active) activeDays.add(day.number);
+    totals.dual_macro_fuel_days += Number(day.rings.fuel.closed && day.rings.protein.closed);
+    totals.perfect_days_count += Number(day.rings.perfect_day);
+    totals.total_rings_closed += day.rings.rings_closed;
+    totals.strength_days_count += Number(day.strength);
+    if (day.active) {
+      activeDays.add(day.number);
+      questStreak = previousActiveDay === day.number - 1 ? questStreak + 1 : 1;
+      previousActiveDay = day.number;
+    }
+    const quests = dailyQuests(day);
+    const completedQuests = quests.filter(({ completed }) => completed);
+    const combo = completedQuests.length >= DAILY_COMBO_MIN_QUESTS;
+    const questXp = completedQuests.reduce((total, { xp_reward }) => total + xp_reward, combo ? XP_AWARDS.daily_quests : 0);
+    // Recompute each day at its earned streak length, so a later reset cannot remove past XP.
+    totals.daily_quests_xp += Math.round(questXp * streakMultiplier(day.active ? questStreak : 0));
+    if (day.number === todayNumber) {
+      todayQuests = quests;
+      todayCombo = combo;
+    }
     if (todayNumber - day.number < 7) {
       recentStrengthDays += Number(day.strength);
       recentCardioDays += Number(day.cardio > 0);
@@ -153,6 +203,8 @@ export function summarizeGamificationActivity(input: GamificationInput) {
     totals,
     recentStrengthDays,
     recentCardioDays,
+    todayQuests,
+    todayCombo,
     defaultWeeklyTrainingTarget: count(input.goals?.weekly_training_target),
     streak: summarizeStreak(todayNumber, activeDays, input.streak),
     milestones: summarizeMilestones(input.milestones),

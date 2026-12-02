@@ -175,9 +175,9 @@ export function OutboxInspector() {
       </div>
 
       {!state.supported ? (
-        <p className="mt-3 text-[12.5px] text-attn">IndexedDB unavailable — offline queuing disabled.</p>
+        <p className="mt-3 text-[12.5px] text-attn">IndexedDB unavailable: offline queuing disabled.</p>
       ) : state.entries.length === 0 ? (
-        <p className="mt-3 text-[12.5px] text-ink-3">Queue empty — offline changes appear here.</p>
+        <p className="mt-3 text-[12.5px] text-ink-3">Queue empty. Offline changes appear here.</p>
       ) : (
         <ul className="mt-3 divide-y divide-line border-y border-line">
           {state.entries.map((e) => (

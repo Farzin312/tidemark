@@ -331,7 +331,7 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
       {/* ── Desktop rail */}
       <aside className="fixed inset-y-0 left-0 z-40 hidden w-[208px] flex-col border-r border-line bg-elevated md:flex lg:w-[228px]">
         <div className="flex items-center gap-2.5 px-4 pb-4 pt-5 lg:px-5">
-          <Link href="/" aria-label="Tidemark — Today" className="rounded-lg">
+          <Link href="/" aria-label="Tidemark: Today" className="rounded-lg">
             <Wordmark />
           </Link>
           <EnvPill env={env} />
@@ -400,7 +400,7 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
       <header className="safe-t safe-x sticky top-0 z-30 border-b border-line bg-bg">
         <div className="mx-auto flex h-14 max-w-[1080px] items-center gap-2 px-4 md:px-6 lg:px-10">
           <div className="flex shrink-0 items-center gap-2 md:hidden">
-            <Link href="/" aria-label="Tidemark — Today" className="inline-flex min-h-[44px] items-center rounded-lg">
+            <Link href="/" aria-label="Tidemark: Today" className="inline-flex min-h-[44px] items-center rounded-lg">
               <Wordmark compact markOnly={!hideCommandPill} />
             </Link>
             <EnvPill env={env} />
@@ -452,7 +452,7 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
         </div>
         {status === 'unavailable' ? (
           <p role="status" className="border-t border-line bg-surface px-4 py-1.5 text-center text-[12px] text-ink-2 md:px-6 lg:px-10">
-            Offline — API unreachable. Local calculators remain available.
+            Offline: API unreachable. Local calculators remain available.
           </p>
         ) : null}
       </header>
@@ -628,7 +628,7 @@ export function ShellToggle() {
             aria-label={label}
             data-on={on}
             onClick={() => setPrefs({ shell: value })}
-            title={value === 'atelier' ? 'Atelier — dashboard' : 'Chronicle — timeline'}
+            title={value === 'atelier' ? 'Atelier: dashboard' : 'Chronicle: timeline'}
             className="seg-opt"
           >
             <Icon size={14} aria-hidden />

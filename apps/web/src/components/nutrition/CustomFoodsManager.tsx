@@ -66,7 +66,7 @@ export function CustomFoodsManager() {
 
   return (
     <div>
-      <p className="pb-3 text-[12.5px] leading-snug text-ink-3">Foods you added yourself — label entries and quick estimates. Fix a value once and every future log uses it.</p>
+      <p className="pb-3 text-[12.5px] leading-snug text-ink-3">Foods you added yourself, including label entries and quick estimates. Fix a value once and every future log uses it.</p>
 
       {foods.initial ? (
         <SkeletonRows rows={3} />
@@ -74,7 +74,7 @@ export function CustomFoodsManager() {
         <LoadError error={foods.error} what="your custom foods" onRetry={foods.reload} compact />
       ) : list.length === 0 ? (
         <div className="border-t border-line">
-          <EmptyState title="No custom foods yet">When a search comes up empty, add the food as a custom entry or a quick estimate — it shows up here.</EmptyState>
+          <EmptyState title="No custom foods yet">When a search comes up empty, add the food as a custom entry or a quick estimate, and it shows up here.</EmptyState>
         </div>
       ) : (
         <ul className="divide-y divide-line border-y border-line">
@@ -345,7 +345,7 @@ function CustomFoodEditor({ food, onClose }: { food: FoodSearchResult; onClose: 
                 </Field>
               ))}
             </div>
-            <p className="mt-2 text-[11.5px] text-ink-3">Leave a field blank when it isn&apos;t known — it stays “—”, never 0.</p>
+            <p className="mt-2 text-[11.5px] text-ink-3">Leave a field blank when it isn&apos;t known. It stays “—”, never 0.</p>
             {form.basis === 'per_serving' && !hasServing ? <p className="mt-1 text-[11.5px] text-gold-ink">Per-serving values need a serving name and its grams.</p> : null}
           </section>
 

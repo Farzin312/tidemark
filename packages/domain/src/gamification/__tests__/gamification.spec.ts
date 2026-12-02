@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   calendarDate, computeGamificationSummary, computeLevelFromXp, computeMascotState, computeMedals,
   computeMonthlyChallenges, computeTideRings, computeXpBreakdown, dayNumber,
-  MASCOT_STAGES, MEDAL_IDS, MONTHLY_CHALLENGE_IDS,
+  MASCOT_STAGES, MASCOT_UNLOCKS, MEDAL_IDS, MONTHLY_CHALLENGE_IDS,
   type GamificationDaySummary, type GamificationGoalMilestone, type GamificationInput, type MedalTier,
 } from '../../index';
 
@@ -26,7 +26,7 @@ describe('Tide gamification summary', () => {
   it('starts at Level 1 with honest missing targets and locked achievements', () => {
     const summary = computeGamificationSummary({ today });
     expect(summary.level).toEqual({ level: 1, xp: 0, xp_in_level: 0, xp_for_next_level: 100, rank_title: 'Tide Rookie' });
-    expect(Object.values(summary.xp_breakdown)).toEqual(Array(8).fill(0));
+    expect(Object.values(summary.xp_breakdown)).toEqual(Array(10).fill(0));
     expect(summary.mascot).toMatchObject({
       stage: 'rookie', mood: 'idle', training_stance: 'balanced', strength_score: 0, vitality_score: 0,
       goal_momentum: 0, next_stage: 'steady', levels_to_next_stage: 2,
@@ -36,8 +36,12 @@ describe('Tide gamification summary', () => {
     expect(summary.rings.protein).toEqual(summary.rings.fuel);
     expect(summary.rings.hydrate).toEqual(summary.rings.fuel);
     expect(summary.rings.move).toEqual({ value: 0, target: null, progress: null, closed: false });
-    expect(summary.medals.every(({ tier, value, progress_fraction }) => tier === 'locked' && value === 0 && progress_fraction === 0)).toBe(true);
+    expect(summary.medals.every(({ tier }) => tier === 'locked')).toBe(true);
+    expect(summary.medals.find(({ id }) => id === 'tide_ascendant')).toMatchObject({ value: 1, next_threshold: 3 });
     expect(summary.monthly_challenges.every(({ tier, times_earned }) => tier === 'locked' && times_earned === 0)).toBe(true);
+    expect(summary.daily_quests).toHaveLength(5);
+    expect(summary.daily_quests.every(({ completed }) => !completed)).toBe(true);
+    expect(summary.unlocks).toMatchObject({ unlocked_count: 6, total_count: 17, next_unlock: { required_level: 3 } });
   });
 
   it('awards each activity and unlocked medal tier once when lifetime totals overlap daily rows', () => {
@@ -50,9 +54,11 @@ describe('Tide gamification summary', () => {
     const summary = computeGamificationSummary(input);
     expect(summary.xp_breakdown).toEqual({
       meals_logged: 20, completed_workouts: 80, prs: 50, cardio_sessions: 40,
-      weigh_ins: 10, streak_days: 15, hydration_target_days: 15, medal_tiers: 900,
+      weigh_ins: 10, streak_days: 15, hydration_target_days: 15, medal_tiers: 950,
+      monthly_challenges: 0, daily_quests: 175,
     });
-    expect(summary.level.xp).toBe(1130);
+    expect(summary.level.xp).toBe(1355);
+    expect(summary.level.xp).toBe(Object.values(summary.xp_breakdown).reduce((sum, xp) => sum + xp, 0));
     expect(summary.xp_breakdown).toEqual(computeXpBreakdown(input));
     expect(summary.mascot).toEqual(computeMascotState(input, summary.level));
     expect(summary.rings).toEqual(computeTideRings(input));
@@ -81,6 +87,42 @@ describe('Tide gamification summary', () => {
     expect(expired.streak).toEqual({ current_days: 0, longest_days: 4, at_risk: false, last_active_date: '2026-08-09' });
     expect(expired.level).toEqual(inGrace.level);
     expect(expired.xp_breakdown.streak_days).toBe(60);
+  });
+
+  it('keeps historically multiplied quest and combo XP after midnight and streak expiration', () => {
+    const days = datesFrom('2026-08-08', 3).map(perfectRow);
+    const input = { today, days, goals: { targets } };
+    const completed = computeGamificationSummary(input);
+    expect(completed.daily_quests.every(({ completed }) => completed)).toBe(true);
+    expect(completed.daily_quests.find(({ id }) => id === 'quest_protein')).toMatchObject({ progress: 90, target: 90, unit: 'g' });
+    expect(completed).toMatchObject({ daily_combo_completed: true, streak_multiplier: 1.1, xp_breakdown: { daily_quests: 651 } });
+    for (const date of ['2026-08-11', '2026-08-12']) {
+      const reset = computeGamificationSummary({ ...input, today: date });
+      expect(reset.daily_quests.every(({ completed }) => !completed)).toBe(true);
+      expect(reset.daily_combo_completed).toBe(false);
+      expect(reset.level).toEqual(completed.level);
+      expect(reset.xp_breakdown).toEqual(completed.xp_breakdown);
+      expect(reset.streak_multiplier).toBe(date === '2026-08-11' ? 1.1 : 1);
+    }
+  });
+
+  it.each([[2, 1], [3, 1.1], [6, 1.1], [7, 1.25], [20, 1.25], [21, 1.5], [59, 1.5], [60, 2]])(
+    'reports the multiplier for a %s-day streak',
+    (current_days, multiplier) => {
+      const summary = computeGamificationSummary({ today, streak: { current_days, last_active_date: today } });
+      expect(summary.streak_multiplier).toBe(multiplier);
+    },
+  );
+
+  it('awards Tide Ascendant only once the level is independently reachable', () => {
+    const before = computeGamificationSummary({ today, total_meals_logged: 19 });
+    expect(before.level).toMatchObject({ xp: 290, level: 2 });
+    expect(before.medals.find(({ id }) => id === 'tide_ascendant')).toMatchObject({ tier: 'locked', value: 2 });
+    const after = computeGamificationSummary({ today, total_meals_logged: 20 });
+    expect(after.level).toMatchObject({ xp: 350, level: 3 });
+    expect(after.medals.find(({ id }) => id === 'tide_ascendant')).toMatchObject({ tier: 'bronze', value: 3, next_threshold: 8 });
+    expect(after.unlocks).toMatchObject({ unlocked_count: 9, next_unlock: { required_level: 8 } });
+    expect(new Set(MASCOT_UNLOCKS.map(({ id }) => id)).size).toBe(MASCOT_UNLOCKS.length);
   });
 
   it('extends a reported streak from before the provided activity history', () => {
@@ -146,10 +188,16 @@ describe('Tide rings', () => {
 
 describe('Tide monthly challenges', () => {
   it('tracks repeat earnings across months and reports the current month separately', () => {
-    const days = datesFrom('2026-07-01', 62).map((date, i) => ({ ...perfectRow(date), prs: Number(i % 3 === 0) }));
-    const august = computeMonthlyChallenges({ today: '2026-08-31', days, goals: { targets } });
+    const days = datesFrom('2026-07-01', 62).map((date, i) => ({
+      ...perfectRow(date), prs: Number(i % 3 === 0), cardio_sessions: 1, volume_kg: 1500,
+    }));
+    const input = { today: '2026-08-31', days, goals: { targets } };
+    const august = computeMonthlyChallenges(input);
     expect(august.map(({ id }) => id)).toEqual(MONTHLY_CHALLENGE_IDS);
-    expect(august.every(({ tier, times_earned, progress_fraction }) => tier === 'platinum' && times_earned === 2 && progress_fraction === 1)).toBe(true);
+    for (const challenge of august) {
+      expect(challenge).toMatchObject({ tier: 'platinum', times_earned: 2, next_tier_threshold: null, progress_fraction: 1 });
+    }
+    expect(computeXpBreakdown(input).monthly_challenges).toBe(8 * 2 * 75);
     const september = computeMonthlyChallenges({ today: '2026-09-01', days, goals: { targets } });
     for (const challenge of september) {
       expect(challenge).toMatchObject({
@@ -163,7 +211,11 @@ describe('Tide monthly challenges', () => {
       .map((day) => ({ date: `2026-07-${day}`, completed_workouts: 1, weekly_training_target: 2 }));
     const weekly = computeMonthlyChallenges({ today: '2026-07-22', days: weeklyDays });
     expect(weekly.find(({ id }) => id === 'monthly_iron')).toMatchObject({
-      tier: 'bronze', unit: 'training_target_weeks', threshold: 4, value: 4, progress_fraction: 1, times_earned: 1,
+      tier: 'bronze', unit: 'workouts', next_tier_threshold: 16, value: 8, progress_fraction: 1, times_earned: 1,
+    });
+    const short = computeMonthlyChallenges({ today: '2026-07-14', days: weeklyDays });
+    expect(short.find(({ id }) => id === 'monthly_iron')).toMatchObject({
+      tier: 'locked', unit: 'training_target_weeks', next_tier_threshold: 4, value: 3, progress_fraction: 0.75,
     });
     const workouts = computeMonthlyChallenges({ today: '2026-07-31', days: [{ date: '2026-07-10', completed_workouts: 12 }] });
     expect(workouts.find(({ id }) => id === 'monthly_iron')).toMatchObject({ tier: 'bronze', unit: 'workouts', threshold: 12, value: 12 });
@@ -184,7 +236,7 @@ describe('Tide monthly challenges', () => {
 });
 
 describe('Tide medals', () => {
-  it('advances each of the eighteen medals through all four unlock tiers', () => {
+  it('advances all 24 medals through their four unlock tiers', () => {
     const dates = datesFrom('2025-01-01', 400);
     const days = dates.map((date, i): GamificationDaySummary => ({
       ...perfectRow(date),
@@ -205,6 +257,9 @@ describe('Tide medals', () => {
     }
     expect(medals.map(({ id }) => id)).toEqual(MEDAL_IDS);
     expect([...new Set(medals.map(({ category }) => category))]).toEqual(['strength', 'nutrition', 'consistency', 'mastery']);
+    for (const category of ['strength', 'nutrition', 'consistency', 'mastery']) {
+      expect(medals.filter((medal) => medal.category === category)).toHaveLength(6);
+    }
     for (const [i, medal] of medals.entries()) {
       expect([...observed[i]!], medal.id).toEqual(['locked', 'bronze', 'silver', 'gold', 'obsidian']);
       expect(medal).toMatchObject({ next_threshold: null, progress_fraction: 1 });

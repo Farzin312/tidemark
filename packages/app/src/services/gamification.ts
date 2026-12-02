@@ -5,14 +5,14 @@
  * cardio_activities, body_measurements, preferences and goals) — no gamification tables are stored. The pure scoring lives
  * in `@cadence/domain` (`computeGamificationSummary`); this service only gathers per-day facts and validates the DTO.
  */
-import { GamificationSummaryDto, type GoalDto, type StreaksSummaryDto } from '@cadence/contracts';
-import { computeGamificationSummary, type GamificationDaySummary, type GamificationGoals, type GamificationInput } from '@cadence/domain';
+import { GamificationSummaryDto, MASCOT_PREFERENCE_SCHEMAS, type GoalDto, type MascotPreferenceKey } from '@cadence/contracts';
+import { MASCOT_UNLOCKS, computeGamificationSummary, type GamificationDaySummary, type GamificationGoals, type GamificationInput } from '@cadence/domain';
 import type { UserTx } from '@cadence/db';
 import { getProfileInfo, todayFor, type ProfileInfo } from '../core';
+import { Errors } from '../errors';
 import { toNum } from '../util/num';
-import { addDays } from '../util/time';
 import { getCoachProfile } from './coach-profile';
-import { activeGoals } from './goals';
+import { activeGoals, getGoalMilestones } from './goals';
 import { bodySnapshot } from './progress';
 
 /** Matches `getHydrationDay`: the hydration card shows 2.5 L until the user sets a target. */
@@ -49,8 +49,51 @@ export interface GamificationPrefetch {
   trendKg?: number | null;
   /** Active goals as of today when the caller already loaded them. */
   goals?: readonly GoalDto[];
-  /** Streak summary when the caller already loaded it (reported streaks merge with the derived active days). */
-  streaks?: StreaksSummaryDto;
+}
+
+export const MASCOT_PREFERENCE_DEFAULTS = {
+  'mascot.gender': 'auto',
+  'mascot.kit': 'cobalt',
+  'mascot.accessory': 'none',
+  'mascot.aura': 'none',
+  'mascot.title': null,
+} as const satisfies Record<MascotPreferenceKey, string | null>;
+
+export async function getMascotCustomization(tx: UserTx) {
+  const { rows } = await tx.query<{ key: string; value_json: unknown }>(
+    "SELECT key, value_json FROM preferences WHERE user_id = $1 AND namespace = 'mascot'", [tx.userId],
+  );
+  const stored = new Map(rows.map(({ key, value_json }) => [`mascot.${key}`, value_json]));
+  function valueFor<K extends MascotPreferenceKey>(key: K) {
+    const parsed = MASCOT_PREFERENCE_SCHEMAS[key].safeParse(stored.get(key));
+    return parsed.success ? parsed.data : MASCOT_PREFERENCE_DEFAULTS[key];
+  }
+  return {
+    gender: valueFor('mascot.gender'),
+    kit: valueFor('mascot.kit'),
+    accessory: valueFor('mascot.accessory'),
+    aura: valueFor('mascot.aura'),
+    title: valueFor('mascot.title'),
+  };
+}
+
+export async function lockMascotPreferences(tx: UserTx) {
+  await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`mascot:${tx.userId}`]);
+}
+
+/** Shared by Settings, both tool channels, and undo. Serialize changes before reading the prior value. */
+export async function prepareMascotPreference(tx: UserTx, now: Date, key: MascotPreferenceKey, value: unknown) {
+  const parsed = MASCOT_PREFERENCE_SCHEMAS[key].safeParse(value);
+  if (!parsed.success) throw Errors.validation(`Invalid value for ${key}: ${parsed.error.issues[0]?.message}`, key);
+  await lockMascotPreferences(tx);
+  const unlock = MASCOT_UNLOCKS.find((item) => key === `mascot.${item.kind}` && item.value === parsed.data);
+  if (unlock && unlock.required_level > 1) {
+    const { level } = await getGamificationSummary(tx, now, undefined, { ratePerWeekKg: null });
+    if (level.level < unlock.required_level) {
+      throw Errors.validation(`${unlock.label} unlocks at Level ${unlock.required_level} (you are Level ${level.level})`, key);
+    }
+  }
+  return parsed.data;
 }
 
 function hydrationDateFromKey(key: string): string | null {
@@ -173,12 +216,10 @@ export async function getGamificationSummary(
   const p = profile ?? (await getProfileInfo(tx));
   const today = todayFor(p, now);
 
-  const [dayRows, hydration, goals, coach] = await Promise.all([
-    loadDayRows(tx, today),
-    loadHydration(tx, today),
-    prefetch.goals ? Promise.resolve(prefetch.goals) : activeGoals(tx, today),
-    getCoachProfile(tx, ['goal_focus']),
-  ]);
+  const dayRows = await loadDayRows(tx, today);
+  const hydration = await loadHydration(tx, today);
+  const goals = prefetch.goals ?? await activeGoals(tx, today);
+  const coach = await getCoachProfile(tx, ['goal_focus']);
   let ratePerWeekKg = prefetch.ratePerWeekKg;
   let trendKg: number | null = prefetch.trendKg ?? null;
   if (ratePerWeekKg === undefined) {
@@ -220,6 +261,7 @@ export async function getGamificationSummary(
 
   const nutrition = goals.find((g) => g.kind === 'nutrition_targets');
   const frequency = goals.find((g) => g.kind === 'training_frequency');
+  const milestones = await getGoalMilestones(tx, today, p.weekStart, dayRows);
   const input: GamificationInput = {
     today,
     days: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)),
@@ -241,19 +283,7 @@ export async function getGamificationSummary(
       weigh_in_days: dayRows.filter((r) => r.weigh_ins > 0).length,
     },
     hydration: { target_ml: hydration.targetMl, today_total_ml: hydration.byDate.get(today) ?? null },
-    ...(prefetch.streaks
-      ? {
-          streak: {
-            current_days: prefetch.streaks.logging_streak_days,
-            longest_days: prefetch.streaks.longest_logging_streak_days,
-            // A live streak that skipped today necessarily ended yesterday.
-            last_active_date: prefetch.streaks.logged_today ? today : prefetch.streaks.logging_streak_days > 0 ? addDays(today, -1) : null,
-          },
-        }
-      : {}),
-    milestones: goals
-      .filter((g) => g.progress_fraction !== null)
-      .map((g) => ({ id: g.id, status: (g.progress_fraction ?? 0) >= 1 ? ('achieved' as const) : ('active' as const), progress_fraction: g.progress_fraction })),
+    milestones,
   };
 
   return GamificationSummaryDto.parse(computeGamificationSummary(input));

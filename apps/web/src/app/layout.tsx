@@ -58,7 +58,7 @@ export const metadata: Metadata = {
   openGraph: {
     type: 'website',
     siteName: 'Tidemark',
-    title: 'Tidemark — Fuel. Train. Rise with the tide.',
+    title: 'Tidemark | Fuel. Train. Rise with the tide.',
     description: DESCRIPTION,
     url: '/',
     locale: 'en_US',
@@ -66,7 +66,7 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'Tidemark — Fuel. Train. Rise with the tide.',
+    title: 'Tidemark | Fuel. Train. Rise with the tide.',
     description: DESCRIPTION,
     images: [OG_IMAGE],
   },

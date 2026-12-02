@@ -328,7 +328,7 @@ export function Backfill({ onSaved }: { onSaved?: () => void }) {
             </span>
           ) : null}
           {futureCount > 0 ? <span className="text-err">Future date detected. </span> : null}
-          {dupDates ? <span className="text-attn">Duplicate date — both will be logged. </span> : null}
+          {dupDates ? <span className="text-attn">Duplicate date: both will be logged. </span> : null}
           Blank cells are skipped.
         </p>
         <button type="button" className="btn btn-primary tactile" disabled={busy || entries.length === 0 || badCount > 0 || futureCount > 0} onClick={() => void save()}>

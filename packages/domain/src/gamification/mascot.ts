@@ -1,9 +1,8 @@
 import { count, summarizeGamificationActivity, type GamificationActivity } from './activity';
-import { computeAchievements } from './medals';
 import {
-  MASCOT_STAGES, XP_AWARDS,
+  MASCOT_STAGES, MASCOT_UNLOCKS, XP_AWARDS,
   type GamificationInput, type GamificationLevel, type GamificationXpBreakdown, type MascotMood,
-  type MascotState, type MedalProgressDto, type TrainingStance,
+  type MascotState, type MascotUnlocksSummary, type MedalProgressDto, type TrainingStance,
 } from './types';
 
 const XP_PER_LEVEL = 100;
@@ -37,7 +36,13 @@ const MEDAL_XP = {
   obsidian: XP_AWARDS.medal_tiers.bronze + XP_AWARDS.medal_tiers.silver + XP_AWARDS.medal_tiers.gold + XP_AWARDS.medal_tiers.obsidian,
 };
 
-export function awardGamificationXp({ totals, streak }: GamificationActivity, medals: readonly MedalProgressDto[]): GamificationXpBreakdown {
+export function medalXp({ tier }: MedalProgressDto): number {
+  return MEDAL_XP[tier];
+}
+
+export function awardGamificationXp(
+  { totals, streak }: GamificationActivity, medals: readonly MedalProgressDto[], monthlyChallengesEarned: number,
+): GamificationXpBreakdown {
   return {
     meals_logged: count(totals.meals_logged * XP_AWARDS.meals_logged),
     completed_workouts: count(totals.completed_workouts * XP_AWARDS.completed_workouts),
@@ -46,13 +51,19 @@ export function awardGamificationXp({ totals, streak }: GamificationActivity, me
     weigh_ins: count(totals.weigh_ins * XP_AWARDS.weigh_ins),
     streak_days: count(streak.longest_days * XP_AWARDS.streak_days),
     hydration_target_days: count(totals.hydration_target_days * XP_AWARDS.hydration_target_days),
-    medal_tiers: medals.reduce((xp, { tier }) => xp + MEDAL_XP[tier], 0),
+    medal_tiers: medals.reduce((xp, medal) => xp + medalXp(medal), 0),
+    monthly_challenges: count(monthlyChallengesEarned * XP_AWARDS.monthly_challenges),
+    daily_quests: count(totals.daily_quests_xp),
   };
 }
 
-export function computeXpBreakdown(input: GamificationInput): GamificationXpBreakdown {
-  const activity = summarizeGamificationActivity(input);
-  return awardGamificationXp(activity, computeAchievements(activity).medals);
+export function computeMascotUnlocks(level: number): MascotUnlocksSummary {
+  const nextIndex = MASCOT_UNLOCKS.findIndex(({ required_level }) => required_level > level);
+  return {
+    unlocked_count: nextIndex < 0 ? MASCOT_UNLOCKS.length : nextIndex,
+    total_count: MASCOT_UNLOCKS.length,
+    next_unlock: MASCOT_UNLOCKS[nextIndex] ?? null,
+  };
 }
 
 const CAPTIONS = {

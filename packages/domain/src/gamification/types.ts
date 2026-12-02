@@ -107,11 +107,35 @@ export interface TideRingsSummary {
   perfect_weeks_count: number;
 }
 
+export type DailyQuestId = 'quest_fuel' | 'quest_protein' | 'quest_move' | 'quest_hydrate' | 'quest_weigh_in';
+
+export interface DailyQuestDto {
+  id: DailyQuestId;
+  title: string;
+  description: string;
+  xp_reward: number;
+  completed: boolean;
+  progress: number;
+  target: number;
+  unit: string;
+}
+
+export const DAILY_QUEST_RULES = {
+  quest_fuel: { title: 'Fuel Up', description: 'Log a meal today.', xp_reward: 25, unit: 'meals' },
+  quest_protein: { title: 'Protein Anchor', description: 'Reach 90% of your configured protein target.', xp_reward: 35, unit: 'g' },
+  quest_move: { title: 'Make a Move', description: 'Complete a workout or cardio session.', xp_reward: 50, unit: 'sessions' },
+  quest_hydrate: { title: 'Hydration Check', description: 'Reach your configured water target.', xp_reward: 25, unit: 'ml' },
+  quest_weigh_in: { title: 'Weigh In', description: 'Log a weigh-in today.', xp_reward: 25, unit: 'weigh-ins' },
+} as const satisfies Record<DailyQuestId, Omit<DailyQuestDto, 'id' | 'completed' | 'progress' | 'target'>>;
+
 export const MONTHLY_CHALLENGE_IDS = [
   'monthly_consistency', 'monthly_iron', 'monthly_protein', 'monthly_pr_hunter', 'monthly_perfect_weeks',
+  'monthly_hydration', 'monthly_cardio', 'monthly_volume',
 ] as const;
 export type MonthlyChallengeId = (typeof MONTHLY_CHALLENGE_IDS)[number];
-export type MonthlyChallengeUnit = 'active_days' | 'workouts' | 'training_target_weeks' | 'protein_days' | 'prs' | 'perfect_weeks';
+export type MonthlyChallengeUnit =
+  | 'active_days' | 'workouts' | 'training_target_weeks' | 'protein_days' | 'prs' | 'perfect_weeks'
+  | 'hydration_days' | 'cardio_sessions' | 'volume_kg';
 
 export interface MonthlyChallengeDto {
   id: MonthlyChallengeId;
@@ -121,6 +145,7 @@ export interface MonthlyChallengeDto {
   unit: MonthlyChallengeUnit;
   /** Threshold for earning the challenge. Higher thresholds determine its tier. */
   threshold: number;
+  next_tier_threshold: number | null;
   progress_fraction: number;
   times_earned: number;
   /** Chronological YYYY-MM values, including the current month once earned. */
@@ -128,10 +153,10 @@ export interface MonthlyChallengeDto {
 }
 
 export const MEDAL_IDS = [
-  'first_iron', 'pr_breaker', 'tonnage_titan', 'split_devotee', 'heavy_volume_day',
-  'fuel_architect', 'protein_anchor', 'hydration_wave', 'macro_maestro',
-  'tide_rising', 'scale_clarity', 'cardio_engine', 'perfect_week', 'consistent_month',
-  'course_set', 'goal_crusher', 'monthly_champion', 'all_rounder',
+  'first_iron', 'pr_breaker', 'tonnage_titan', 'split_devotee', 'heavy_volume_day', 'iron_cadence',
+  'fuel_architect', 'protein_anchor', 'hydration_wave', 'macro_maestro', 'meal_architect', 'fuel_rhythm',
+  'tide_rising', 'scale_clarity', 'cardio_engine', 'perfect_week', 'consistent_month', 'perfect_day_club',
+  'course_set', 'goal_crusher', 'monthly_champion', 'all_rounder', 'ring_closer', 'tide_ascendant',
 ] as const;
 export type MedalId = (typeof MEDAL_IDS)[number];
 
@@ -157,6 +182,45 @@ export const MASCOT_STAGES = [
   { stage: 'apex', min_level: 60, rank_title: 'Apex Tide' },
 ] as const satisfies readonly { stage: MascotStage; min_level: number; rank_title: string }[];
 
+export interface MascotUnlockItem {
+  id: string;
+  kind: 'kit' | 'accessory' | 'aura';
+  value: string;
+  label: string;
+  required_level: number;
+  stage: MascotStage;
+  description: string;
+}
+
+/** Sorted by required level, with catalog order breaking ties for the next unlock. */
+export const MASCOT_UNLOCKS: readonly MascotUnlockItem[] = [
+  { id: 'kit_cobalt', kind: 'kit', value: 'cobalt', label: 'Cobalt Kit', required_level: 1, stage: 'rookie', description: 'Tide’s cobalt training kit.' },
+  { id: 'kit_tangerine', kind: 'kit', value: 'tangerine', label: 'Tangerine Kit', required_level: 1, stage: 'rookie', description: 'Tide’s tangerine training kit.' },
+  { id: 'accessory_none', kind: 'accessory', value: 'none', label: 'No Accessory', required_level: 1, stage: 'rookie', description: 'Wear the kit on its own.' },
+  { id: 'accessory_headband', kind: 'accessory', value: 'headband', label: 'Headband', required_level: 1, stage: 'rookie', description: 'A sporty training headband.' },
+  { id: 'aura_none', kind: 'aura', value: 'none', label: 'No Aura', required_level: 1, stage: 'rookie', description: 'Show Tide without an aura.' },
+  { id: 'aura_cobalt_ring', kind: 'aura', value: 'cobalt_ring', label: 'Cobalt Ring', required_level: 1, stage: 'rookie', description: 'A cobalt ring around Tide.' },
+  { id: 'kit_obsidian', kind: 'kit', value: 'obsidian', label: 'Obsidian Kit', required_level: 3, stage: 'steady', description: 'A dark training kit.' },
+  { id: 'accessory_wristbands', kind: 'accessory', value: 'wristbands', label: 'Wristbands', required_level: 3, stage: 'steady', description: 'A pair of training wristbands.' },
+  { id: 'aura_tangerine_burst', kind: 'aura', value: 'tangerine_burst', label: 'Tangerine Burst', required_level: 3, stage: 'steady', description: 'A burst of tangerine around Tide.' },
+  { id: 'kit_gold', kind: 'kit', value: 'gold', label: 'Gold Kit', required_level: 8, stage: 'forged', description: 'A gold training kit.' },
+  { id: 'accessory_shades', kind: 'accessory', value: 'shades', label: 'Shades', required_level: 8, stage: 'forged', description: 'A pair of sporty shades.' },
+  { id: 'aura_gold_halo', kind: 'aura', value: 'gold_halo', label: 'Gold Halo', required_level: 8, stage: 'forged', description: 'A gold halo around Tide.' },
+  { id: 'kit_platinum', kind: 'kit', value: 'platinum', label: 'Platinum Kit', required_level: 16, stage: 'vanguard', description: 'A platinum training kit.' },
+  { id: 'accessory_laurel', kind: 'accessory', value: 'laurel', label: 'Laurel', required_level: 16, stage: 'vanguard', description: 'A laurel wreath for Tide.' },
+  { id: 'aura_apex_stars', kind: 'aura', value: 'apex_stars', label: 'Apex Stars', required_level: 16, stage: 'vanguard', description: 'A cluster of stars around Tide.' },
+  { id: 'kit_crimson', kind: 'kit', value: 'crimson', label: 'Crimson Kit', required_level: 32, stage: 'titan', description: 'A crimson training kit.' },
+  { id: 'accessory_crown', kind: 'accessory', value: 'crown', label: 'Crown', required_level: 32, stage: 'titan', description: 'A crown for Tide.' },
+];
+
+export interface MascotUnlocksSummary {
+  unlocked_count: number;
+  total_count: number;
+  next_unlock: MascotUnlockItem | null;
+}
+
+export const DAILY_COMBO_MIN_QUESTS = 3;
+
 export const XP_AWARDS = {
   meals_logged: 10,
   completed_workouts: 80,
@@ -166,9 +230,12 @@ export const XP_AWARDS = {
   streak_days: 15,
   hydration_target_days: 15,
   medal_tiers: { bronze: 50, silver: 100, gold: 200, obsidian: 400 },
+  monthly_challenges: 75,
+  /** Base XP added for a daily quest combo, before that day’s streak multiplier. */
+  daily_quests: 50,
 } as const;
 
-export type GamificationXpBreakdown = { [Source in keyof typeof XP_AWARDS]: number };
+export type GamificationXpBreakdown = { -readonly [Source in keyof typeof XP_AWARDS]: number };
 
 export interface GamificationLevel {
   level: number;
@@ -197,6 +264,11 @@ export interface GamificationSummary {
   mascot: MascotState;
   rings: TideRingsSummary;
   streak: GamificationStreakSummary;
+  /** Live multiplier. Each historical quest day retains the multiplier it earned. */
+  streak_multiplier: number;
+  daily_quests: readonly DailyQuestDto[];
+  daily_combo_completed: boolean;
+  unlocks: MascotUnlocksSummary;
   monthly_challenges: readonly MonthlyChallengeDto[];
   medals: readonly MedalProgressDto[];
 }

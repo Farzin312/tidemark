@@ -235,7 +235,7 @@ function AddFoodBody({ date, slot: initialSlot, onClose, onScan, initialTab }: {
                           </p>
                           <p className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12.5px] text-ink-2">
                             <span className="font-semibold text-ink">
-                              <Num value={energyValue(macros.energy_kcal, units)} unit={units.energy_unit} estimated={est} why={est ? 'Your estimate — not lab-verified' : undefined} />
+                              <Num value={energyValue(macros.energy_kcal, units)} unit={units.energy_unit} estimated={est} why={est ? 'Your estimate (not lab-verified)' : undefined} />
                             </span>
                             <span>
                               <span className="font-semibold text-accent-ink">P</span> <Num value={macros.protein_g} decimals={1} estimated={est} />
@@ -377,7 +377,7 @@ function SavedPanel({
             <LoadError error={aliases.error} what="shortcuts" onRetry={aliases.reload} compact />
           </div>
         ) : aliasList.length === 0 ? (
-          <p className="mt-1.5 text-[12.5px] text-ink-3">No shortcuts yet — add a phrase when you create a food.</p>
+          <p className="mt-1.5 text-[12.5px] text-ink-3">No shortcuts yet. Add a phrase when you create a food.</p>
         ) : (
           <ul className="mt-1 divide-y divide-line border-y border-line">
             {aliasList.map((a) => {
@@ -421,7 +421,7 @@ function SavedPanel({
             <LoadError error={recipes.error} what="recipes" onRetry={recipes.reload} compact />
           </div>
         ) : recipeList.length === 0 ? (
-          <p className="mt-1.5 text-[12.5px] text-ink-3">No recipes yet — build one under Nutrition → Recipes &amp; Foods.</p>
+          <p className="mt-1.5 text-[12.5px] text-ink-3">No recipes yet. Build one under Nutrition → Recipes &amp; Foods.</p>
         ) : (
           <ul className="mt-1 divide-y divide-line border-y border-line">
             {recipeList.map((r) => {
@@ -439,7 +439,7 @@ function SavedPanel({
                         <span className="font-semibold text-accent-ink">P</span> <TotalNum totals={r.per_serving} code="protein_g" decimals={0} />
                       </span>
                       <span>
-                        <Num value={r.serving_grams} unit="g" unknownTip="No serving weight — 100 g is added; adjust in the tray" /> serving
+                        <Num value={r.serving_grams} unit="g" unknownTip="No serving weight; 100 g is added (adjust in the tray)" /> serving
                       </span>
                     </p>
                   </div>
@@ -525,7 +525,7 @@ function QuickAdd({ date, slot }: { date: string; slot: MealSlot }) {
         )
       ) : (
         <p className="text-[12px] text-ink-3">
-          Separate foods with commas. Rows open for review in <span className="font-medium text-ink-2">{SLOT_LABEL[slot]}</span> — nothing is logged until you confirm.
+          Separate foods with commas. Rows open for review in <span className="font-medium text-ink-2">{SLOT_LABEL[slot]}</span>; nothing is logged until you confirm.
         </p>
       )}
     </div>

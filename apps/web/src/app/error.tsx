@@ -1,5 +1,6 @@
 'use client';
 
+import { TideMascot } from '../components/mascot/TideMascot';
 import Link from 'next/link';
 import { useEffect } from 'react';
 
@@ -16,14 +17,11 @@ export default function RouteError({ error, reset }: { error: Error & { digest?:
   return (
     <div role="alert" className="grid min-h-[62dvh] place-items-center px-4 py-12">
       <div className="flex w-full max-w-[460px] flex-col items-center text-center">
-        <span className="tide-float inline-block">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/mascot/tide-lost.png" width={168} height={168} alt="" aria-hidden draggable={false} decoding="async" className="tide-art" />
-        </span>
+        <TideMascot stage="rookie" pose="lost" size={168} ariaLabel="" />
         <span className="chip chip-coral mt-4">Hit a snag</span>
         <h1 className="mt-3 text-[24px] font-semibold leading-tight tracking-[-0.03em] text-ink">This screen tripped up</h1>
         <p className="mt-2 max-w-[42ch] text-[14px] leading-snug text-ink-2">
-          Something went wrong while loading it. Everything you&apos;ve logged is safe — try again, or head back to Today.
+          Something went wrong while loading it. Everything you&apos;ve logged is safe. Try again, or head back to Today.
         </p>
         {error.digest ? (
           <p className="mt-3 text-[12px] text-ink-3">

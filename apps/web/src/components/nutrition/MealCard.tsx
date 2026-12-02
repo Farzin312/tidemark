@@ -1,10 +1,10 @@
 'use client';
 
-import { ArrowRight, BookmarkPlus, Check, CopyPlus, Loader2, Trash2, X } from 'lucide-react';
+import { ArrowRight, BookmarkPlus, Check, CopyPlus, Info, Loader2, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
 import type { MealEntryDto, MealItemDto, MealReviseChange, UndoRef } from '@cadence/contracts';
 import { api, notifyDataChanged, type FoodAliasDto, type FoodSearchResult, type RecipeInput } from '../../lib/client/api';
-import { ESTIMATED_TIP, isEstimatedItem, supportsCookedRawToggle } from '../../lib/client/foods';
+import { ESTIMATED_TIP, formatFoodDisplayName, isEstimatedItem, supportsCookedRawToggle } from '../../lib/client/foods';
 import { fmt, fmtTime, SLOT_LABEL, toNumber } from '../../lib/client/format';
 import { mealsFromEntries } from '../../lib/client/repeat';
 import { playSound } from '../../lib/client/sound';
@@ -24,16 +24,21 @@ function undoFrom(res: unknown): UndoRef | null {
   return null;
 }
 
+function macroDecimals(value: number | null): number {
+  if (value === null || !Number.isFinite(value)) return 0;
+  return Math.abs(value - Math.round(value)) < 0.05 ? 0 : 1;
+}
+
 /**
  * Logged meal with inline, reversible edits. Every edit creates a new immutable revision server-side.
- * A flat Cobalt & Tangerine Pop tactile card with hairline item rows — un-nested, solid tones, crisp typography.
+ * A flat Cobalt & Tangerine Pop tactile card with hairline item rows, solid tones, and crisp typography.
  *
  * Pass the day on screen (`date`) and the server's `today`: on any other day the header offers
  * "Copy to today", which re-logs the meal today with a fresh nutrient snapshot.
  *
  * "Save preset" turns the meal into a 1-serving recipe (optionally with a shortcut phrase). Pass the user's
  * shortcuts (`aliases`, fetched once by the page) and a grams correction on an item a shortcut points at
- * offers to update that shortcut's default — never silently.
+ * offers to update that shortcut's default, never silently.
  */
 export function MealCard({ entry, date, today, aliases }: { entry: MealEntryDto; date?: string; today?: string; aliases?: readonly FoodAliasDto[] | null }) {
   const toast = useToast();
@@ -43,6 +48,18 @@ export function MealCard({ entry, date, today, aliases }: { entry: MealEntryDto;
   const canCopy = date !== undefined && today !== undefined && date !== today && entry.items.length > 0;
   const canPreset = entry.items.some((i) => i.food_id !== null && i.grams > 0);
   const mealName = entry.title ?? SLOT_LABEL[entry.meal_slot] ?? 'Meal';
+
+  // Flat 3px macro energy proportion strip (Cobalt = Protein, Tangerine = Carbs, Gold = Fat).
+  const proteinVal = Math.max(0, totalsState(entry.totals, 'protein_g').value ?? 0);
+  const carbsVal = Math.max(0, totalsState(entry.totals, 'carbohydrate_g').value ?? 0);
+  const fatVal = Math.max(0, totalsState(entry.totals, 'fat_g').value ?? 0);
+  const pKcal = proteinVal * 4;
+  const cKcal = carbsVal * 4;
+  const fKcal = fatVal * 9;
+  const macroKcal = pKcal + cKcal + fKcal;
+  const pPct = macroKcal > 0 ? (pKcal / macroKcal) * 100 : 0;
+  const cPct = macroKcal > 0 ? (cKcal / macroKcal) * 100 : 0;
+  const fPct = macroKcal > 0 ? (fKcal / macroKcal) * 100 : 0;
 
   /** A grams correction on an item a shortcut points at: offer to make the new weight its default. */
   const onCorrected = (item: MealItemDto, grams: number) => {
@@ -142,40 +159,48 @@ export function MealCard({ entry, date, today, aliases }: { entry: MealEntryDto;
 
   return (
     <article className="card overflow-hidden">
-      <header className="flex items-center gap-2.5 border-b border-line bg-surface/45 py-2.5 pl-4 pr-2 sm:gap-3 sm:pl-5 sm:pr-3">
+      <header className="flex items-center gap-2.5 bg-surface/45 py-2.5 pl-4 pr-2 sm:gap-3 sm:pl-5 sm:pr-3">
         <div className="min-w-0 flex-1">
-          <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="text-[15px] font-semibold tracking-[-0.01em] text-ink">{entry.title ?? SLOT_LABEL[entry.meal_slot] ?? 'Meal'}</span>
-            <span className="num text-[11.5px] text-ink-3">{fmtTime(entry.logged_at)}</span>
+          <p className="line-clamp-2 break-words text-[15px] font-semibold leading-snug tracking-[-0.015em] text-ink" title={mealName}>
+            {mealName}
+          </p>
+          <p className="mt-1 flex min-h-[22px] flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="num text-[12px] text-ink-3">{fmtTime(entry.logged_at)}</span>
             <ChannelBadge channel={entry.source_channel} />
-            {entry.revision_number > 1 ? <span className="chip num" data-tip="Edited — earlier revisions are kept">Rev #{entry.revision_number}</span> : null}
+            {entry.revision_number > 1 ? (
+              <span className="chip num" data-tip="Edited (earlier revisions are kept)">
+                Rev #{entry.revision_number}
+              </span>
+            ) : null}
           </p>
           <p className="mt-1 flex flex-wrap items-center gap-x-3 text-[12.5px] text-ink-2 sm:hidden">
             <span>
-              <span className="font-semibold text-accent-ink">P</span> <TotalNum totals={entry.totals} code="protein_g" decimals={0} />
+              <span className="font-semibold text-accent-ink">P</span> <TotalNum totals={entry.totals} code="protein_g" decimals={0} unit="g" compact />
             </span>
             <span>
-              <span className="font-semibold text-coral-ink">C</span> <TotalNum totals={entry.totals} code="carbohydrate_g" decimals={0} />
+              <span className="font-semibold text-coral-ink">C</span> <TotalNum totals={entry.totals} code="carbohydrate_g" decimals={0} unit="g" compact />
             </span>
             <span>
-              <span className="font-semibold text-gold-ink">F</span> <TotalNum totals={entry.totals} code="fat_g" decimals={0} />
+              <span className="font-semibold text-gold-ink">F</span> <TotalNum totals={entry.totals} code="fat_g" decimals={0} unit="g" compact />
             </span>
           </p>
         </div>
-        <p className="flex shrink-0 items-baseline gap-3 text-[13px] text-ink-2">
-          <span className="text-[17px] font-semibold tracking-[-0.02em] text-ink">
-            <TotalNum totals={entry.totals} code="energy_kcal" unit="kcal" />
+        <div className="flex shrink-0 items-baseline gap-2.5 text-[13px] text-ink-2 sm:gap-3">
+          <span className="text-[16px] font-semibold tracking-[-0.02em] text-ink">
+            <TotalNum totals={entry.totals} code="energy_kcal" unit="kcal" compact />
           </span>
-          <span className="hidden sm:inline">
-            <span className="font-semibold text-accent-ink">P</span> <TotalNum totals={entry.totals} code="protein_g" decimals={0} />
+          <span className="hidden items-center gap-2 sm:inline-flex">
+            <span className="rounded-md bg-accent-soft px-1.5 py-0.5 text-[12px] text-ink-2">
+              <span className="font-semibold text-accent-ink">P</span> <TotalNum totals={entry.totals} code="protein_g" decimals={0} unit="g" compact />
+            </span>
+            <span className="rounded-md bg-coral-soft px-1.5 py-0.5 text-[12px] text-ink-2">
+              <span className="font-semibold text-coral-ink">C</span> <TotalNum totals={entry.totals} code="carbohydrate_g" decimals={0} unit="g" compact />
+            </span>
+            <span className="rounded-md bg-gold-soft px-1.5 py-0.5 text-[12px] text-ink-2">
+              <span className="font-semibold text-gold-ink">F</span> <TotalNum totals={entry.totals} code="fat_g" decimals={0} unit="g" compact />
+            </span>
           </span>
-          <span className="hidden sm:inline">
-            <span className="font-semibold text-coral-ink">C</span> <TotalNum totals={entry.totals} code="carbohydrate_g" decimals={0} />
-          </span>
-          <span className="hidden sm:inline">
-            <span className="font-semibold text-gold-ink">F</span> <TotalNum totals={entry.totals} code="fat_g" decimals={0} />
-          </span>
-        </p>
+        </div>
         {canPreset ? (
           <button
             type="button"
@@ -190,15 +215,41 @@ export function MealCard({ entry, date, today, aliases }: { entry: MealEntryDto;
           </button>
         ) : null}
         {canCopy ? (
-          <button type="button" className="btn btn-quiet btn-sm min-h-[44px] min-w-[44px] shrink-0 !px-2 sm:min-h-[32px] sm:min-w-0" aria-label="Copy this meal to today" title="Copy to today" disabled={busy !== null} onClick={() => void copyToToday()}>
+          <button
+            type="button"
+            className="btn btn-quiet btn-sm min-h-[44px] min-w-[44px] shrink-0 !px-2 sm:min-h-[32px] sm:min-w-0"
+            aria-label="Copy this meal to today"
+            title="Copy to today"
+            disabled={busy !== null}
+            onClick={() => void copyToToday()}
+          >
             {busy === 'copy' ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <CopyPlus size={14} aria-hidden />}
             <span className="hidden sm:inline">Copy to today</span>
           </button>
         ) : null}
-        <button type="button" className="btn btn-quiet btn-icon !h-11 !min-h-11 !w-11 shrink-0 sm:!h-9 sm:!min-h-9 sm:!w-9" aria-label="Delete this meal" disabled={busy !== null} onClick={() => void removeEntry()}>
+        <button
+          type="button"
+          className="btn btn-quiet btn-icon !h-11 !min-h-11 !w-11 shrink-0 sm:!h-9 sm:!min-h-9 sm:!w-9"
+          aria-label="Delete this meal"
+          disabled={busy !== null}
+          onClick={() => void removeEntry()}
+        >
           {busy === 'entry' ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <Trash2 size={15} aria-hidden />}
         </button>
       </header>
+      {macroKcal > 0 ? (
+        <div
+          className="flex h-[3px] w-full bg-surface"
+          role="img"
+          aria-label={`Macro energy split: ${Math.round(pPct)}% protein, ${Math.round(cPct)}% carbs, ${Math.round(fPct)}% fat`}
+        >
+          {pPct > 0 ? <span className="h-full bg-accent" style={{ width: `${pPct}%` }} /> : null}
+          {cPct > 0 ? <span className="h-full bg-coral" style={{ width: `${cPct}%` }} /> : null}
+          {fPct > 0 ? <span className="h-full bg-gold" style={{ width: `${fPct}%` }} /> : null}
+        </div>
+      ) : (
+        <div className="border-b border-line" />
+      )}
       {presetOpen ? <SavePreset entry={entry} defaultName={mealName} onDone={() => setPresetOpen(false)} /> : null}
       <ul className="divide-y divide-line">
         {entry.items.map((item) => (
@@ -290,7 +341,7 @@ function SavePreset({ entry, defaultName, onDone }: { entry: MealEntryDto; defau
           </button>
         </span>
         {skipped > 0 ? (
-          <p className="basis-full text-[11.5px] text-ink-3">
+          <p className="basis-full text-[12px] text-ink-3">
             {skipped} item{skipped === 1 ? '' : 's'} without a saved food {skipped === 1 ? 'is' : 'are'} left out.
           </p>
         ) : null}
@@ -316,6 +367,7 @@ function ItemRow({
 }) {
   const units = useUnits();
   const [draft, setDraft] = useState<string | null>(null);
+  const [editingGrams, setEditingGrams] = useState(false);
   const [swap, setSwap] = useState<{ target: 'cooked' | 'raw'; loading: boolean; options: FoodSearchResult[]; error: string | null } | null>(null);
   const grams = draft === null ? null : toNumber(draft);
   const dirty = grams !== null && grams > 0 && Math.abs(grams - item.grams) > 0.0001;
@@ -325,19 +377,47 @@ function ItemRow({
   const showPrepToggle = supportsCookedRawToggle(item);
   const rowBusy = busy === item.id;
   const estimated = isEstimatedItem(item);
+  const formatted = formatFoodDisplayName(item.food_name, item.brand);
+  const completenessPct = item.completeness_core_pct !== null ? Math.round(item.completeness_core_pct) : null;
+
   // Verified + estimated energy, so scaling an estimated item previews a real number instead of "—".
   const energy = totalsState(item.nutrients, 'energy_kcal');
+  const proteinState = totalsState(item.nutrients, 'protein_g');
+  const carbsState = totalsState(item.nutrients, 'carbohydrate_g');
+  const fatState = totalsState(item.nutrients, 'fat_g');
+
+  const estTip = [
+    ESTIMATED_TIP,
+    formatted.provisionalNote,
+    completenessPct !== null && completenessPct < 100 ? `${completenessPct}% of core nutrients reported` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const completenessTip = completenessPct !== null && completenessPct < 100 ? `${completenessPct}% of core nutrients reported` : undefined;
+  const showLowCoverageIcon = !estimated && completenessPct !== null && completenessPct < 50;
 
   const save = async () => {
     if (!dirty || grams === null) {
       setDraft(null);
+      setEditingGrams(false);
       return;
     }
-    const ok = await onRevise(item.id, [{ op: 'set_quantity', item_id: item.id, quantity: grams, unit: 'g' }], `${item.food_name}: ${fmt(item.grams)} g → ${fmt(grams)} g`);
+    const ok = await onRevise(
+      item.id,
+      [{ op: 'set_quantity', item_id: item.id, quantity: grams, unit: 'g' }],
+      `${formatted.title}: ${fmt(item.grams)} g → ${fmt(grams)} g`,
+    );
     if (ok) {
       setDraft(null);
+      setEditingGrams(false);
       onCorrected?.(item, grams);
     }
+  };
+
+  const cancelGramsEdit = () => {
+    setDraft(null);
+    setEditingGrams(false);
   };
 
   const startSwap = async (target: 'cooked' | 'raw') => {
@@ -352,66 +432,125 @@ function ItemRow({
     }
   };
 
+  const formattedGrams = fmt(item.grams, Number.isInteger(item.grams) ? 0 : 1);
+
   return (
-    <li className="py-3.5 pl-4 pr-2 sm:pl-5 sm:pr-3">
-      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:gap-3">
+    <li className="py-2.5 pl-4 pr-2 sm:py-3 sm:pl-5 sm:pr-3">
+      <div className="flex flex-row items-center justify-between gap-2.5 sm:gap-3">
         <div className="min-w-0 flex-1">
-          <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 sm:flex-nowrap">
-            <span className="break-words text-[14.5px] font-semibold leading-snug text-ink sm:truncate">
-              {item.food_name}
-              {item.brand ? <span className="ml-1.5 text-[12.5px] font-normal text-ink-3">{item.brand}</span> : null}
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className="line-clamp-2 break-words text-[14px] font-medium leading-snug text-ink sm:truncate" title={item.food_name}>
+              {formatted.title}
             </span>
+            {formatted.subtitle ? <span className="truncate text-[12px] text-ink-3">{formatted.subtitle}</span> : null}
             {estimated ? (
-              <span className="chip chip-attn !h-[18px] shrink-0 !px-1.5 !text-[10px]" data-tip={ESTIMATED_TIP} tabIndex={0} aria-label={`Estimated. ${ESTIMATED_TIP}`}>
-                <span aria-hidden>~</span> Est.
+              <span
+                className="inline-flex shrink-0 items-center rounded-md bg-gold-soft px-1.5 py-0.5 text-[12px] font-medium leading-none text-gold-ink"
+                data-tip={estTip}
+                tabIndex={0}
+                aria-label={`Estimated. ${estTip}`}
+              >
+                Est.
+              </span>
+            ) : null}
+          </div>
+          <p
+            className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px] text-ink-2"
+            title={completenessTip}
+          >
+            <span className="font-medium text-ink">
+              <TotalNum totals={item.nutrients} code="energy_kcal" unit="kcal" compact />
+            </span>
+            <span className="text-ink-3" aria-hidden>
+              ·
+            </span>
+            <span>
+              <span className="font-semibold text-accent-ink">P</span>{' '}
+              <TotalNum totals={item.nutrients} code="protein_g" decimals={macroDecimals(proteinState.value)} unit="g" compact />
+            </span>
+            <span className="text-ink-3" aria-hidden>
+              ·
+            </span>
+            <span>
+              <span className="font-semibold text-coral-ink">C</span>{' '}
+              <TotalNum totals={item.nutrients} code="carbohydrate_g" decimals={macroDecimals(carbsState.value)} unit="g" compact />
+            </span>
+            <span className="text-ink-3" aria-hidden>
+              ·
+            </span>
+            <span>
+              <span className="font-semibold text-gold-ink">F</span>{' '}
+              <TotalNum totals={item.nutrients} code="fat_g" decimals={macroDecimals(fatState.value)} unit="g" compact />
+            </span>
+            {showLowCoverageIcon && completenessTip ? (
+              <span
+                className="inline-flex cursor-help items-center text-ink-3"
+                data-tip={completenessTip}
+                data-tip-align="left"
+                tabIndex={0}
+                aria-label={completenessTip}
+              >
+                <Info size={13} aria-hidden />
               </span>
             ) : null}
           </p>
-          <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[12.5px] text-ink-2">
-            <span className="font-semibold text-ink">
-              <TotalNum totals={item.nutrients} code="energy_kcal" unit="kcal" />
-            </span>
-            <span>
-              <span className="font-semibold text-accent-ink">P</span> <TotalNum totals={item.nutrients} code="protein_g" decimals={1} />
-            </span>
-            <span>
-              <span className="font-semibold text-coral-ink">C</span> <TotalNum totals={item.nutrients} code="carbohydrate_g" decimals={1} />
-            </span>
-            <span>
-              <span className="font-semibold text-gold-ink">F</span> <TotalNum totals={item.nutrients} code="fat_g" decimals={1} />
-            </span>
-            {item.completeness_core_pct !== null && item.completeness_core_pct < 100 ? (
-              <span className="num-frac !ml-0 !text-[12px]" data-tip="Share of core nutrients reported" data-tip-align="left" tabIndex={0}>
-                {Math.round(item.completeness_core_pct)}% known
-              </span>
-            ) : null}
-          </p>
+          {showPrepToggle ? (
+            <div className="mt-1.5 sm:hidden">
+              <PrepToggle value={prep} onChange={(p) => void startSwap(p as 'cooked' | 'raw')} disabled={rowBusy} />
+            </div>
+          ) : null}
         </div>
-        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-          {showPrepToggle ? <PrepToggle value={prep} onChange={(p) => void startSwap(p as 'cooked' | 'raw')} disabled={rowBusy} /> : null}
-          <label className="flex items-center gap-1.5">
-            <span className="sr-only">Grams of {item.food_name}</span>
-            <input
-              className={cx('input input-sm input-num min-h-[44px] !w-[84px] sm:min-h-[34px] sm:!w-[78px]', dirty && '!border-accent')}
-              inputMode="decimal"
-              value={draft ?? fmt(item.grams, Number.isInteger(item.grams) ? 0 : 1).replace(/,/g, '')}
-              onFocus={(e) => e.target.select()}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void save();
-                if (e.key === 'Escape') setDraft(null);
-              }}
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {showPrepToggle ? (
+            <div className="hidden sm:block">
+              <PrepToggle value={prep} onChange={(p) => void startSwap(p as 'cooked' | 'raw')} disabled={rowBusy} />
+            </div>
+          ) : null}
+          {editingGrams || dirty ? (
+            <label className="flex items-center gap-1">
+              <span className="sr-only">Edit grams of {formatted.title}</span>
+              <input
+                className={cx('input input-sm input-num min-h-[44px] !w-[76px] sm:min-h-[32px] sm:!w-[72px]', dirty && '!border-accent')}
+                aria-label={`Edit grams of ${formatted.title}`}
+                inputMode="decimal"
+                autoFocus
+                value={draft ?? formattedGrams.replace(/,/g, '')}
+                onFocus={(e) => e.target.select()}
+                onChange={(e) => setDraft(e.target.value)}
+                onBlur={() => {
+                  if (!dirty) cancelGramsEdit();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void save();
+                  if (e.key === 'Escape') cancelGramsEdit();
+                }}
+                disabled={rowBusy}
+              />
+              <span className="text-[12px] font-medium text-ink-3">g</span>
+            </label>
+          ) : (
+            <button
+              type="button"
+              className="num inline-flex min-h-[44px] shrink-0 cursor-text items-center gap-1 whitespace-nowrap rounded-lg border border-line/70 bg-surface px-2 py-1 sm:px-2.5 text-[13px] font-medium text-ink transition-colors hover:border-line-strong hover:bg-accent-soft hover:text-accent-ink sm:min-h-[32px]"
+              aria-label={`Edit grams of ${formatted.title}`}
+              title="Click to edit portion weight"
               disabled={rowBusy}
-            />
-            <span className="text-[12.5px] font-medium text-ink-3">g</span>
-          </label>
+              onClick={() => {
+                setDraft(formattedGrams.replace(/,/g, ''));
+                setEditingGrams(true);
+              }}
+            >
+              <span>{formattedGrams}</span>
+              <span className="text-[12px] font-normal text-ink-3">g</span>
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-quiet btn-icon !h-11 !min-h-11 !w-11 shrink-0 sm:!h-9 sm:!min-h-9 sm:!w-9"
-            aria-label={`Remove ${item.food_name}`}
+            aria-label={`Remove ${formatted.title}`}
             disabled={busy !== null || single}
-            title={single ? 'Last item — delete the meal instead' : undefined}
-            onClick={() => void onRevise(item.id, [{ op: 'remove_item', item_id: item.id }], `Removed ${item.food_name}`)}
+            title={single ? 'Last item. Delete the meal instead.' : undefined}
+            onClick={() => void onRevise(item.id, [{ op: 'remove_item', item_id: item.id }], `Removed ${formatted.title}`)}
           >
             {rowBusy ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <X size={15} aria-hidden />}
           </button>
@@ -428,11 +567,11 @@ function ItemRow({
             <span className="num font-semibold text-ink">{fmt(grams)} g</span>
           </span>
           <span className="text-[12.5px] text-ink-2">
-            <Num value={energyValue(scaled(energy.value), units)} unit={units.energy_unit} estimated why="Preview — recomputed on save" /> (
+            <Num value={energyValue(scaled(energy.value), units)} unit={units.energy_unit} estimated why="Preview (recomputed on save)" compact /> (
             <Delta value={energy.value === null ? null : energyValue((scaled(energy.value) ?? 0) - energy.value, units)} />)
           </span>
           <span className="ml-auto flex gap-1.5">
-            <button type="button" className="btn btn-quiet btn-sm min-h-[44px] sm:min-h-[32px]" onClick={() => setDraft(null)}>
+            <button type="button" className="btn btn-quiet btn-sm min-h-[44px] sm:min-h-[32px]" onClick={cancelGramsEdit}>
               Cancel
             </button>
             <button type="button" className="btn btn-primary btn-sm min-h-[44px] sm:min-h-[32px]" onClick={() => void save()} disabled={rowBusy}>
@@ -464,19 +603,22 @@ function ItemRow({
               {swap.options.map((opt) => {
                 const m = macrosFor(opt.per_100g as MacroLine, item.grams);
                 const delta = m.energy_kcal === null || energy.value === null ? null : m.energy_kcal - energy.value;
+                const optFormatted = formatFoodDisplayName(opt.name, opt.brand);
                 return (
                   <li key={opt.food_id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2">
-                    <span className="min-w-0 flex-1 basis-[160px] truncate text-[13px] text-ink">{opt.name}</span>
+                    <span className="min-w-0 flex-1 basis-[160px] truncate text-[13px] text-ink" title={opt.name}>
+                      {optFormatted.title}
+                    </span>
                     <SourceChip food={opt} />
                     <span className="text-[12.5px] text-ink-2">
-                      <Num value={energyValue(m.energy_kcal, units)} unit={units.energy_unit} /> (<Delta value={energyValue(delta, units)} />)
+                      <Num value={energyValue(m.energy_kcal, units)} unit={units.energy_unit} compact /> (<Delta value={energyValue(delta, units)} />)
                     </span>
                     <button
                       type="button"
                       className="btn btn-sm min-h-[44px] px-3.5 sm:min-h-[32px] sm:px-3"
                       disabled={busy !== null}
                       onClick={() =>
-                        void onRevise(item.id, [{ op: 'swap_food', item_id: item.id, food_id: opt.food_id }], `${item.food_name} → ${swap.target}`).then((ok) => {
+                        void onRevise(item.id, [{ op: 'swap_food', item_id: item.id, food_id: opt.food_id }], `${formatted.title} → ${swap.target}`).then((ok) => {
                           if (ok) setSwap(null);
                         })
                       }

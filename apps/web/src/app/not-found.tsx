@@ -1,3 +1,4 @@
+import { TideMascot } from '../components/mascot/TideMascot';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { TidemarkMark } from '../components/ui/CadenceIcons';
@@ -20,7 +21,7 @@ export default function NotFound() {
   return (
     <div className="safe-t safe-x flex min-h-dvh flex-col bg-bg text-ink">
       <header className="mx-auto flex w-full max-w-[1080px] items-center px-4 pt-5 md:px-6 lg:px-10">
-        <Link href="/" aria-label="Tidemark — Today" className="inline-flex min-h-[44px] items-center gap-2 rounded-lg">
+        <Link href="/" aria-label="Tidemark: Today" className="inline-flex min-h-[44px] items-center gap-2 rounded-lg">
           <TidemarkMark size={26} className="shrink-0 text-ink" />
           <span className="display text-[21px] leading-none text-ink" style={{ letterSpacing: '-0.045em', fontWeight: 700 }}>
             Tidemark
@@ -30,10 +31,7 @@ export default function NotFound() {
 
       <main id="main" className="mx-auto grid w-full max-w-[920px] flex-1 grid-cols-[minmax(0,1fr)] content-center items-center gap-6 px-4 py-10 md:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] md:gap-12 md:px-6">
         <div className="flex justify-center md:justify-end">
-          <span className="tide-float inline-block">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/mascot/tide-lost.png" width={300} height={300} alt="Tide, your training companion, studying a trail map with a compass" draggable={false} decoding="async" className="tide-art h-auto w-[200px] sm:w-[250px] md:w-[300px]" />
-          </span>
+          <TideMascot stage="rookie" pose="lost" size={300} ariaLabel="Tide studying a trail map" className="w-[200px] sm:w-[250px] md:w-[300px]" />
         </div>
 
         <div className="text-center md:text-left">
@@ -42,7 +40,7 @@ export default function NotFound() {
           </p>
           <span aria-hidden className="mx-auto mt-3 block h-[6px] w-20 rounded-[3px] bg-coral md:mx-0" />
           <h1 className="mt-5 text-[30px] font-semibold leading-[1.05] tracking-[-0.035em] text-ink sm:text-[36px]">Off the trail</h1>
-          <p className="mx-auto mt-2.5 max-w-[40ch] text-[15px] leading-snug text-ink-2 md:mx-0">Tide checked the map twice — this route doesn&apos;t exist.</p>
+          <p className="mx-auto mt-2.5 max-w-[40ch] text-[15px] leading-snug text-ink-2 md:mx-0">Tide checked the map twice: this route doesn&apos;t exist.</p>
 
           <div className="mt-6 flex justify-center md:justify-start">
             <Link href="/" className="btn btn-primary btn-lg">

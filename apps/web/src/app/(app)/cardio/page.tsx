@@ -570,7 +570,7 @@ function Builder({ initialPreset, onLogged }: { initialPreset: QuickPreset | nul
     const mx = toNumber(maxHr);
     const includePlan = segments.length > 1 || segments.some((s) => s.targetZone !== null);
     const plan = includePlan ? segments.map((s) => `${s.label || 'Segment'} ${s.minutes !== null ? `${fmtTrim(s.minutes, 1)}′` : ''}${s.distance ? ` ${fmtTrim(s.distance, 2)} ${s.unit}` : ''}${s.targetZone ? ` Z${s.targetZone}` : ''}`.trim()).join(' · ') : '';
-    const notes = [note.trim(), plan].filter(Boolean).join(' — ').slice(0, 1000);
+    const notes = [note.trim(), plan].filter(Boolean).join(' · ').slice(0, 1000);
     return {
       activity_type: type,
       duration_s: duration,
@@ -669,7 +669,7 @@ function Builder({ initialPreset, onLogged }: { initialPreset: QuickPreset | nul
         </div>
         {pace.missingSegments > 0 && pace.distanceM > 0 ? (
           <p className="mt-3 border-t border-line pt-2.5 text-[11.5px] leading-snug text-attn">
-            <span className="num">{pace.missingSegments}</span> segment{pace.missingSegments === 1 ? '' : 's'} without distance — excluded from pace.
+            <span className="num">{pace.missingSegments}</span> segment{pace.missingSegments === 1 ? '' : 's'} without distance (excluded from pace).
           </p>
         ) : null}
       </div>

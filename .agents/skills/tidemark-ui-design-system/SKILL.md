@@ -3,7 +3,7 @@ name: tidemark-ui-design-system
 description: >-
   Follow Tidemark's professional Geist UI typography, the flat Cobalt & Tangerine Pop WCAG 2.2 AA
   light/dark palette (zero green, zero gradients, zero decorative circle dots), Tide the studio Fox/Shiba
-  mascot and gamification UI (Tide Rings, 18 medals, monthly challenges), the Setup Studio
+  mascot and gamification UI (Tide Rings, 24 medals, eight monthly challenges), the Setup Studio
   (`/?setup=1&step=0..3`), animated loading/not-found/error routes, the Web Audio sound engine, tactile
   cards, un-nested Directed UX (one horizon per route, ViewTabs, frameless bands), Atelier/Chronicle shells,
   manual-first logging with optional AI, `useUnits()` display units, the SSR auth gate, bespoke
@@ -134,9 +134,9 @@ Every route guides the eye to one thing, then discloses the rest on request. Con
 
 ## Gamification UI (`components/gamification/*`, `GET /api/v1/gamification`)
 - **Tide Rings** (`TideRings.tsx`): four rings — Fuel (energy ≥ 90 % of target), Protein (≥ 90 %), Move (sessions vs target), Hydrate (ml vs target). A ring with no target shows `—`, never a fake 0. Perfect day when every ring (or every configured ring, with a meal and water logged) closes.
-- **18 medals** in four categories (strength, nutrition, consistency, mastery) with tiers `bronze | silver | gold | obsidian` (`MedalArt.tsx`), each with a `hint` toward the next threshold; some are repeatable with a `repeat_count`.
-- **5 repeatable monthly challenges** (`monthly_consistency`, `monthly_iron`, `monthly_protein`, `monthly_pr_hunter`, `monthly_perfect_weeks`) with tiers `bronze | silver | gold | platinum`, `times_earned` and `months_earned`.
-- **Level & XP**: `Lv n` + `rank_title` chip; XP comes from logged actions and medal tiers only. `AchievementsHub` and `TideCompanionCard` render the summary; Today's DTO may carry it as optional `gamification`.
+- **24 medals** span strength, nutrition, consistency and mastery. Each has a tier, hint and next threshold. Repeatable medals carry `repeat_count`.
+- **8 repeatable monthly challenges** include hydration, cardio and training volume. Each provides `next_tier_threshold`, `times_earned` and `months_earned`.
+- **Level & XP** are shown through the `Lv n` and `rank_title` chip. The summary includes lifetime XP from actions, medals, quests, combos and monthly challenges. `AchievementsHub` and `TideCompanionCard` use the same summary as Today's optional `gamification` field.
 
 ## Sound engine (`lib/client/sound.ts`)
 - **Synthesised Web Audio chimes**, no audio files: `playSound('tap' | 'log' | 'hydrate' | 'pr' | 'workout' | 'medal' | 'goal' | 'streak' | 'level_up' | 'error')`. A cue plays only while sound is enabled, only after a user gesture unlocked the `AudioContext`, and never more than 450 ms late (a background refresh never queues a delayed fanfare). Failures are swallowed: an action never fails because audio did.
@@ -169,3 +169,9 @@ grep -rniE "(linear|radial|conic)-gradient|<linearGradient|<radialGradient" apps
 grep -rni "otter" apps/web/src
 ```
 Keep `eslint src --max-warnings=0` at zero warnings and ensure `NEXT_PUBLIC_*` and client bundles never contain private keys, secret markers or operator identifiers (`scripts/check-bundle-secrets.mjs`).
+
+## Tide Duo and Coach Studio
+
+- Boy Tide and Girl Tide use animated WebP poses with still PNGs for reduced motion. `mascot.gender` selects Boy, Girl or Auto in Companion Studio alongside the kit, accessory, aura and custom title. Keep Tide grounded with the stage art and omit the retired `.tide-float` class. Show both training partners in the desktop and mobile sign-in showcases.
+- Keep the Coach canvas centered around the composer and four starter actions. A conversation scrolls above the docked composer. Put the mode picker and grouped local calculators inside the composer, with connected-model prompt templates for MCP capabilities. Use small, wrapped context pills and four compact starters in the drawer.
+- Use `splitWorkoutTitle()` for the workout title apart from its schedule and `formatFoodDisplayName()` for a clean food title and optional details. Use short sentences or visible component boundaries instead of prose em dashes in titles, labels and buttons. Preserve the standalone missing-value glyph.

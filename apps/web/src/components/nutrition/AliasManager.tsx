@@ -71,7 +71,7 @@ export function AliasManager() {
   return (
     <div>
       <div className="flex items-center justify-between gap-3 pb-3">
-        <p className="min-w-0 text-[12.5px] leading-snug text-ink-3">Type or say a phrase — “my coffee” — and it logs the same food at the same weight.</p>
+        <p className="min-w-0 text-[12.5px] leading-snug text-ink-3">Type or say a phrase (like “my coffee”) and it logs the same food at the same weight.</p>
         <button type="button" className="btn btn-sm min-h-[44px] shrink-0 sm:min-h-[32px]" onClick={() => setDraft({ id: null, phrase: '', target: null, grams: '' })}>
           <Plus size={14} aria-hidden /> New shortcut
         </button>
@@ -272,7 +272,7 @@ function ShortcutEditor({ draft, onClose, onSaved }: { draft: Draft; onClose: ()
             <LoadError error={recipes.error} what="your recipes" onRetry={recipes.reload} compact />
           </div>
         ) : recipeList.length === 0 ? (
-          <p className="mt-3 text-[12.5px] text-ink-3">No recipes yet — build one in the Recipes list first.</p>
+          <p className="mt-3 text-[12.5px] text-ink-3">No recipes yet. Build one in the Recipes list first.</p>
         ) : (
           <ul className="mt-3 divide-y divide-line border-y border-line">
             {recipeList.map((r) => (

@@ -1,4 +1,4 @@
 export * from './types';
-export { computeLevelFromXp, computeMascotState, computeXpBreakdown } from './mascot';
-export { computeTideRings, computeMonthlyChallenges, computeMedals } from './medals';
-export { computeGamificationSummary } from './engine';
+export { computeLevelFromXp, computeMascotState, computeMascotUnlocks } from './mascot';
+export { computeTideRings, computeMonthlyChallenges } from './medals';
+export { computeGamificationSummary, computeMedals, computeXpBreakdown } from './engine';

@@ -448,7 +448,7 @@ export function InvitesPanel({ instance, isOwner = false }: { instance: Settings
       setLinks((m) => ({ ...m, [created.id]: setupLink(created) }));
       setEmail('');
       invites.reload();
-      toast.push({ title: `Invite ready for ${created.email}`, detail: 'Shown once — copy the link below.', tone: 'ok' });
+      toast.push({ title: `Invite ready for ${created.email}`, detail: 'Shown once: copy the link below.', tone: 'ok' });
     } catch (cause) {
       if (isForbidden(cause)) setBlocked(true);
       else setError(cause);
@@ -551,7 +551,7 @@ export function InvitesPanel({ instance, isOwner = false }: { instance: Settings
                     {state === 'pending' ? ` · expires ${fmtDate(localDate(new Date(invite.expires_at)), { year: true })}` : ''}
                     {invite.consumed_at ? ` · accepted ${fmtRelative(invite.consumed_at)}` : ''}
                     {invite.revoked_at ? ` · revoked ${fmtRelative(invite.revoked_at)}` : ''}
-                    {!link && state === 'pending' ? ' · link shown once on creation — revoke and recreate if lost' : ''}
+                    {!link && state === 'pending' ? ' · link shown once on creation (revoke and recreate if lost)' : ''}
                   </p>
                   {link && state === 'pending' ? (
                     <div className="animate-enter mt-3 border-l-2 border-accent pl-3">

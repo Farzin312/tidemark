@@ -1,13 +1,13 @@
 /**
- * Medal artwork: flat, faceted vector medals for the 18 lifetime medals and the 5 monthly challenges.
+ * Flat, faceted vector artwork for lifetime medals and monthly challenges.
  *
  * Each medal is a cut-gem construction on a 100 × 100 grid: a dark rim, a fan of bevel facets shaded by which
  * way each edge faces (light falls from the top left), a flat table, and one glyph. Every fill is a solid
  * colour. The outer silhouette tells the category apart without relying on colour:
  * strength = shield / octagon, nutrition = rounded hexagon / crest, consistency = compass star / tide crest,
- * mastery = crowned diamond with laurel, monthly challenge = scalloped seal with ribbon tails.
+ * mastery = crowned diamond with laurel, monthly challenges = ribbon tails behind each challenge's cut.
  */
-import type { MedalTier } from '@cadence/domain';
+import type { MedalId, MedalTier, MonthlyChallengeId } from '@cadence/domain';
 import { useId, type JSX, type ReactNode } from 'react';
 
 type Pt = readonly [number, number];
@@ -31,13 +31,13 @@ type AnyTier = MedalTier | 'platinum';
 
 const TONES: Record<AnyTier, Tones> = {
   locked: {
-    rim: 'var(--ink-2)',
+    rim: 'var(--ink-3)',
     light: 'var(--line-strong)',
-    base: 'var(--surface)',
-    dark: 'var(--line)',
+    base: 'var(--elevated)',
+    dark: 'var(--surface)',
     deep: 'var(--sunken)',
     table: 'var(--elevated)',
-    inlay: 'var(--ink-3)',
+    inlay: 'var(--accent)',
     glyph: 'var(--ink-2)',
     accent: 'var(--surface)',
     ribbon: 'var(--line-strong)',
@@ -103,8 +103,8 @@ const TONES: Record<AnyTier, Tones> = {
     deep: '#475569',
     table: '#F8FAFC',
     inlay: '#2563EB',
-    glyph: '#312E81',
-    accent: '#7C3AED',
+    glyph: '#1E293B',
+    accent: '#4F8BFF',
     ribbon: '#2563EB',
     ribbonDark: '#1D4ED8',
   },
@@ -173,11 +173,20 @@ const SHAPE_OF: Record<string, ShapeName> = {
   monthly_champion: 'diamond',
   all_rounder: 'diamond',
   monthly_consistency: 'seal',
-  monthly_iron: 'seal',
-  monthly_protein: 'seal',
-  monthly_pr_hunter: 'seal',
-  monthly_perfect_weeks: 'seal',
-};
+  monthly_iron: 'shield',
+  monthly_protein: 'crest',
+  monthly_pr_hunter: 'octagon',
+  monthly_perfect_weeks: 'diamond',
+  monthly_hydration: 'hexagon',
+  monthly_cardio: 'tide',
+  monthly_volume: 'seal',
+  iron_cadence: 'shield',
+  meal_architect: 'hexagon',
+  fuel_rhythm: 'crest',
+  perfect_day_club: 'tide',
+  ring_closer: 'diamond',
+  tide_ascendant: 'diamond',
+} satisfies Record<MedalId | MonthlyChallengeId, ShapeName>;
 
 /** Bevel facets: one triangle per outer edge, toned by how squarely the edge faces the top-left light. */
 function facets(shape: Shape, t: Tones): ReactNode {
@@ -357,6 +366,70 @@ const GLYPHS: Record<string, (t: Tones) => ReactNode> = {
       ))}
     </>
   ),
+  iron_cadence: (t) => (
+    <g fill={t.glyph}>
+      <path d="m-13 17 8-35H4l9 35Z" />
+      <path d="M-7 10 10-13" stroke={t.accent} strokeWidth="3" />
+      <g transform="translate(7 -9) rotate(36)"><path d="M-7-2H7v4H-7zM-8-5h3V5h-3zM5-5h3V5H5z" /></g>
+      <path d="M-9 11H9" stroke={t.accent} strokeWidth="2" />
+    </g>
+  ),
+  meal_architect: (t) => (
+    <g>
+      <path d="M-17-12H17M-17-6H17M-12-17V1M-5-17V1M2-17V1M9-17V1" stroke={t.inlay} strokeWidth="1.5" />
+      <path d="M-17-1H17Q14 12 4 13H-4Q-14 11-17-1ZM-8 15H8v3H-8Z" fill={t.glyph} />
+      <path d="M-10 3h20M3-3l8-11 4 3-6 8" fill="none" stroke={t.glyph} strokeWidth="2.5" />
+      <path d="M-10 3h18" stroke={t.accent} strokeWidth="2" />
+    </g>
+  ),
+  fuel_rhythm: (t) => (
+    <g>
+      <path d="M-8-19C-7-9 0-7-1 1-2 8-8 12-14 7-20 2-15-5-13-9l1 6Z M10-13c-1 7 7 11 6 18-1 7-8 12-13 7-4-4-3-9 1-14l1 5Z" fill={t.glyph} />
+      <path d="M-18 13h9l6-8 1 6 6-4 13-1" fill="none" stroke={t.table} strokeWidth="5" />
+      <path d="M-18 13h9l6-8 1 6 6-4 13-1" fill="none" stroke={t.glyph} strokeWidth="2" />
+    </g>
+  ),
+  perfect_day_club: (t) => (
+    <g fill="none" stroke={t.glyph} strokeWidth="2.3">
+      {[4, 7.8, 11.6, 15.4].map((r) => <circle key={r} r={r} />)}
+      <path d="M0-23v4M0 19v4M19 0h4M-23 0h4M13-13l3-3M-13 13l-3 3M-13-13l-3-3M13 13l3 3" />
+    </g>
+  ),
+  ring_closer: (t) => (
+    <g stroke={t.glyph} strokeWidth="2.5" fill="none">
+      <path d="m0-17 13 6 4 11-6 13-11 4-13-6-4-11 6-13Z" />
+      <path d="m0-11 8 4 3 7-4 8-7 3-8-4-3-7 4-8Z" fill={t.accent} />
+      <path d="m-5 0 3 4 7-8M0-21v5M0 16v5M-21 0h5M16 0h5" />
+    </g>
+  ),
+  tide_ascendant: (t) => (
+    <g>
+      <path d="m-17 13 2-22 8 10L0-10 7 1l8-10 2 22-17 6Z" fill={t.glyph} />
+      <path d="m-11 10 11-9 11 9-11-4Z" fill={t.accent} />
+      <polygon points={star4(0, -16, 5)} fill={t.glyph} />
+    </g>
+  ),
+  monthly_hydration: (t) => (
+    <g>
+      <path d="M0-21C4-13 14-4 14 3c0 10-8 15-14 15S-14 13-14 3C-14-4-4-14 0-21Z" fill={t.glyph} />
+      <path d="m0-15-8 16 7-4Z" fill={t.accent} />
+      <path d="M-11 4q4-3 8 0t8 0t8 0M-10 8q4-3 8 0t8 0t6 0M-8 12q4-3 8 0t8 0" fill="none" stroke={t.accent} strokeWidth="1.8" />
+    </g>
+  ),
+  monthly_cardio: (t) => (
+    <g>
+      <path d="m-20-12 14 5 6-4 6 4 14-5-4 8-9 3-7 8-7-8-9-3Z" fill={t.glyph} />
+      <path d="M-14-3h8l3-5 4 11 3-6h10" stroke={t.accent} strokeWidth="2" fill="none" />
+      <path d="m-13 6 13 7 13-7-5 8-8 5-8-5Z" fill={t.glyph} />
+    </g>
+  ),
+  monthly_volume: (t) => (
+    <g>
+      <path d="M-19 4h38v4h-38zM-16-2h4v16h-4zM-11-5h5v22h-5zM6-5h5v22H6zM12-2h4v16h-4z" fill={t.glyph} />
+      <path d="M0-20 8-10H3V1h-6v-11h-5Z" fill={t.glyph} />
+      <path d="m0-17 5 6H0Z" fill={t.accent} />
+    </g>
+  ),
   monthly_consistency: (t) => (
     <>
       <rect x="-14.5" y="-12.5" width="29" height="27.5" rx="3.6" fill={t.glyph} />
@@ -396,7 +469,7 @@ const GLYPHS: Record<string, (t: Tones) => ReactNode> = {
       <polygon points={star4(0, -17, 3.6)} fill={t.glyph} />
     </>
   ),
-};
+} satisfies Record<MedalId | MonthlyChallengeId, (t: Tones) => ReactNode>;
 
 const FALLBACK_GLYPH = (t: Tones): ReactNode => <polygon points={star4(0, 0, 17)} fill={t.glyph} />;
 
@@ -432,7 +505,10 @@ function SealRibbon({ t }: { t: Tones }) {
   return (
     <g strokeLinejoin="round">
       <polygon points="31,66 47,72 40,98 33,90.5 23.5,94" fill={t.ribbon} stroke={t.ribbonDark} strokeWidth={1.4} />
+      <path d="m34 70-6 20 4-2 5-17Z" fill={t.light} />
       <polygon points="69,66 53,72 60,98 67,90.5 76.5,94" fill={t.ribbonDark} stroke={t.ribbonDark} strokeWidth={1.4} />
+      <path d="m64 70 6 20-4-2-5-17Z" fill={t.ribbon} />
+      <path d="m38 74 6 3-4 6Zm24 0-6 3 4 6Z" fill={t.deep} />
     </g>
   );
 }
@@ -443,6 +519,7 @@ export function MedalArt({ id, tier, size = 52, className }: { id: string; tier:
   const clip = `medal-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const t = TONES[tier] ?? TONES.locked;
   const name = SHAPE_OF[id] ?? 'octagon';
+  const monthly = id.startsWith('monthly_') && id !== 'monthly_champion';
   const shape = SHAPES[name];
   const locked = tier === 'locked';
   const body = str(scale(shape.outer, shape.cx, shape.cy, 0.9));
@@ -454,16 +531,20 @@ export function MedalArt({ id, tier, size = 52, className }: { id: string; tier:
           <polygon points={body} />
         </clipPath>
       </defs>
-      {name === 'seal' ? <SealRibbon t={t} /> : null}
-      {name === 'diamond' ? <MasteryDress t={t} /> : null}
+      {monthly && <SealRibbon t={t} />}
+      {name === 'diamond' && !monthly && <MasteryDress t={t} />}
       {/* Rim */}
       <polygon points={str(shape.outer)} fill={t.rim} stroke={t.rim} strokeWidth={shape.round ? 5 : 2.4} strokeLinejoin="round" strokeDasharray={locked ? '3.2 2.6' : undefined} fillOpacity={locked ? 0 : 1} />
       {/* Bevel facets */}
       {shape.round ? <polygon points={body} fill={t.base} stroke={t.base} strokeWidth={3} strokeLinejoin="round" /> : null}
       <g>{facets(shape, t)}</g>
+      {name === 'seal' && <g fill="none">
+        <polygon points={str(scale(shape.outer, shape.cx, shape.cy, .83))} stroke={t.light} strokeWidth="1.2" />
+        <circle cx={shape.cx} cy={shape.cy} r="29.5" stroke={t.rim} strokeWidth="1.3" strokeDasharray="3 2" />
+      </g>}
       {/* Table */}
       <polygon points={str(shape.table)} fill={t.table} stroke={t.inlay} strokeWidth={tier === 'obsidian' ? 1.6 : 1.1} strokeLinejoin="round" />
-      <g transform={`translate(${shape.cx} ${shape.cy}) scale(${shape.glyphScale})`} opacity={locked ? 0.5 : 1}>
+      <g transform={`translate(${shape.cx} ${shape.cy}) scale(${shape.glyphScale})`} opacity={locked ? 0.85 : 1}>
         {glyph}
       </g>
       {/* One flat sheen band that crosses an earned medal once. */}

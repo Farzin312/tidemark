@@ -478,7 +478,7 @@ export function FoodSearch({
       ) : showRecent && recents.data ? (
         <p className="mt-3 text-[12.5px] text-ink-3">
           {recents.data.length === 0
-            ? 'Nothing logged yet — foods you log appear here.'
+            ? 'Nothing logged yet. Foods you log appear here.'
             : `No matching recent foods${prep !== 'any' ? ` (${prep})` : ''}.`}
         </p>
       ) : !searching && !recentOnly ? (
@@ -518,7 +518,7 @@ export function FoodSearch({
               Looking up “{q}” in USDA FoodData Central &amp; Open Food Facts…
             </div>
           ) : response?.offline ? (
-            <p className="mt-2.5 text-[12.5px] text-gold-ink">Offline — online USDA and Open Food Facts lookup needs a connection.</p>
+            <p className="mt-2.5 text-[12.5px] text-gold-ink">Offline: online USDA and Open Food Facts lookup needs a connection.</p>
           ) : externalCandidates.length === 0 ? (
             <p className="mt-2.5 text-[12.5px] text-ink-3">No additional external matches found for “{q}”. Try another spelling or create a custom food.</p>
           ) : (

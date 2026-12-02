@@ -113,7 +113,7 @@ function parseCardio(segment: string, type: CardioActivityType): { input: Cardio
     }
   }
   readHeartRate(segment, input);
-  if (input.duration_s <= 0) return { input, problem: 'Add a duration — e.g. "in 24:30" or "45 min"' };
+  if (input.duration_s <= 0) return { input, problem: 'Add a duration (e.g. "in 24:30" or "45 min")' };
   return { input };
 }
 
@@ -337,7 +337,7 @@ export function describeAction(a: QuickAction): QuickLabel {
     case 'ask':
       return { title: 'Question for the Coach', detail: a.text };
     case 'unsupported':
-      return { title: `${a.label} — not logged`, detail: a.reason };
+      return { title: `${a.label} (not logged)`, detail: a.reason };
   }
 }
 
@@ -398,7 +398,7 @@ export async function sendCommand(text: string, ctx: QuickContext, extra: { pare
 export async function runQuickAction(action: QuickAction, ctx: QuickContext): Promise<QuickOutcome> {
   const label = describeAction(action);
   const base = { id: action.id, kind: action.kind, undo: null as UndoAction };
-  if (action.problem) return { ...base, state: 'skipped', title: `${label.title} — not logged`, detail: action.problem };
+  if (action.problem) return { ...base, state: 'skipped', title: `${label.title} (not logged)`, detail: action.problem };
   const backdated = ctx.date !== localDate();
   try {
     switch (action.kind) {
@@ -412,18 +412,18 @@ export async function runQuickAction(action: QuickAction, ctx: QuickContext): Pr
           unit: action.unit,
           ...(backdated ? { local_date: ctx.date } : {}),
         });
-        if (isQueued(res)) return { ...base, state: 'queued', title: `${label.title} ${label.detail}`, detail: 'Saved on this device — syncs when you reconnect' };
+        if (isQueued(res)) return { ...base, state: 'queued', title: `${label.title} ${label.detail}`, detail: 'Saved on this device (syncs when you reconnect)' };
         return {
           ...base,
           state: 'ok',
           title: `${label.title} ${label.detail}`,
-          detail: res.plausibility === 'unusual_jump' ? 'Logged — flagged as an unusual jump against your trend' : backdated ? `Logged for ${fmtDate(ctx.date)}` : 'Logged',
+          detail: res.plausibility === 'unusual_jump' ? 'Logged (flagged as an unusual jump against your trend)' : backdated ? `Logged for ${fmtDate(ctx.date)}` : 'Logged',
           undo: res.undo ?? null,
         };
       }
       case 'water': {
         const res = await api.hydration.add(ctx.date, action.ml);
-        return { ...base, state: isQueued(res) ? 'queued' : 'ok', title: `Water +${fmt(action.ml)} ml`, detail: isQueued(res) ? 'Saved on this device — syncs when you reconnect' : 'Added to the vessel' };
+        return { ...base, state: isQueued(res) ? 'queued' : 'ok', title: `Water +${fmt(action.ml)} ml`, detail: isQueued(res) ? 'Saved on this device (syncs when you reconnect)' : 'Added to the vessel' };
       }
       case 'cardio': {
         const res = await api.cardio.log(action.input);
@@ -447,7 +447,7 @@ export async function runQuickAction(action: QuickAction, ctx: QuickContext): Pr
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Something went wrong.';
-    return { ...base, state: 'failed', title: `${label.title} — not logged`, detail: `${message} Nothing was changed.` };
+    return { ...base, state: 'failed', title: `${label.title} (not logged)`, detail: `${message} Nothing was changed.` };
   }
 }
 

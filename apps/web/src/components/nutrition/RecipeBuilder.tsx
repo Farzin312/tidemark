@@ -329,7 +329,7 @@ function RecipeForm({ recipe, onClose }: { recipe: RecipeDto | null; onClose: ()
             ) : null}
           </p>
           {cookedWeight === null && raw > 0 ? (
-            <p className="mt-1.5 text-[11.5px] leading-snug text-gold-ink">No cooked weight entered — assuming 1:1 yield.</p>
+            <p className="mt-1.5 text-[11.5px] leading-snug text-gold-ink">No cooked weight entered; assuming 1:1 yield.</p>
           ) : null}
         </section>
 

@@ -273,7 +273,7 @@ export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: Mac
           </p>
         ) : veryLow ? (
           <p className="mt-2 border-l-2 border-attn pl-3 text-[12.5px] font-medium leading-snug text-attn">
-            Very low daily energy target — verify sustainability before saving.
+            Very low daily energy target. Verify sustainability before saving.
           </p>
         ) : null}
 
@@ -309,7 +309,7 @@ export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: Mac
         />
         {lowProtein ? (
           <p className="mt-2 border-l-2 border-attn pl-3 text-[12.5px] font-medium leading-snug text-attn">
-            Below 0.8 g/kg body weight — consider raising protein for recovery.
+            Below 0.8 g/kg body weight. Consider raising protein for recovery.
           </p>
         ) : null}
 

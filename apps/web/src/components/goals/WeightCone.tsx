@@ -355,7 +355,7 @@ export function WeightCone({
 
         {direction < 0 && pctPerWeek > 1 ? (
           <p className="mt-2.5 border-l-2 border-attn pl-3 text-[12.5px] font-medium leading-snug text-attn">
-            Above 1% body weight/week — aggressive deficit.
+            Above 1% body weight/week: aggressive deficit.
           </p>
         ) : null}
 

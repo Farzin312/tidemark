@@ -4,7 +4,7 @@ import { Check, ChevronRight, Loader2, Music2, ShieldCheck, Volume2, VolumeX } f
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { GamificationSummaryDto } from '@cadence/contracts';
-import type { MascotStage } from '@cadence/domain';
+import { CompanionStudio } from '../../../components/gamification/CompanionStudio';
 import { api, notifyDataChanged, type ServerCoachMode, type SettingsPatch, type SettingsView } from '../../../lib/client/api';
 import { fmtDate, localDate, toNumber } from '../../../lib/client/format';
 import { useApi } from '../../../lib/client/hooks';
@@ -292,7 +292,7 @@ export default function SettingsPage() {
                 {active === 'appearance' ? (
                   <AppearancePanel
                     preferences={data.preferences}
-                    stage={tide.data?.mascot.stage ?? 'steady'}
+                    tide={tide}
                     saving={saving}
                     savedGroup={savedGroup}
                     onSave={(key, patch, label) => save(key, patch, label, 'appearance')}
@@ -753,7 +753,7 @@ function UnitsPanel({
             {preset === 'custom' ? <span className="chip chip-accent">Custom</span> : null}
           </p>
           <p className="mt-0.5 text-[12px] text-ink-3">
-            {preset === 'custom' ? 'Mixed units active — pick Metric or Imperial to apply all at once.' : 'Sets every unit below at once.'}
+            {preset === 'custom' ? 'Mixed units active. Pick Metric or Imperial to apply all at once.' : 'Sets every unit below at once.'}
           </p>
         </div>
         <div className="min-w-0 max-w-full">
@@ -1036,13 +1036,13 @@ const REST_DEFAULTS = [60, 90, 120, 180] as const;
 
 function AppearancePanel({
   preferences,
-  stage,
+  tide,
   saving,
   savedGroup,
   onSave,
 }: {
   preferences: SettingsView['preferences'];
-  stage: MascotStage;
+  tide: ReturnType<typeof useApi<GamificationSummaryDto>>;
   saving: string | null;
   savedGroup: string | null;
   onSave: (key: string, patch: SettingsPatch, label: string) => Promise<boolean>;
@@ -1174,7 +1174,7 @@ function AppearancePanel({
       <Group id="companion" title="Tide companion" sub="Tide, your studio Fox/Shiba training companion, cheers you on in Coach, Progress and celebrations. Tide grows stronger with your consistency, never rounder or thinner." aside={<AutoSaveStatus busy={saving === 'ui_mascot'} saved={false} />}>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
           <div className="flex min-w-0 items-center gap-3">
-            <TideAvatar stage={stage} mood={mascotOn ? 'celebrating' : 'idle'} size={48} className={cx('shrink-0 transition-opacity', !mascotOn && 'opacity-40')} />
+            <TideAvatar stage={tide.data?.mascot.stage} mood={mascotOn ? 'celebrating' : 'idle'} size={48} className={cx('shrink-0 transition-opacity', !mascotOn && 'opacity-40')} />
             <div className="min-w-0">
               <p id="mascot-label" className="text-[13.5px] font-medium text-ink">
                 Show Tide
@@ -1195,6 +1195,8 @@ function AppearancePanel({
             }}
           />
         </div>
+        {tide.data ? <CompanionStudio compact level={tide.data.level} stage={tide.data.mascot.stage} unlocks={tide.data.unlocks} />
+          : tide.error ? <LoadError error={tide.error} what="your companion studio" onRetry={tide.reload} /> : <SkeletonRows rows={2} />}
       </Group>
 
       <Group id="training-defaults" title="Training defaults" sub="Fluid unit lives under Profile & Units. The rest default is stored with your account so the Coach and connected apps can use it." aside={<AutoSaveStatus busy={saving === 'rest_default'} saved={false} />}>

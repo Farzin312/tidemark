@@ -4,7 +4,7 @@ import { ArrowRight, Play } from 'lucide-react';
 import Link from 'next/link';
 import type { CardioOverviewDto, TodayDashboardDto, TrainingOverviewDto } from '@cadence/contracts';
 import { ZONES, zoneSummary } from '../../lib/client/cardio-math';
-import { addDays, fmtDate, fmtDuration, localDate, weekdayShort } from '../../lib/client/format';
+import { addDays, fmtDate, fmtDuration, localDate, splitWorkoutTitle, weekdayShort } from '../../lib/client/format';
 import type { ApiState } from '../../lib/client/hooks';
 import { useMaxHr } from '../../lib/client/maxhr';
 import { CycleWheel } from '../training/CycleWheel';
@@ -14,7 +14,7 @@ import { cx, Skeleton } from '../ui/kit';
 
 /**
  * Next up: the active or next planned session with its Start / Resume action, then the week's cardio.
- * `surface="bare"` (default) is the open hero slot on Today — no frame, the rotation drawn as a slim rail.
+ * `surface="bare"` (default) is the open hero slot on Today: no frame, the rotation drawn as a slim rail.
  * `surface="panel"` keeps the framed card with the full cycle wheel.
  *
  * Until the day (or the training overview) has answered, every line is a placeholder: it never says
@@ -41,10 +41,13 @@ export function TrainingCard({
   const next = training?.next_planned ?? overview.data?.next_planned ?? null;
   const active = training?.active_session ?? null;
   const days = template
-    ? [...template.days].sort((a, b) => a.cycle_position - b.cycle_position).map((d) => ({ position: d.cycle_position, name: d.name, focus: d.focus }))
+    ? [...template.days].sort((a, b) => a.cycle_position - b.cycle_position).map((d) => ({ position: d.cycle_position, name: splitWorkoutTitle(d.name).title || d.name, focus: d.focus }))
     : next
-      ? Array.from({ length: next.cycle_length }, (_, i) => ({ position: i + 1, name: i + 1 === next.cycle_position ? next.day_name : `Session ${i + 1}` }))
+      ? Array.from({ length: next.cycle_length }, (_, i) => ({ position: i + 1, name: i + 1 === next.cycle_position ? splitWorkoutTitle(next.day_name).title || next.day_name : `Session ${i + 1}` }))
       : [];
+  // A `Week 1 Wednesday` + `Upper A` day name reads as `Upper A`, with the schedule as a quiet eyebrow.
+  const parsed = active ? splitWorkoutTitle(active.title ?? 'Workout') : next ? splitWorkoutTitle(next.day_name) : null;
+  const shownTitle = active ? parsed?.title || 'Workout' : next ? parsed?.title || next.day_name : null;
   const nextPos = next?.cycle_position ?? template?.next_cycle_position ?? null;
   const span = template?.cycle_span_days ?? null;
   const cycle = next?.cycle_number ?? template?.cycle_number ?? null;
@@ -54,7 +57,10 @@ export function TrainingCard({
   const body = (
     <div className="min-w-0">
       <div className="flex items-center gap-2">
-        <p className="eyebrow">{active ? 'In progress' : 'Next up'}</p>
+        <p className="eyebrow">
+          {active ? 'In progress' : 'Next up'}
+          {parsed?.schedule ? <span className="normal-case tracking-normal font-medium text-ink-3"> · {parsed.schedule}</span> : null}
+        </p>
         {active ? (
           <span className="inline-flex items-center gap-1 rounded-md border border-coral/40 bg-coral-soft px-1.5 py-[3px] text-[10px] font-extrabold uppercase leading-none tracking-[0.14em] text-coral-ink">
             <IconLiveBars size={12} tone="coral" /> Live
@@ -64,7 +70,7 @@ export function TrainingCard({
       {loading ? (
         <Skeleton className="mt-2 h-8 w-3/5" />
       ) : (
-        <p className="display mt-1.5 text-[26px] leading-[1.04] text-ink sm:text-[30px]">{active ? (active.title ?? 'Workout') : (next?.day_name ?? 'Nothing planned')}</p>
+        <p className="display mt-1.5 truncate text-[26px] font-bold leading-[1.1] tracking-[-0.03em] text-ink sm:text-[30px]">{shownTitle ?? 'Nothing planned'}</p>
       )}
       {loading ? (
         <Skeleton className="mt-2.5 h-4 w-2/5" />
@@ -93,7 +99,7 @@ export function TrainingCard({
           <Skeleton className="h-10 w-36 !rounded-full" />
         ) : (
           <Link href={active ? '/training?session=active' : '/training?start=1'} className="btn btn-ink max-w-full">
-            <Play size={14} className="shrink-0" aria-hidden /> <span className="truncate">{active ? 'Resume workout' : next ? `Start ${next.day_name}` : 'Open Training'}</span>
+            <Play size={14} className="shrink-0" aria-hidden /> <span className="truncate">{active ? 'Resume workout' : next ? `Start ${shownTitle}` : 'Open Training'}</span>
           </Link>
         )}
         {training ? (
@@ -168,7 +174,7 @@ function CycleRail({ days, next, cycle, span }: { days: readonly { position: num
           return (
             <li
               key={d.position}
-              title={`${d.position}. ${d.name}${d.focus ? ` — ${d.focus}` : ''} (${isNext ? 'next' : done ? 'done this cycle' : 'upcoming'})`}
+              title={`${d.position}. ${d.name}${d.focus ? ` · ${d.focus}` : ''} (${isNext ? 'next' : done ? 'done this cycle' : 'upcoming'})`}
               className={cx('h-[5px] min-w-0 flex-1 rounded-[2px]', isNext ? 'bg-accent' : done ? 'bg-ink/80' : 'bg-line')}
             />
           );

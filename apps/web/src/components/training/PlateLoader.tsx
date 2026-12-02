@@ -149,7 +149,7 @@ export function PlateLoader({
           return (
             <g key={`${i}-${p.value}`} className="plate-in" style={{ animationDelay: `${i * 22}ms`, animationDuration: '220ms' }}>
               <g role="button" tabIndex={0} aria-label={`Remove the ${face} pair`} onClick={() => removeAt(i)} onKeyDown={onKey} className="cursor-pointer outline-none [&:focus-visible>rect]:stroke-[var(--ink)] [&:hover>rect]:brightness-110">
-                <title>{`${face} — tap to remove`}</title>
+                <title>{`${face} · tap to remove`}</title>
                 <rect x={SLEEVE_X + 166 + x} y={CY - h / 2} width={p.w} height={h} rx={3} fill={finish.face} stroke="var(--line-strong)" strokeWidth={1} />
                 {p.w >= 14 ? (
                   <text
@@ -175,7 +175,7 @@ export function PlateLoader({
         })}
         {plates.length === 0 ? (
           <text x={260} y={CY + 32} textAnchor="middle" fontSize={12} fill="var(--ink-3)" fontFamily="var(--font-sans)">
-            Empty bar — tap a plate below
+            Empty bar. Tap a plate below.
           </text>
         ) : null}
       </svg>

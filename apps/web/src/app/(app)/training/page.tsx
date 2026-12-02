@@ -5,16 +5,16 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { api, notifyDataChanged, type WorkoutFinishedDto } from '../../../lib/client/api';
 import { useApi } from '../../../lib/client/hooks';
+import { splitWorkoutTitle } from '../../../lib/client/format';
 import { useSharedSettings } from '../../../lib/client/units';
 import { MUSCLE_LABEL, type Muscle } from '../../../lib/client/muscles';
 import { QuickLogBar } from '../../../components/coach/QuickLogBar';
 import { TideAvatar } from '../../../components/mascot/TideMascot';
 import { LiveSession } from '../../../components/training/LiveSession';
 import { ProgramsHub } from '../../../components/training/ProgramsHub';
-import { MuscleSection, RecentSessions, sessionStartDetail, StartCard, TrophyShelf } from '../../../components/training/Sections';
+import { isEmptyAbandoned, MuscleSection, RecentSessions, sessionStartDetail, StartCard, TrophyShelf } from '../../../components/training/Sections';
 import { SessionRecapSheet } from '../../../components/training/SessionRecap';
 import { AnimatedNumber } from '../../../components/ui/AnimatedNumber';
-import { Num } from '../../../components/ui/Num';
 import { useToast } from '../../../components/ui/Toast';
 import { LoadError, PageHeader, SectionHead, Skeleton, SkeletonRows, ViewTabs } from '../../../components/ui/kit';
 
@@ -66,12 +66,13 @@ export default function TrainingPage() {
         setStartedId(res.session.id);
         setShowHistoryWhileLive(false);
         notifyDataChanged();
-        toast.push({ title: `${res.session.title ?? 'Session'} started`, detail: sessionStartDetail(res.session), tone: 'ok' });
+        toast.push({ title: `${splitWorkoutTitle(res.session.title ?? 'Session').title || 'Session'} started`, detail: sessionStartDetail(res.session), tone: 'ok' });
       })
       .catch((error: unknown) => toast.fail("Couldn't start the session", error));
   }, [data, router, toast]);
 
   const prCount = data?.personal_records.length ?? 0;
+  const loggedCount = data ? data.recent_sessions.filter((s) => !isEmptyAbandoned(s)).length : 0;
   const showOuterTabs = !activeId || showHistoryWhileLive;
 
   return (
@@ -89,8 +90,17 @@ export default function TrainingPage() {
               data ? (
                 <p className="text-[12.5px] text-ink-2">
                   <AnimatedNumber value={data.sessions_last_7d} className="num kin text-[30px] font-semibold text-accent-ink" />
-                  <span className="mx-1 text-ink-3">/</span>
-                  <Num value={data.sessions_target_per_week} unknownTip="No weekly session target set" /> <span className="text-ink-3">sessions · 7d</span>
+                  {data.sessions_target_per_week != null ? (
+                    <>
+                      <span className="mx-1 text-ink-3">/</span>
+                      <span className="num">{data.sessions_target_per_week}</span> <span className="text-ink-3">sessions · 7d</span>
+                    </>
+                  ) : (
+                    <>
+                      {' '}
+                      <span className="text-ink-3">{data.sessions_last_7d === 1 ? 'session' : 'sessions'} · 7d</span>
+                    </>
+                  )}
                 </p>
               ) : null
             }
@@ -170,7 +180,7 @@ export default function TrainingPage() {
 
               {tab === 'recent' ? (
                 <section role="tabpanel" aria-label="Recent sessions" className="animate-enter pt-6">
-                  <SectionHead title="Recent sessions" aside={data.recent_sessions.length > 0 ? <span className="num text-[11.5px] text-ink-3">{data.recent_sessions.length} logged</span> : undefined} />
+                  <SectionHead title="Recent sessions" aside={loggedCount > 0 ? <span className="num text-[11.5px] text-ink-3">{loggedCount} logged</span> : undefined} />
                   <RecentSessions overview={data} onStarted={handleStarted} />
                 </section>
               ) : null}

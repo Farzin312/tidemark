@@ -72,7 +72,7 @@ const POP = {
 } as CSSProperties;
 
 const FEATURES = [
-  { icon: IconFuelFlame, chip: 'bg-[var(--pop-coral)]', ink: '#0B1020', title: 'Honest fuel math', note: 'Estimates marked ~, unknowns left as —' },
+  { icon: IconFuelFlame, chip: 'bg-[var(--pop-coral)]', ink: '#0B1020', title: 'Honest fuel math', note: 'Clear labels for estimates and missing data' },
   { icon: IconBarbell, chip: 'bg-[var(--pop-gold)]', ink: '#0B1020', title: 'Strength that compounds', note: 'Programs, e1RM and PRs, set by set' },
   { icon: IconScaleWave, chip: 'bg-[var(--pop-4)]', ink: '#FFFFFF', title: 'Trend over noise', note: 'Smoothed weight and an adaptive TDEE' },
 ] as const;
@@ -92,29 +92,44 @@ function PopLockup({ env }: { env?: AuthStatusDto['env'] | null }) {
   );
 }
 
-/**
- * Architectural tide bands: three stacked flat waves (navy → cobalt → electric cobalt) with the tangerine datum
- * tick the tide has reached and a gold mark beside it, the same motif as the brand mark. Solid fills only.
- * `showDatum={false}` drops the ticks where the bands sit under the mascot (the compact phone header).
- */
-function TideBands({ className, showDatum = true }: { className?: string; showDatum?: boolean }) {
+function TideBands({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 600 120" preserveAspectRatio="none" className={className} aria-hidden focusable="false">
       <path d="M0 34 C 100 8, 200 62, 300 34 S 500 6, 600 32 V120 H0 Z" fill="var(--pop-2)" />
       <path d="M0 62 C 120 38, 220 90, 330 60 S 520 38, 600 62 V120 H0 Z" fill="var(--pop-3)" />
       <path d="M0 88 C 110 70, 230 106, 340 86 S 520 70, 600 88 V120 H0 Z" fill="var(--pop-4)" />
-      {showDatum ? (
-        <>
-          <rect x="40" y="22" width="64" height="5" rx="1" fill="var(--pop-coral)" />
-          <rect x="112" y="22" width="18" height="5" rx="1" fill="var(--pop-gold)" />
-        </>
-      ) : null}
     </svg>
   );
 }
 
+function TideTrainingPartners({ compact = false }: { compact?: boolean }) {
+  const size = compact ? 76 : 164;
+  const width = compact ? '' : 'w-[clamp(100px,10.5vw,164px)]';
+  return (
+    <div className={compact ? 'flex shrink-0 items-end pb-1' : 'flex items-end justify-end pb-1'}>
+      <TideMascot
+        gender="boy"
+        stage="vanguard"
+        pose="training"
+        size={size}
+        className={`z-10 ${compact ? '-mr-2' : '-mr-4'} ${width}`}
+        ariaLabel="Boy Tide lifting weights"
+      />
+      <TideMascot
+        gender="girl"
+        stage="steady"
+        pose="idle"
+        kit="tangerine"
+        size={size}
+        className={width}
+        ariaLabel="Girl Tide standing beside him in her tangerine kit"
+      />
+    </div>
+  );
+}
+
 /**
- * Split frame shared by /login and /setup. Desktop: a flat Midnight Pop showcase (Tide Vanguard, the mark and
+ * Split frame shared by /login and /setup. Desktop: a flat Midnight Pop showcase (Tide's duo, the mark and
  * three feature tiles over architectural tide bands) beside the form, centred in its own half. Phone (390px): the
  * brand row, a compact Tide header band, then the same form card in one thumb-friendly column.
  */
@@ -122,26 +137,24 @@ export function AuthFrame({ children, env }: { children: ReactNode; env?: AuthSt
   return (
     <div className="grid min-h-dvh bg-bg lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)]" style={POP}>
       {/* ── Brand showcase (desktop) */}
-      <section aria-label="About Tidemark" className="relative hidden min-w-0 overflow-hidden bg-[var(--pop)] lg:flex lg:flex-col lg:p-12 xl:p-14">
+      <section aria-label="About Tidemark" className="tide-on-dark relative hidden min-w-0 overflow-hidden bg-[var(--pop)] lg:flex lg:flex-col lg:p-12 xl:p-14">
         <div className="relative z-10">
           <PopLockup env={env} />
         </div>
 
         <div className="relative z-10 mt-8 flex flex-1 flex-col justify-center">
-          <div className="grid max-w-[660px] grid-cols-[minmax(0,1fr)_auto] items-end gap-4 xl:gap-8">
+          <div className="grid max-w-[720px] grid-cols-[minmax(0,1fr)_auto] items-end gap-3 xl:gap-5">
             <div className="min-w-0 pb-2">
-              <p className="inline-flex items-center gap-2 rounded-md bg-[var(--pop-gold)] px-2 py-1 text-[11px] font-bold uppercase tracking-[0.14em] text-[#0B1020]">
-                Tide, your training companion
+              <p className="mb-3 text-[12px] font-semibold text-[var(--pop-ink-2)]">
+                Meet your training partners
               </p>
-              <h1 className="display mt-4 text-[46px] leading-[0.98] text-[var(--pop-ink)] xl:text-[60px]">
+              <h1 className="display text-[clamp(2rem,3.2vw,3.75rem)] leading-none text-[var(--pop-ink)]">
                 Train smarter.
                 <br />
                 <span className="text-[var(--pop-coral)]">Fuel honestly.</span>
               </h1>
             </div>
-            <div className="shrink-0">
-              <TideMascot stage="vanguard" mood="training" size={290} ariaLabel="Tide, your training companion, training" className="h-auto w-[150px] xl:w-[210px] 2xl:w-[290px]" />
-            </div>
+            <TideTrainingPartners />
           </div>
           <p className="mt-4 max-w-[40ch] text-[15px] leading-relaxed text-[var(--pop-ink-2)]">{TAGLINE}</p>
           <ul className="mt-7 grid max-w-[440px] gap-2.5">
@@ -173,22 +186,20 @@ export function AuthFrame({ children, env }: { children: ReactNode; env?: AuthSt
         </div>
 
         {/* Compact Tide header (phone and tablet) */}
-        <div className="relative mt-4 overflow-hidden rounded-2xl bg-[var(--pop)] lg:hidden">
-          <div className="relative z-10 flex items-center gap-3 px-4 pt-3">
-            <div className="shrink-0">
-              <TideMascot stage="vanguard" mood="training" size={92} ariaLabel="Tide, your training companion, training" />
-            </div>
-            <div className="min-w-0 pb-7">
-              <p className="display text-[24px] leading-[1.02] text-[var(--pop-ink)]">
+        <div className="tide-on-dark relative mt-4 overflow-hidden rounded-2xl bg-[var(--pop)] lg:hidden">
+          <div className="relative z-10 flex items-center gap-2 px-3 pb-3 pt-3 min-[390px]:gap-3 min-[390px]:px-4">
+            <TideTrainingPartners compact />
+            <div className="min-w-0">
+              <p className="display text-[21px] leading-[1.02] text-[var(--pop-ink)] min-[390px]:text-[24px]">
                 Train smarter. <span className="text-[var(--pop-coral)]">Fuel honestly.</span>
               </p>
-              <p className="mt-1.5 text-[12.5px] leading-snug text-[var(--pop-ink-2)]">Fuel, strength, cardio and body trends in one place.</p>
+              <p className="mt-1.5 hidden text-[12.5px] leading-snug text-[var(--pop-ink-2)] min-[390px]:block">Fuel, strength, cardio and body trends in one place.</p>
             </div>
           </div>
-          <TideBands showDatum={false} className="pointer-events-none absolute inset-x-0 bottom-0 h-9 w-full" />
+          <TideBands className="pointer-events-none absolute inset-x-0 bottom-0 h-9 w-full" />
         </div>
 
-        <div className="animate-enter mx-auto flex w-full max-w-[420px] flex-1 flex-col justify-center py-8">
+        <div className="animate-enter mx-auto flex w-full max-w-[420px] flex-1 flex-col justify-center py-5 sm:py-8">
           <div className="card min-w-0 p-5 sm:p-8">{children}</div>
         </div>
 
@@ -240,11 +251,11 @@ export function OrDivider() {
 
 export function GoogleG() {
   return (
-    <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden focusable="false">
-      <path fill="#4285F4" d="M17.64 9.2c0-.637-.057-1.251-.164-1.84H9v3.481h4.844a4.14 4.14 0 0 1-1.796 2.716v2.259h2.908c1.702-1.567 2.684-3.875 2.684-6.615z" />
-      <path fill="#34A853" d="M9 18c2.43 0 4.467-.806 5.956-2.18l-2.908-2.259c-.806.54-1.837.86-3.048.86-2.344 0-4.328-1.584-5.036-3.711H.957v2.332A8.997 8.997 0 0 0 9 18z" />
-      <path fill="#FBBC05" d="M3.964 10.71A5.41 5.41 0 0 1 3.682 9c0-.593.102-1.17.282-1.71V4.958H.957A8.996 8.996 0 0 0 0 9c0 1.452.348 2.827.957 4.042l3.007-2.332z" />
-      <path fill="#EA4335" d="M9 3.58c1.321 0 2.508.454 3.44 1.345l2.582-2.58C13.463.891 11.426 0 9 0A8.997 8.997 0 0 0 .957 4.958L3.964 7.29C4.672 5.163 6.656 3.58 9 3.58z" />
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor" aria-hidden focusable="false">
+      <path d="M17.64 9.2c0-.637-.057-1.251-.164-1.84H9v3.481h4.844a4.14 4.14 0 0 1-1.796 2.716v2.259h2.908c1.702-1.567 2.684-3.875 2.684-6.615z" />
+      <path d="M9 18c2.43 0 4.467-.806 5.956-2.18l-2.908-2.259c-.806.54-1.837.86-3.048.86-2.344 0-4.328-1.584-5.036-3.711H.957v2.332A8.997 8.997 0 0 0 9 18z" />
+      <path d="M3.964 10.71A5.41 5.41 0 0 1 3.682 9c0-.593.102-1.17.282-1.71V4.958H.957A8.996 8.996 0 0 0 0 9c0 1.452.348 2.827.957 4.042l3.007-2.332z" />
+      <path d="M9 3.58c1.321 0 2.508.454 3.44 1.345l2.582-2.58C13.463.891 11.426 0 9 0A8.997 8.997 0 0 0 .957 4.958L3.964 7.29C4.672 5.163 6.656 3.58 9 3.58z" />
     </svg>
   );
 }

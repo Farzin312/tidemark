@@ -2,8 +2,8 @@
 
 import { ArrowUp, Check, ChevronDown, Loader2, SlidersHorizontal } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { formatEnergy, formatWeight, useUnits } from '../../lib/client/units';
-import { IconNutritionist, IconPrep, IconQuick, IconStrength, IconTdee, type CadenceIcon, type IconTone } from '../ui/CadenceIcons';
+import { formatEnergy, useUnits } from '../../lib/client/units';
+import { IconNutritionist, IconPrep, IconQuick, IconStrength, IconTdee, type CadenceIcon } from '../ui/CadenceIcons';
 import { cx, Kbd } from '../ui/kit';
 import { COACH_MODES, useCoach, type CoachMode, type InstrumentKind } from './CoachProvider';
 import { AttachButton, AttachmentPreview, usePhotoAttachment } from './VisionAttach';
@@ -24,11 +24,10 @@ interface ToolEntry {
 }
 
 /** Every local instrument, two clicks from the composer. All read-only arithmetic over the user's own records. */
-const TOOL_GROUPS: { label: string; icon: CadenceIcon; tone: IconTone; tools: ToolEntry[] }[] = [
+const TOOL_GROUPS: { label: string; icon: CadenceIcon; tools: ToolEntry[] }[] = [
   {
     label: 'Nutrition',
     icon: IconNutritionist,
-    tone: 'terracotta',
     tools: [
       { tool: 'macro_gap', label: 'Macro gap', seed: 'Fill my protein gap' },
       { tool: 'yield_check', label: 'Yield check', seed: '' },
@@ -38,7 +37,6 @@ const TOOL_GROUPS: { label: string; icon: CadenceIcon; tone: IconTone; tools: To
   {
     label: 'Energy',
     icon: IconTdee,
-    tone: 'cobalt',
     tools: [
       { tool: 'tdee_math', label: 'TDEE math', seed: '' },
       { tool: 'spike_filter', label: 'Spike filter', seed: '' },
@@ -48,7 +46,6 @@ const TOOL_GROUPS: { label: string; icon: CadenceIcon; tone: IconTone; tools: To
   {
     label: 'Strength',
     icon: IconStrength,
-    tone: 'amber',
     tools: [
       { tool: 'warmup_ramp', label: 'Warm-up ramp', seed: '' },
       { tool: 'overload', label: 'Overload', seed: '' },
@@ -59,18 +56,30 @@ const TOOL_GROUPS: { label: string; icon: CadenceIcon; tone: IconTone; tools: To
   {
     label: 'Prep',
     icon: IconPrep,
-    tone: 'terracotta',
     tools: [{ tool: 'prep_split', label: 'Meal prep split', seed: '' }],
   },
 ];
 
+const AI_STARTERS: { label: string; prompt: string; mode: CoachMode }[] = [
+  { label: 'Log meals & hydration', prompt: 'Help me log a meal or water.', mode: 'quick' },
+  { label: 'Build programs', prompt: 'Help me build a training program that fits my schedule and equipment.', mode: 'strength' },
+  { label: 'Propose goals', prompt: 'Review my progress and propose an update to my goals.', mode: 'tdee' },
+  { label: 'Profile & units', prompt: 'Show my profile and help me update my units.', mode: 'quick' },
+  { label: 'Customize Tide', prompt: 'Customize my Tide companion', mode: 'quick' },
+];
+
 // ─────────────────────────────────────────────────────────────── menu popover
 
-/** A small upward menu anchored to the composer: outside-click and Escape close it, arrows/Home/End move. */
+/** Outside clicks and Escape close the menu. Arrows, Home and End move between options. */
 function useMenu() {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  const close = useCallback((refocus = true) => {
+    setOpen(false);
+    if (refocus) triggerRef.current?.focus();
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -79,7 +88,14 @@ function useMenu() {
       if (menuRef.current?.contains(target) || triggerRef.current?.contains(target)) return;
       setOpen(false);
     };
+    const onEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    };
     document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onEscape);
     const raf = window.requestAnimationFrame(() => {
       const menu = menuRef.current;
       const target = menu?.querySelector<HTMLElement>('[aria-checked="true"]') ?? menu?.querySelector<HTMLElement>('[role^="menuitem"]');
@@ -87,25 +103,14 @@ function useMenu() {
     });
     return () => {
       document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onEscape);
       window.cancelAnimationFrame(raf);
     };
-  }, [open]);
-
-  const close = useCallback((refocus = true) => {
-    setOpen(false);
-    if (refocus) triggerRef.current?.focus();
-  }, []);
+  }, [open, close]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const items = Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? []);
     const index = items.indexOf(document.activeElement as HTMLElement);
-    if (event.key === 'Escape') {
-      // Keep the drawer open: only this menu closes.
-      event.preventDefault();
-      event.stopPropagation();
-      close();
-      return;
-    }
     if (event.key === 'Tab') {
       setOpen(false);
       return;
@@ -124,17 +129,42 @@ function useMenu() {
   return { open, setOpen, close, triggerRef, menuRef, onKeyDown };
 }
 
-function MenuSurface({ menu, label, children, className }: { menu: ReturnType<typeof useMenu>; label: string; children: ReactNode; className?: string }) {
-  if (!menu.open) return null;
+type MenuPlacement = 'up' | 'down';
+
+function MenuSurface({ menu, label, children, placement }: { menu: ReturnType<typeof useMenu>; label: string; children: ReactNode; placement: MenuPlacement }) {
+  const { open, menuRef, onKeyDown } = menu;
+  useEffect(() => {
+    if (!open || placement !== 'down') return;
+    const surface = menuRef.current;
+    const anchor = surface?.parentElement;
+    if (!surface || !anchor) return;
+    const measure = () => {
+      surface.style.setProperty('--coach-menu-top', `${anchor.getBoundingClientRect().bottom + 8}px`);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(anchor);
+    window.addEventListener('resize', measure);
+    window.addEventListener('scroll', measure, { passive: true });
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('scroll', measure);
+    };
+  }, [open, menuRef, placement]);
+
+  if (!open) return null;
   return (
     <div
-      ref={menu.menuRef}
+      ref={menuRef}
       role="menu"
       aria-label={label}
-      onKeyDown={menu.onKeyDown}
+      onKeyDown={onKeyDown}
       className={cx(
-        'animate-enter scroll-quiet absolute bottom-full left-0 z-30 mb-2 max-h-[min(62vh,440px)] w-[min(340px,100%)] overflow-y-auto rounded-xl border border-line bg-elevated p-1.5 shadow-[0_14px_36px_-14px_rgb(0_0_0/0.28)]',
-        className,
+        'animate-enter scroll-quiet absolute left-0 z-30 w-[min(340px,100%)] overflow-y-auto overscroll-contain rounded-xl border border-line bg-elevated p-1.5 shadow-[0_14px_36px_-14px_rgb(0_0_0/0.28)]',
+        placement === 'down'
+          ? 'top-full mt-2 max-h-[clamp(8rem,calc(100dvh_-_var(--coach-menu-top,0px)_-_4.5rem_-_env(safe-area-inset-bottom)),440px)] md:max-h-[clamp(8rem,calc(100dvh_-_var(--coach-menu-top,0px)_-_1rem),440px)]'
+          : 'bottom-full mb-2 max-h-[min(62dvh,440px)]',
       )}
     >
       {children}
@@ -145,14 +175,20 @@ function MenuSurface({ menu, label, children, className }: { menu: ReturnType<ty
 const TOOLBAR_BTN =
   'inline-flex h-11 shrink-0 items-center gap-1 rounded-full px-2 sm:gap-1.5 sm:px-2.5 text-[12.5px] font-medium text-ink-2 transition-colors duration-150 hover:bg-surface hover:text-ink disabled:opacity-50 aria-expanded:bg-surface aria-expanded:text-ink sm:h-9';
 const ICON_BTN = 'btn btn-icon btn-quiet !h-11 !w-11 shrink-0 !rounded-full !border-transparent sm:!h-9 sm:!w-9';
+const TOOL_ITEM = 'flex min-h-11 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium text-ink outline-none transition-colors hover:bg-surface focus-visible:bg-surface focus-visible:!outline-none sm:min-h-9';
+const MENU_HEADING = 'px-2.5 pb-1 pt-1.5 text-[12px] font-semibold text-ink-3';
 
 // ─────────────────────────────────────────────────────────────── composer
 
 /**
  * The one Coach composer, shared by `/coach` and the drawer: an auto-growing textarea (Enter sends, Shift+Enter
- * breaks the line, paste or drop a photo) over one integrated toolbar — Mode, Tools, Photo, Voice, Send.
+ * breaks the line, paste or drop a photo) over an integrated toolbar for mode, tools, attachments and send.
  */
-export function CoachComposer({ variant = 'drawer', className }: { variant?: 'drawer' | 'page'; className?: string }) {
+export function CoachComposer({ variant = 'drawer', menuPlacement = 'up', className }: {
+  variant?: 'drawer' | 'page';
+  menuPlacement?: MenuPlacement;
+  className?: string;
+}) {
   const { mode, setMode, busy, engine, send, sendImage, runInstrument, focusRef, draftRef } = useCoach();
   const units = useUnits();
   const attachment = usePhotoAttachment();
@@ -177,6 +213,7 @@ export function CoachComposer({ variant = 'drawer', className }: { variant?: 'dr
     const focus = () => inputRef.current?.focus({ preventScroll: variant === 'page' });
     const setText = (text: string) => {
       setDraft(text);
+      setVoiceMeta(null);
       const el = inputRef.current;
       if (el) {
         el.focus();
@@ -220,7 +257,7 @@ export function CoachComposer({ variant = 'drawer', className }: { variant?: 'dr
   const current = COACH_MODES.find((m) => m.id === mode) ?? COACH_MODES[0]!;
   const ModeIcon = MODE_ICON[mode];
   const examples: Record<CoachMode, string> = {
-    quick: engine.hasModel ? current.placeholder : `rice 250g · w ${formatWeight(78.9, units, { decimals: units.body_weight_unit === 'kg' ? 1 : 0 })} · 3x8 bench`,
+    quick: engine.hasModel ? 'Ask anything or log a meal, workout, or water…' : 'Log a meal, workout, or water…',
     strength: `Warm-up ramp to ${units.load_unit === 'lb' ? 225 : 100} ${units.load_unit}`,
     nutritionist: `45g protein under ${formatEnergy(420, units)}?`,
     prep: current.placeholder,
@@ -237,8 +274,8 @@ export function CoachComposer({ variant = 'drawer', className }: { variant?: 'dr
         </p>
       ) : null}
 
-      <MenuSurface menu={modeMenu} label="Coach mode">
-        <p className="px-2.5 pb-1 pt-1.5 text-[12px] font-semibold uppercase tracking-[0.12em] text-ink-3">Mode</p>
+      <MenuSurface menu={modeMenu} label="Coach mode" placement={menuPlacement}>
+        <p className={MENU_HEADING}>Mode</p>
         {COACH_MODES.map((m) => {
           const Icon = MODE_ICON[m.id];
           const on = m.id === mode;
@@ -255,7 +292,7 @@ export function CoachComposer({ variant = 'drawer', className }: { variant?: 'dr
                 inputRef.current?.focus();
               }}
             >
-              <Icon size={17} tone={on ? 'terracotta' : 'ink'} className="shrink-0" />
+              <Icon size={17} tone={on ? 'accent' : 'ink'} className="shrink-0" />
               <span className="min-w-0 flex-1">
                 <span className="block text-[13.5px] font-medium text-ink">{m.label}</span>
                 <span className="block truncate text-[12px] text-ink-3">{m.blurb}</span>
@@ -266,23 +303,45 @@ export function CoachComposer({ variant = 'drawer', className }: { variant?: 'dr
         })}
       </MenuSurface>
 
-      <MenuSurface menu={toolMenu} label="Coach tools">
+      <MenuSurface menu={toolMenu} label="Coach tools" placement={menuPlacement}>
+        {engine.hasModel ? (
+          <div role="group" aria-label="AI Coach capabilities" className="mb-1 rounded-lg bg-accent-soft p-1">
+            <p className={cx(MENU_HEADING, 'text-accent-ink')}>AI Coach Capabilities (Full MCP Parity)</p>
+            <div className="grid grid-cols-2 gap-0.5">
+              {AI_STARTERS.map(({ label, prompt, mode: starterMode }) => (
+                <button
+                  key={label}
+                  type="button"
+                  role="menuitem"
+                  className={cx(TOOL_ITEM, 'hover:bg-elevated focus-visible:bg-elevated')}
+                  onClick={() => {
+                    setMode(starterMode);
+                    toolMenu.close(false);
+                    draftRef.current?.(prompt);
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
         {TOOL_GROUPS.map((group) => (
-          <div key={group.label} className="pb-1">
-            <p className="px-2.5 pb-1 pt-1.5 text-[12px] font-semibold uppercase tracking-[0.12em] text-ink-3">{group.label}</p>
+          <div key={group.label} role="group" aria-label={group.label} className="pb-1">
+            <p className={MENU_HEADING}>{group.label}</p>
             <div className="grid grid-cols-2 gap-0.5">
               {group.tools.map((t) => (
                 <button
                   key={t.tool}
                   type="button"
                   role="menuitem"
-                  className="flex min-h-9 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium text-ink outline-none transition-colors hover:bg-surface focus-visible:bg-surface focus-visible:!outline-none"
+                  className={TOOL_ITEM}
                   onClick={() => {
                     toolMenu.close(false);
                     runInstrument(t.tool, t.seed, t.label);
                   }}
                 >
-                  <group.icon size={15} tone={group.tone} className="shrink-0" />
+                  <group.icon size={15} tone="accent" className="shrink-0" />
                   <span className="min-w-0 truncate">{t.label}</span>
                 </button>
               ))}
@@ -297,7 +356,7 @@ export function CoachComposer({ variant = 'drawer', className }: { variant?: 'dr
             Drop the photo to attach it
           </div>
         ) : null}
-        {photo ? <AttachmentPreview photo={photo} onRemove={attachment.clear} hint="Meal, label, scale or workout — add a note if it helps." className="px-3 pt-3" /> : null}
+        {photo ? <AttachmentPreview photo={photo} onRemove={attachment.clear} hint="Meal, label, scale or workout. Add a note if it helps." className="px-3 pt-3" /> : null}
         <textarea
           ref={inputRef}
           rows={1}
@@ -328,7 +387,7 @@ export function CoachComposer({ variant = 'drawer', className }: { variant?: 'dr
             aria-label={`Mode: ${current.label}`}
             onClick={() => modeMenu.setOpen(!modeMenu.open)}
           >
-            <ModeIcon size={15} tone="terracotta" />
+            <ModeIcon size={15} tone="accent" />
             <span className="max-w-[96px] truncate">{current.label}</span>
             <ChevronDown size={13} className={cx('text-ink-3 transition-transform duration-150', modeMenu.open && 'rotate-180')} aria-hidden />
           </button>
@@ -339,7 +398,7 @@ export function CoachComposer({ variant = 'drawer', className }: { variant?: 'dr
             aria-haspopup="menu"
             aria-expanded={toolMenu.open}
             aria-label="Tools"
-            title="Tools — local calculators"
+            title="Tools · local calculators & actions"
             onClick={() => toolMenu.setOpen(!toolMenu.open)}
           >
             <SlidersHorizontal size={15} aria-hidden />
@@ -369,8 +428,8 @@ export function CoachComposer({ variant = 'drawer', className }: { variant?: 'dr
       </div>
 
       {voiceMeta ? (
-        <p className="mt-1.5 px-1 text-[12px] text-ink-3">Voice transcript — review, then send.</p>
-      ) : variant === 'page' ? (
+        <p className="mt-1.5 px-1 text-[12px] text-ink-3">Voice transcript: review before sending.</p>
+      ) : variant === 'page' && menuPlacement === 'up' ? (
         <p className="mt-1.5 hidden items-center justify-center gap-1.5 text-[12px] text-ink-3 sm:flex">
           <Kbd>↵</Kbd> send <span aria-hidden>·</span> <Kbd>⇧↵</Kbd> new line
         </p>

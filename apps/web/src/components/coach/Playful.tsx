@@ -178,22 +178,22 @@ export function WeekRecap({ seed }: { seed: string }) {
     const pianos = t.total_volume_kg / 480;
     if (mood === 'hype') {
       if (t.sessions_completed > 0) out.push(`${fmt(t.sessions_completed)} session${t.sessions_completed === 1 ? '' : 's'} and ${fmt(t.total_sets)} sets. You showed up, repeatedly, on purpose.`);
-      if (t.total_volume_kg > 0) out.push(`${formatVolume(t.total_volume_kg, units)} moved — about ${fmt(pianos, 1)} grand piano${pianos >= 1.5 ? 's' : ''}, lifted in instalments.`);
+      if (t.total_volume_kg > 0) out.push(`${formatVolume(t.total_volume_kg, units)} moved: about ${fmt(pianos, 1)} grand piano${pianos >= 1.5 ? 's' : ''}, lifted in instalments.`);
       if (t.prs.length > 0) out.push(`${fmt(t.prs.length)} personal record${t.prs.length === 1 ? '' : 's'}. The old you just got out-lifted.`);
       if (logged > 0) out.push(`${fmt(logged)} of ${fmt(n.days_in_range)} days in the diary. That's the data that makes every estimate here sharper.`);
-      if (n.target_adherence_pct !== null) out.push(`${fmt(n.target_adherence_pct)}% on target. Consistency, not perfection — and you have it.`);
+      if (n.target_adherence_pct !== null) out.push(`${fmt(n.target_adherence_pct)}% on target. Consistency, not perfection, and you have it.`);
       if (weighIns >= 3) out.push(`${fmt(weighIns)} weigh-ins: enough for a real trend instead of a guess.`);
-      if (out.length === 0) out.push('A quiet week on record. Rest is part of the plan — the rotation is right where you left it.');
+      if (out.length === 0) out.push('A quiet week on record. Rest is part of the plan, and the rotation is right where you left it.');
     } else {
       if (t.sessions_completed === 0) out.push('Zero sessions logged. The barbell has filed a missing-person report.');
       else if (t.sessions_planned !== null && t.sessions_completed < t.sessions_planned) out.push(`${fmt(t.sessions_completed)} of ${fmt(t.sessions_planned)} planned sessions. The plan was ambitious; the calendar was undefeated.`);
       if (t.sessions_completed > 0 && t.prs.length === 0) out.push('No PRs this week. Gravity remains reigning champion, for now.');
       const blank = n.days_in_range - logged;
-      if (blank > 0) out.push(`${fmt(blank)} day${blank === 1 ? '' : 's'} with no diary. Not zero calories — just a mystery novel with the pages missing.`);
+      if (blank > 0) out.push(`${fmt(blank)} day${blank === 1 ? '' : 's'} with no diary. Not zero calories, just a mystery novel with the pages missing.`);
       if (n.target_adherence_pct !== null && n.target_adherence_pct < 70) out.push(`${fmt(n.target_adherence_pct)}% on target. The targets are being treated as loose suggestions.`);
       if (weighIns < 3) out.push(`${fmt(weighIns)} weigh-in${weighIns === 1 ? '' : 's'}. The trend line is doing its best with almost nothing to go on.`);
       if (rateKg !== null && Math.abs(rateKg) < 0.05) out.push(`Trend weight moved ${fmt(weightDeltaValue(rateKg, units)!, 2)} ${weightDeltaUnit(units)}/wk. Impressively, suspiciously stable.`);
-      if (out.length === 0) out.push("Sessions done, diary kept, scale consulted. There's nothing here to roast — annoying, frankly.");
+      if (out.length === 0) out.push("Sessions done, diary kept, scale consulted. There's nothing here to roast. Annoying, frankly.");
     }
     return out;
   }, [w, mood, units]);

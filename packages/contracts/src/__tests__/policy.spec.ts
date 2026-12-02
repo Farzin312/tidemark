@@ -6,6 +6,7 @@ import {
   effectiveTier,
   ERROR_CODES,
   getToolDescriptors,
+  isConfirmedPreferenceKey,
   listToolDescriptors,
   parseScopeString,
   parseToolInput,
@@ -207,6 +208,25 @@ describe('tool catalogue', () => {
     expect(parseToolInput('training_program_manage', args({ exercise_name: 'Plank', reps_min: 12, reps_max: 8 })).success).toBe(false);
     expect(requiredScopesFor('training_program_manage', { action: 'list' }).allOf).toEqual(['training:read']);
     expect(requiredScopesFor('training_program_manage', { action: 'archive' }).allOf).toEqual(['training:write']);
+  });
+
+  it.each([
+    ['mascot.gender', 'girl', 'female'],
+    ['mascot.kit', 'obsidian', 'blue'],
+    ['mascot.accessory', 'headband', 'cape'],
+    ['mascot.aura', 'cobalt_ring', 'glow'],
+    ['mascot.title', ' Tide Captain ', ' '.repeat(3)],
+    ['mascot.title', null, 'x'.repeat(33)],
+  ])('validates %s and uses the Tier-1 nutrition write policy', (key, valid, invalid) => {
+    const input = { action: 'set', key, value: valid, idempotency_key: IDEM };
+    const parsed = parseToolInput('preferences_manage', input);
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) throw new Error('Valid mascot preference was rejected');
+    expect(parseToolInput('preferences_manage', { ...input, value: invalid }).success).toBe(false);
+    expect(isConfirmedPreferenceKey(key)).toBe(false);
+    expect(requiredScopesFor('preferences_manage', parsed.data).allOf).toEqual(['nutrition:write']);
+    expect(effectiveTier(TOOLS.preferences_manage, parsed.data, { channel: 'mcp' }, DEFAULT_POLICY_FACTS)).toBe(1);
+    expect(effectiveTier(TOOLS.preferences_manage, parsed.data, { channel: 'agent' }, { ...DEFAULT_POLICY_FACTS, autoExecuteTier1: true })).toBe(1);
   });
 
   it('resolves action-dependent scopes', () => {

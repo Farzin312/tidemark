@@ -4,7 +4,7 @@ import { ArrowLeft, ArrowRight, Bookmark, Calendar, CalendarClock, ChevronDown, 
 import { useId, useMemo, useState, type CSSProperties } from 'react';
 import type { WorkoutSessionDto } from '@cadence/contracts';
 import { api, notifyDataChanged, type PlannedExerciseDto, type TrainingOverviewDto } from '../../lib/client/api';
-import { addDays, daysBetween, fmtDate, fmtDuration, fmtTrim, localDate, titleCase } from '../../lib/client/format';
+import { addDays, daysBetween, fmtDate, fmtDuration, fmtTrim, localDate, splitWorkoutTitle, titleCase } from '../../lib/client/format';
 import { extent, linear, linePath } from '../../lib/client/geometry';
 import { useApi } from '../../lib/client/hooks';
 import { groupsForExercise, MUSCLE_LABEL, MUSCLES, muscleLoad, type Muscle } from '../../lib/client/muscles';
@@ -80,7 +80,7 @@ export function PlannedExerciseList({ planned, dense = false, dayDeload = false 
               {alt ? <span className="block truncate text-[11.5px] text-ink-3">{alt}</span> : null}
             </span>
             <span className="text-right">
-              <span className="sr-only"> — </span>
+              <span className="sr-only">: </span>
               <span className="num block text-[13.5px] text-ink">{setsRepsText(p)}</span>
               {extras ? (
                 <>
@@ -181,6 +181,21 @@ export function ScheduleControls({ template, suggestedDate, className }: { templ
 
 // ─────────────────────────────────────────────────────────────── start
 
+/** A program day's display title: the schedule prefix is dropped (`Week 1 Wednesday · Upper A` → `Upper A`), falling back to the raw name. */
+function dayTitle(raw: string): string {
+  return splitWorkoutTitle(raw).title || raw.trim();
+}
+
+/** `Week 1 Wednesday` → `Week 1 Wed`, so a split-day card's schedule line stays on one row. */
+function shortSchedule(schedule: string): string {
+  return schedule.replace(/\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)(?:day|sday|nesday|rsday|urday|s|rs)\b/gi, '$1');
+}
+
+/** Sum of the planned working sets for a day (0 when the plan leaves sets open). */
+function plannedSetCount(planned: readonly PlannedExerciseDto[]): number {
+  return planned.reduce((sum, p) => sum + (Number.isFinite(p.sets) && p.sets > 0 ? p.sets : 0), 0);
+}
+
 export function StartCard({
   overview,
   onStarted,
@@ -193,15 +208,17 @@ export function StartCard({
 }) {
   const toast = useToast();
   const units = useUnits();
+  const planId = useId();
   const steps = loadIncrements(units.load_unit);
   const today = localDate();
   const [workoutDate, setWorkoutDate] = useState(today);
   const [busy, setBusy] = useState<string | null>(null);
   /** Progressive overload on a clone, in the lifter's load unit (0 = same loads). */
   const [overload, setOverload] = useState<number | null>(null);
+  /** The split day whose exercises fill "On the plan"; null follows the next planned day. */
+  const [previewDayId, setPreviewDayId] = useState<string | null>(null);
   const next = overview.next_planned;
   const day = overview.template?.days.find((d) => d.id === next?.template_day_id) ?? null;
-  const planned = day ? plannedOf(day) : [];
   const dayDeload = isDeloadDay(day);
   const lastDone = overview.recent_sessions.find((s) => s.status === 'completed') ?? null;
   const isBackdated = workoutDate !== today;
@@ -210,6 +227,19 @@ export function StartCard({
   const savedInput = (t: SavedTemplateRef): Parameters<typeof api.workouts.start>[0] | null =>
     t.template_day_id ? { template_day_id: t.template_day_id } : t.source_session_id ? { clone_session_id: t.source_session_id } : null;
   const bump = overload ?? steps.small;
+
+  const parsed = next ? splitWorkoutTitle(next.day_name) : null;
+  const nextTitle = next ? parsed?.title || next.day_name : null;
+  const totalPlannedSets = plannedSetCount(day ? plannedOf(day) : []);
+
+  const defaultDayId = next?.template_day_id ?? splitDays[0]?.id ?? null;
+  const previewId = previewDayId !== null && splitDays.some((d) => d.id === previewDayId) ? previewDayId : defaultDayId;
+  const previewDay = splitDays.find((d) => d.id === previewId) ?? null;
+  const previewPlanned = previewDay ? plannedOf(previewDay) : [];
+  const previewSets = plannedSetCount(previewPlanned);
+  const previewIsNext = previewDay !== null && previewDay.id === next?.template_day_id;
+  const previewTitle = previewDay ? dayTitle(previewDay.name) : null;
+  const previewDeload = isDeloadDay(previewDay);
 
   const start = async (key: string, input: Parameters<typeof api.workouts.start>[0], title: string) => {
     setBusy(key);
@@ -229,20 +259,49 @@ export function StartCard({
 
   if (!units.ready) return <Skeleton className="h-[300px] w-full rounded-2xl" />;
 
+  const meta: { key: string; node: React.ReactNode }[] = next
+    ? [
+        ...(next.focus?.trim() ? [{ key: 'focus', node: next.focus.trim() }] : []),
+        {
+          key: 'exercises',
+          node: (
+            <>
+              <span className="num">{next.planned_exercise_count}</span> exercise{next.planned_exercise_count === 1 ? '' : 's'}
+            </>
+          ),
+        },
+        ...(totalPlannedSets > 0
+          ? [
+              {
+                key: 'sets',
+                node: (
+                  <>
+                    <span className="num">{totalPlannedSets}</span> set{totalPlannedSets === 1 ? '' : 's'}
+                  </>
+                ),
+              },
+            ]
+          : []),
+        ...(next.estimated_duration_min ? [{ key: 'min', node: <span className="num">~{next.estimated_duration_min} min</span> }] : []),
+        ...(next.suggested_date && next.suggested_date !== today ? [{ key: 'due', node: <>Due {fmtDate(next.suggested_date, { weekday: true })}</> }] : []),
+      ]
+    : [];
+
   return (
     <section className="@container/start border-y border-line text-ink" aria-label="Start a session">
-      <div className="grid @3xl/start:grid-cols-12">
-        <div className="min-w-0 py-5 @3xl/start:col-span-7 @3xl/start:pr-7">
+      <div className="grid gap-y-5 py-5 @3xl/start:grid-cols-12 @3xl/start:gap-x-7">
+        <div className="min-w-0 @3xl/start:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="eyebrow flex flex-wrap items-center gap-x-2 gap-y-1">
-              <IconBarbell size={20} tone="accent" />
-              {next ? `Next up · Cycle ${next.cycle_number} · Session ${next.cycle_position}/${next.cycle_length}` : 'Next up'}
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5">
+              <IconBarbell size={18} tone="accent" />
+              <p className="eyebrow">{next ? `Next up · Cycle ${next.cycle_number} · Session ${next.cycle_position}/${next.cycle_length}` : 'Next up'}</p>
+              {parsed?.schedule ? <span className="chip border-transparent bg-accent-soft font-medium text-accent-ink">{parsed.schedule}</span> : null}
               {dayDeload ? (
-                <span className="chip chip-attn normal-case tracking-normal" title="Reduced sets or load on purpose">
+                <span className="chip chip-attn" title="Reduced sets or load on purpose">
                   Deload
                 </span>
               ) : null}
-            </p>
+            </div>
             <div className="flex items-center gap-1.5">
               <label className="pill relative min-h-11 cursor-pointer sm:min-h-9" data-tone="quiet" data-on={isBackdated}>
                 <Calendar size={13} aria-hidden />
@@ -256,7 +315,7 @@ export function StartCard({
                   onChange={(e) => {
                     if (e.target.value && e.target.value <= today) setWorkoutDate(e.target.value);
                   }}
-                  className="absolute -inset-px h-[calc(100%+2px)] min-h-11 w-[calc(100%+2px)] cursor-pointer sm:min-h-9 opacity-0"
+                  className="absolute -inset-px h-[calc(100%+2px)] min-h-11 w-[calc(100%+2px)] cursor-pointer opacity-0 sm:min-h-9"
                 />
               </label>
               {isBackdated ? (
@@ -266,22 +325,37 @@ export function StartCard({
               ) : null}
             </div>
           </div>
-          <h2 className="kin mt-2 break-words text-[40px] leading-[0.92] text-ink sm:text-[56px]">{next?.day_name ?? 'Open session'}</h2>
-          <p className="mt-2 max-w-[46ch] text-[14px] leading-snug text-ink-2">
-            {next
-              ? `${next.focus ?? 'No focus set'} · ${next.planned_exercise_count} exercise${next.planned_exercise_count === 1 ? '' : 's'}${next.estimated_duration_min ? ` · ~${next.estimated_duration_min} min` : ''}${next.suggested_date && next.suggested_date !== today ? ` · due ${fmtDate(next.suggested_date, { weekday: true })}` : ''}`
-              : overview.template
-                ? 'Start an open session, or pick a day below.'
-                : 'Start an open session, or pick a program to follow.'}
-          </p>
+
+          <h2 className="display mt-2.5 text-[32px] font-bold leading-[1.05] tracking-[-0.03em] text-ink [overflow-wrap:anywhere] sm:text-[40px]">{nextTitle ?? 'Open session'}</h2>
+
+          {next ? (
+            <ul className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-ink-2" aria-label="Session details">
+              {meta.map((m, i) => (
+                <li key={m.key} className="inline-flex items-center gap-x-2 whitespace-nowrap">
+                  {i > 0 && meta[i - 1]?.key !== 'focus' ? (
+                    <span className="text-ink-3" aria-hidden>
+                      ·
+                    </span>
+                  ) : null}
+                  {m.key === 'focus' ? <span className="chip border-transparent bg-accent-soft font-medium text-accent-ink">{m.node}</span> : <span>{m.node}</span>}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-2 max-w-[46ch] text-[14px] leading-snug text-ink-2">
+              {overview.template ? 'Start an open session, or pick a day below.' : 'Start an open session, or pick a program to follow.'}
+            </p>
+          )}
+
           <div className="mt-5 flex flex-wrap gap-2">
             {next ? (
-              <button type="button" className="btn btn-primary btn-lg tactile" disabled={busy !== null} onClick={() => void start('next', { next_planned: true }, `${next.day_name} started`)}>
-                {busy === 'next' ? <Loader2 size={18} className="animate-spin" /> : <Play size={17} fill="currentColor" />} Start {next.day_name}
+              <button type="button" className="btn btn-primary btn-lg tactile max-w-full" disabled={busy !== null} onClick={() => void start('next', { next_planned: true }, `${nextTitle} started`)}>
+                {busy === 'next' ? <Loader2 size={18} className="shrink-0 animate-spin" /> : <Play size={17} fill="currentColor" className="shrink-0" aria-hidden />}
+                <span className="truncate">Start {nextTitle}</span>
               </button>
             ) : null}
             <button type="button" className={cx('btn btn-lg tactile', !next && 'btn-primary')} disabled={busy !== null} onClick={() => void start('open', { ad_hoc_title: 'Open session' }, 'Open session started')}>
-              {busy === 'open' ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />} Open session
+              {busy === 'open' ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} aria-hidden />} Open session
             </button>
             {!overview.template && onBrowsePrograms ? (
               <button type="button" className="btn btn-quiet btn-lg tactile" onClick={onBrowsePrograms}>
@@ -291,37 +365,87 @@ export function StartCard({
           </div>
           {next && overview.template ? <ScheduleControls template={overview.template} suggestedDate={next.suggested_date} className="mt-3" /> : null}
 
-          {splitDays.length > 0 || saved.length > 0 ? (
-            <div className="mt-5 border-t border-line pt-4">
-              <p className="eyebrow !text-[10px]">Quick start</p>
-              <div className="no-scrollbar -mx-1 mt-2 flex min-w-0 gap-2 overflow-x-auto px-1 pt-1 pb-1.5 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0" role="group" aria-label="Quick start a split day or saved template">
-                {splitDays.map((d) => (
-                  <button
-                    key={d.id}
-                    type="button"
-                    className="pill tactile min-h-11 max-w-full shrink-0 whitespace-normal text-left [overflow-wrap:anywhere]"
-                    data-tone="quiet"
-                    disabled={busy !== null}
-                    title={`${overview.template?.name ?? 'Rotation'} · ${d.focus ?? 'No focus set'}`}
-                    onClick={() => void start(`day:${d.id}`, { template_day_id: d.id }, `${d.name} started`)}
-                  >
-                    {busy === `day:${d.id}` ? <Loader2 size={13} className="animate-spin" /> : <span className="num text-ink-3">{d.cycle_position}.</span>} {d.name}
-                  </button>
-                ))}
-                {splitDays.length > 0 && saved.length > 0 ? <span className="mx-1 h-6 w-px shrink-0 self-center bg-line sm:hidden" aria-hidden /> : null}
+          {splitDays.length > 0 ? (
+            <div className="mt-6 border-t border-line pt-4">
+              <div className="mb-2.5 flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3">
+                <p className="eyebrow">Program rotation</p>
+                <p className="text-[12px] text-ink-3">Tap a day to preview it. Play starts it.</p>
+              </div>
+              <ul className="grid grid-cols-2 gap-2.5 @2xl/start:grid-cols-3" aria-label="Split days">
+                {splitDays.map((d) => {
+                  const pd = splitWorkoutTitle(d.name);
+                  const title = pd.title || d.name;
+                  const isNextDay = d.id === next?.template_day_id;
+                  const selected = d.id === previewId;
+                  const count = plannedOf(d).length;
+                  return (
+                    <li
+                      key={d.id}
+                      className={cx(
+                        'group relative min-w-0 rounded-xl border bg-elevated transition-colors',
+                        selected ? 'border-accent bg-accent-soft/40' : 'border-line hover:border-line-strong',
+                      )}
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={selected}
+                        aria-controls={planId}
+                        onClick={() => setPreviewDayId(d.id)}
+                        className="block min-h-[44px] w-full rounded-xl p-2.5 text-left sm:p-3.5 sm:pr-14 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span
+                            className={cx(
+                              'num grid h-6 min-w-6 shrink-0 place-items-center rounded-md px-1 text-[12px] font-bold',
+                              isNextDay ? 'bg-accent text-on-accent' : 'bg-surface text-ink-2',
+                            )}
+                          >
+                            {String(d.cycle_position).padStart(2, '0')}
+                          </span>
+                          {pd.schedule ? <span className="min-w-0 truncate text-[12px] text-ink-3">{shortSchedule(pd.schedule)}</span> : null}
+                          {isNextDay ? <span className="chip chip-accent ml-auto shrink-0">Next</span> : null}
+                        </span>
+                        <span className="mt-2 block text-[13.5px] font-semibold leading-snug text-ink [overflow-wrap:anywhere]">{title}</span>
+                        <span className="mt-1 flex min-h-11 items-center pr-12 text-[12px] text-ink-3 sm:block sm:min-h-0 sm:pr-0">
+                          <span className="num">{count}</span>&nbsp;exercise{count === 1 ? '' : 's'}
+                          {d.focus?.trim() ? <span className="sr-only">, {d.focus.trim()}</span> : null}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Start ${title}`}
+                        title={`Start ${title}`}
+                        disabled={busy !== null}
+                        onClick={() => void start(`day:${d.id}`, { template_day_id: d.id }, `${title} started`)}
+                        className="tactile absolute right-2.5 bottom-2.5 grid h-9 w-9 place-items-center rounded-lg bg-surface text-ink-2 transition-colors group-hover:bg-accent group-hover:text-on-accent hover:bg-accent hover:text-on-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-60 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+                      >
+                        {busy === `day:${d.id}` ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <Play size={14} fill="currentColor" aria-hidden />}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : null}
+
+          {saved.length > 0 ? (
+            <div className={cx(splitDays.length > 0 ? 'mt-4' : 'mt-6 border-t border-line pt-4')}>
+              <p className="eyebrow">Saved templates</p>
+              <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="Start a saved template">
                 {saved.map((t) => {
                   const input = savedInput(t);
+                  const name = splitWorkoutTitle(t.name).full || t.name;
                   return (
                     <button
                       key={t.id}
                       type="button"
-                      className="pill tactile min-h-11 max-w-full shrink-0 whitespace-normal text-left [overflow-wrap:anywhere]"
+                      className="pill tactile min-h-11 max-w-full whitespace-normal text-left [overflow-wrap:anywhere] sm:min-h-9"
                       data-tone="quiet"
                       disabled={busy !== null || input === null}
-                      title={input === null ? 'This template has no session to start from yet' : `Start “${t.name}”`}
-                      onClick={() => input && void start(`tpl:${t.id}`, input, `${t.name} started`)}
+                      title={input === null ? 'This template has no session to start from yet' : `Start ${name}`}
+                      onClick={() => input && void start(`tpl:${t.id}`, input, `${name} started`)}
                     >
-                      {busy === `tpl:${t.id}` ? <Loader2 size={13} className="animate-spin" /> : <Bookmark size={13} aria-hidden />} {t.name}
+                      {busy === `tpl:${t.id}` ? <Loader2 size={13} className="animate-spin" /> : <Bookmark size={13} aria-hidden />} {name}
                     </button>
                   );
                 })}
@@ -330,76 +454,117 @@ export function StartCard({
           ) : null}
         </div>
 
-        <div className="min-w-0 border-t border-line py-5 @3xl/start:col-span-5 @3xl/start:pl-7 @3xl/start:border-l @3xl/start:border-t-0">
-          {planned.length > 0 ? (
-            <>
-              <p className="eyebrow">On the plan</p>
-              <ol className="mt-2 divide-y divide-line">
-                {planned.map((p, i) => {
-                  const badges = planBadges(p);
+        <div className="min-w-0 @3xl/start:col-span-5">
+          <div id={planId} className="flex h-full flex-col rounded-2xl border border-line bg-surface/40 p-4 sm:p-5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="eyebrow">On the plan</p>
+                {previewTitle && !previewIsNext ? <p className="mt-1 truncate text-[14px] font-semibold text-ink">{previewTitle}</p> : null}
+              </div>
+              {previewPlanned.length > 0 ? (
+                <span className="chip num shrink-0 bg-elevated">
+                  {previewPlanned.length} exercise{previewPlanned.length === 1 ? '' : 's'}
+                  {previewSets > 0 ? ` · ${previewSets} set${previewSets === 1 ? '' : 's'}` : ''}
+                </span>
+              ) : null}
+            </div>
+
+            {previewPlanned.length > 0 ? (
+              <ol className="mt-3 divide-y divide-line">
+                {previewPlanned.map((p, i) => {
+                  const badges = planBadges(p, previewDeload);
+                  const muscle = p.primary_muscles?.[0];
                   return (
-                    <li key={`${plannedName(p)}-${i}`} className="py-1.5 text-[14px]">
-                      <span className="flex items-baseline justify-between gap-3">
-                        <span className="flex min-w-0 items-baseline gap-1.5">
-                          <span className="num shrink-0 text-[12px] text-ink-3">{i + 1}.</span>
-                          {p.superset_group ? <span className="num shrink-0 text-[11px] font-semibold text-accent-ink">{p.superset_group}</span> : null}
-                          <span className="truncate text-ink">{plannedTitle(p)}</span>
-                        </span>
-                        <span className="sr-only"> — </span>
-                        <span className="num shrink-0 text-right text-ink-2">
-                          {setsRepsText(p)}
-                          {p.target_rir != null ? <span className="text-[11.5px] text-ink-3"> · RIR {p.target_rir}</span> : null}
-                        </span>
-                      </span>
-                      {badges.length > 0 ? (
-                        <span className="mt-0.5 flex flex-wrap gap-1 pl-5">
-                          <span className="sr-only"> · </span>
-                          {badges.map((b) => (
-                            <span key={b.key} className={cx('chip !h-[18px] !px-1.5 !text-[10px]', b.key === 'deload' && 'chip-attn')} title={b.tip}>
-                              {b.label}
+                    <li key={`${plannedName(p)}-${i}`} className="flex items-start gap-3 py-2.5">
+                      <span className="num grid h-6 w-6 shrink-0 place-items-center rounded-md bg-accent-soft text-[12px] font-bold text-accent-ink">{i + 1}</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          {p.superset_group ? (
+                            <span className="chip chip-accent num shrink-0" title={`Superset ${p.superset_group}`}>
+                              {p.superset_group}
                             </span>
-                          ))}
+                          ) : null}
+                          <span className="min-w-0 truncate text-[14px] font-semibold text-ink">{plannedTitle(p)}</span>
                         </span>
-                      ) : null}
+                        {muscle || badges.length > 0 ? (
+                          <span className="mt-1 flex flex-wrap gap-1">
+                            <span className="sr-only">, </span>
+                            {muscle ? <span className="chip">{titleCase(muscle)}</span> : null}
+                            {badges.map((b) => (
+                              <span key={b.key} className={cx('chip', b.key === 'deload' && 'chip-attn')} title={b.tip}>
+                                {b.label}
+                              </span>
+                            ))}
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className="sr-only">: </span>
+                      <span className="num shrink-0 rounded-md border border-line bg-elevated px-2 py-0.5 text-[12px] font-medium text-ink">
+                        {setsRepsText(p)}
+                        {p.target_rir != null ? <span className="text-ink-3"> · RIR {p.target_rir}</span> : null}
+                      </span>
                     </li>
                   );
                 })}
               </ol>
-            </>
-          ) : (
-            <p className="text-[13px] text-ink-3">No planned exercises. Log freely.</p>
-          )}
-          {lastDone ? (
-            <div className="mt-4 border-t border-line pt-4">
-              <p className="eyebrow !text-[10px]">Clone previous</p>
-              <p className="mt-1 truncate text-[13px] text-ink-2">
-                {lastDone.title ?? 'Session'} · {fmtDate(lastDone.local_date)} · <span className="num">{lastDone.set_count}</span> set{lastDone.set_count === 1 ? '' : 's'} · <span className="num">{formatVolume(lastDone.volume_kg, units)}</span>
-              </p>
-              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                <div role="radiogroup" aria-label="Progressive overload" className="flex flex-wrap gap-1.5">
-                  {[0, steps.small, steps.large].map((step) => (
-                    <button key={step} type="button" role="radio" aria-checked={bump === step} data-on={bump === step} data-tone="quiet" className="pill num" onClick={() => setOverload(step)}>
-                      {step === 0 ? 'Same' : `+${fmtTrim(step, 1)} ${steps.unit}`}
-                    </button>
-                  ))}
-                </div>
+            ) : (
+              <p className="mt-3 text-[13px] text-ink-3">No planned exercises. Log freely.</p>
+            )}
+
+            {previewDay && !previewIsNext ? (
+              <div className="mt-3 flex flex-wrap gap-1.5">
                 <button
                   type="button"
-                  className="btn btn-sm tactile ml-auto"
+                  className="btn btn-sm tactile max-w-full"
                   disabled={busy !== null}
-                  onClick={() =>
-                    void start(
-                      'clone',
-                      { clone_session_id: lastDone.id, ...(bump > 0 ? { overload_kg: Number(displayToKg(bump, steps.unit).toFixed(4)) } : {}) },
-                      `Cloned ${lastDone.title ?? 'session'}${bump > 0 ? ` at +${fmtTrim(bump, 1)} ${steps.unit}` : ''}`,
-                    )
-                  }
+                  onClick={() => void start(`day:${previewDay.id}`, { template_day_id: previewDay.id }, `${previewTitle} started`)}
                 >
-                  {busy === 'clone' ? <Loader2 size={13} className="animate-spin" /> : <Copy size={13} />} Clone &amp; start
+                  {busy === `day:${previewDay.id}` ? <Loader2 size={13} className="shrink-0 animate-spin" /> : <Play size={13} fill="currentColor" className="shrink-0" aria-hidden />}
+                  <span className="truncate">Start {previewTitle}</span>
                 </button>
+                {next ? (
+                  <button type="button" className="btn btn-quiet btn-sm" onClick={() => setPreviewDayId(null)}>
+                    Back to next up
+                  </button>
+                ) : null}
               </div>
-            </div>
-          ) : null}
+            ) : null}
+
+            {lastDone ? (
+              <div className="mt-auto pt-4">
+                <div className="border-t border-line pt-4">
+                  <p className="eyebrow">Clone previous</p>
+                  <p className="mt-1 truncate text-[13px] text-ink-2">
+                    {splitWorkoutTitle(lastDone.title ?? 'Session').full || 'Session'} · {fmtDate(lastDone.local_date)} · <span className="num">{lastDone.set_count}</span> set{lastDone.set_count === 1 ? '' : 's'} ·{' '}
+                    <span className="num">{formatVolume(lastDone.volume_kg, units)}</span>
+                  </p>
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                    <div role="radiogroup" aria-label="Progressive overload" className="flex flex-wrap gap-1.5">
+                      {[0, steps.small, steps.large].map((step) => (
+                        <button key={step} type="button" role="radio" aria-checked={bump === step} data-on={bump === step} data-tone="quiet" className="pill num" onClick={() => setOverload(step)}>
+                          {step === 0 ? 'Same' : `+${fmtTrim(step, 1)} ${steps.unit}`}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm tactile ml-auto"
+                      disabled={busy !== null}
+                      onClick={() =>
+                        void start(
+                          'clone',
+                          { clone_session_id: lastDone.id, ...(bump > 0 ? { overload_kg: Number(displayToKg(bump, steps.unit).toFixed(4)) } : {}) },
+                          `Cloned ${splitWorkoutTitle(lastDone.title ?? 'session').title || 'session'}${bump > 0 ? ` at +${fmtTrim(bump, 1)} ${steps.unit}` : ''}`,
+                        )
+                      }
+                    >
+                      {busy === 'clone' ? <Loader2 size={13} className="animate-spin" /> : <Copy size={13} />} Clone &amp; start
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+          </div>
         </div>
       </div>
     </section>
@@ -517,7 +682,7 @@ export function MuscleSection({ overview, selected, onSelect }: { overview: Trai
                         />
                       </span>
                       <span className="num w-[58px] shrink-0 text-right text-[13px] text-ink-2">
-                        {load.sets[m]} <span className="text-[10.5px] text-ink-3">sets</span>
+                        {load.sets[m]} <span className="text-[12px] text-ink-3">sets</span>
                       </span>
                     </button>
                   </li>
@@ -628,7 +793,7 @@ export function CyclePlanner({
             <h3 className="display mt-0.5 text-[28px] leading-none sm:text-[30px]">
               {day ? (
                 <>
-                  <span className="num text-ink-3">{day.cycle_position}.</span> {day.name}
+                  <span className="num text-ink-3">{day.cycle_position}.</span> {dayTitle(day.name)}
                 </>
               ) : (
                 'Rotation'
@@ -644,9 +809,9 @@ export function CyclePlanner({
         {day ? (
           <>
             <p className="mt-1.5 text-[13.5px] text-ink-2">
-              {day.focus ?? 'No focus set'}
-              {day.estimated_duration_min ? ` · ~${day.estimated_duration_min} min` : ''}
-              {isNext ? ' · next' : day.cycle_position < template.next_cycle_position ? ' · done' : ' · upcoming'}
+              {[day.focus?.trim() || null, day.estimated_duration_min ? `~${day.estimated_duration_min} min` : null, isNext ? 'Next' : day.cycle_position < template.next_cycle_position ? 'Done' : 'Upcoming']
+                .filter(Boolean)
+                .join(' · ')}
             </p>
             <div className="mt-3 border-t border-line">
               <PlannedExerciseList planned={planned} dayDeload={isDeloadDay(day)} />
@@ -664,15 +829,15 @@ export function CyclePlanner({
                         const res = await api.workouts.start(isNext ? { next_planned: true } : { template_day_id: day.id });
                         onStarted(res.session.id);
                       },
-                      `${day.name} started`,
+                      `${dayTitle(day.name)} started`,
                     )
                   }
                 >
-                  {busy === 'start' ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} fill="currentColor" />} Start {day.name}
+                  {busy === 'start' ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} fill="currentColor" />} Start {dayTitle(day.name)}
                 </button>
               )}
               {!isNext ? (
-                <button type="button" className="btn tactile" disabled={busy !== null} onClick={() => void act('set', () => api.templates.update(template.id, { set_next_cycle_position: day.cycle_position }), `${day.name} is now next`)}>
+                <button type="button" className="btn tactile" disabled={busy !== null} onClick={() => void act('set', () => api.templates.update(template.id, { set_next_cycle_position: day.cycle_position }), `${dayTitle(day.name)} is now next`)}>
                   Make this next
                 </button>
               ) : null}
@@ -873,7 +1038,7 @@ function PrDetailSheet({
           <section>
             <p className="eyebrow">Best sets</p>
             {records.length === 0 ? (
-              <p className="mt-1.5 text-[13px] text-ink-3">No marks yet — the e1RM trend below comes from your logged sets.</p>
+              <p className="mt-1.5 text-[13px] text-ink-3">No marks yet. The e1RM trend below comes from your logged sets.</p>
             ) : (
               <ul className="mt-2 divide-y divide-line border-y border-line">
                 {records.map((r) => {
@@ -900,7 +1065,7 @@ function PrDetailSheet({
                           ) : detail.loading ? (
                             <span className="text-ink-3">Loading the set…</span>
                           ) : (
-                            <span className="text-ink-3" title="The set is in a session older than the recent list">— set details not in recent sessions</span>
+                            <span className="text-ink-3" title="The set is in a session older than the recent list">Set details are older than the recent sessions</span>
                           )}
                         </span>
                       </span>
@@ -1042,45 +1207,75 @@ function blockVolumeKg(block: WorkoutSessionDto['blocks'][number]): number {
   return sum;
 }
 
+/** An abandoned session that never logged a set: an accidental start, hidden from Recent by default. */
+export function isEmptyAbandoned(s: { status: string; set_count: number }): boolean {
+  return s.status === 'abandoned' && s.set_count === 0;
+}
+
 export function RecentSessions({ overview, onStarted }: { overview: TrainingOverviewDto; onStarted?: (sessionId: string) => void }) {
   const units = useUnits();
   const [inspectedId, setInspectedId] = useState<string | null>(null);
+  const [showEmpty, setShowEmpty] = useState(false);
   const inspectedSummary = inspectedId ? (overview.recent_sessions.find((s) => s.id === inspectedId) ?? null) : null;
+  const emptyCount = overview.recent_sessions.filter(isEmptyAbandoned).length;
+  const visible = showEmpty ? overview.recent_sessions : overview.recent_sessions.filter((s) => !isEmptyAbandoned(s));
+  const drafts = `${emptyCount} abandoned draft${emptyCount === 1 ? '' : 's'}`;
 
   if (overview.recent_sessions.length === 0) return <EmptyState title="No sessions yet">Finished sessions appear here.</EmptyState>;
+  if (visible.length === 0) {
+    return (
+      <EmptyState
+        title="No completed workouts yet"
+        action={
+          <button type="button" className="btn btn-quiet btn-sm" aria-expanded={false} onClick={() => setShowEmpty(true)}>
+            <ChevronDown size={14} aria-hidden /> Show {drafts}
+          </button>
+        }
+      >
+        Finished sessions appear here.
+      </EmptyState>
+    );
+  }
   return (
     <>
-      <ul className="grid grid-cols-[auto_auto_auto_1fr_15px] gap-x-4 divide-y divide-line border-y border-line sm:grid-cols-[minmax(0,1fr)_auto_auto_auto_auto_15px] sm:gap-x-5">
-        {overview.recent_sessions.map((s) => {
+      <ul className="grid max-w-[920px] grid-cols-[auto_auto_auto_1fr_15px] gap-x-4 divide-y divide-line border-y border-line sm:grid-cols-[minmax(0,1fr)_auto_auto_auto_60px_15px] sm:gap-x-5">
+        {visible.map((s) => {
           const completed = s.status === 'completed';
+          const empty = isEmptyAbandoned(s);
+          const parsed = splitWorkoutTitle(s.title ?? 'Open session');
           const content = (
             <>
               <div className="col-span-full flex min-w-0 items-baseline justify-between gap-3 sm:col-span-1 sm:items-center sm:justify-start sm:gap-5">
                 <span className="num order-2 shrink-0 text-[12px] text-ink-3 sm:order-1 sm:w-[88px] sm:text-[12.5px]">{fmtDate(s.local_date)}</span>
-                <span className="order-1 min-w-0 flex-1 truncate text-[14.5px] font-semibold text-ink sm:order-2">
-                  {s.title ?? 'Session'}
-                  {!completed ? <span className="chip ml-2 align-middle">{s.status.replace(/_/g, ' ')}</span> : null}
+                <span className={cx('order-1 min-w-0 flex-1 truncate text-[14.5px] sm:order-2', empty ? 'font-medium text-ink-3' : 'font-semibold text-ink')}>
+                  {parsed.title || 'Open session'}
+                  {parsed.schedule ? <span className="ml-2 text-[12px] font-normal text-ink-3">{parsed.schedule}</span> : null}
+                  {!completed && !empty ? <span className="chip ml-2 align-middle">{titleCase(s.status.replace(/_/g, ' '))}</span> : null}
                 </span>
               </div>
-              <div className="col-span-5 grid grid-cols-subgrid items-center">
-                <span className="num text-[12.5px] text-ink-2 sm:text-[13px]">
-                  {s.set_count} <span className="text-[10.5px] text-ink-3">sets</span>
-                </span>
-                <span className="num text-[12.5px] text-ink-2 sm:text-[13px]">
-                  {formatVolume(s.volume_kg, units, { unit: false })} <span className="text-[10.5px] text-ink-3">{units.load_unit}</span>
-                </span>
-                <span className="num text-[12.5px] text-ink-2 sm:w-[62px] sm:text-right sm:text-[13px]">
-                  {s.duration_s !== null ? fmtDuration(s.duration_s) : <Num value={null} unknownTip="No duration recorded" />}
-                </span>
-                {s.pr_count > 0 ? (
-                  <span className="chip chip-gold num justify-self-start">
-                    <IconTrophyCrest size={15} tone="gold" /> {s.pr_count}
+              {empty ? (
+                <div className="col-span-5 text-[12.5px] text-ink-3 sm:col-span-5 sm:text-right">Abandoned · No sets logged</div>
+              ) : (
+                <div className="col-span-5 grid grid-cols-subgrid items-center">
+                  <span className="num text-[12.5px] text-ink-2 sm:text-[13px]">
+                    {s.set_count} <span className="text-[12px] text-ink-3">sets</span>
                   </span>
-                ) : (
-                  <span className="sm:min-w-[46px]" aria-hidden />
-                )}
-                {completed && <ChevronRight size={15} className="text-ink-3" aria-hidden />}
-              </div>
+                  <span className="num text-[12.5px] text-ink-2 sm:text-[13px]">
+                    {formatVolume(s.volume_kg, units, { unit: false })} <span className="text-[12px] text-ink-3">{units.load_unit}</span>
+                  </span>
+                  <span className="num text-[12.5px] text-ink-2 sm:w-[62px] sm:text-right sm:text-[13px]">
+                    {s.duration_s !== null ? fmtDuration(s.duration_s) : <Num value={null} unknownTip="No duration recorded" />}
+                  </span>
+                  <span className="flex min-w-0 sm:w-[60px] sm:justify-end">
+                    {s.pr_count > 0 ? (
+                      <span className="chip chip-gold num">
+                        <IconTrophyCrest size={15} tone="gold" /> {s.pr_count}
+                      </span>
+                    ) : null}
+                  </span>
+                  {completed ? <ChevronRight size={15} className="text-ink-3" aria-hidden /> : <span className="w-[15px]" aria-hidden />}
+                </div>
+              )}
             </>
           );
 
@@ -1101,6 +1296,19 @@ export function RecentSessions({ overview, onStarted }: { overview: TrainingOver
           );
         })}
       </ul>
+
+      {emptyCount > 0 ? (
+        <p className="mt-2 flex flex-wrap items-center gap-x-2 text-[12px] text-ink-3">
+          {showEmpty ? null : (
+            <span>
+              <span className="num">{emptyCount}</span> empty abandoned session{emptyCount === 1 ? '' : 's'} hidden
+            </span>
+          )}
+          <button type="button" className="link-target font-semibold text-ink-2 hover:text-ink" aria-expanded={showEmpty} onClick={() => setShowEmpty((v) => !v)}>
+            {showEmpty ? `Hide ${drafts}` : 'Show'}
+          </button>
+        </p>
+      ) : null}
 
       <SessionInspectorSheet
         sessionId={inspectedId}
@@ -1158,7 +1366,7 @@ function SessionInspectorSheet({
       });
       notifyDataChanged();
       toast.push({
-        title: `Cloned ${session.title ?? 'session'}${overload > 0 ? ` at +${fmtTrim(overload, 1)} ${unit}` : ''}`,
+        title: `Cloned ${splitWorkoutTitle(session.title ?? 'session').title || 'session'}${overload > 0 ? ` at +${fmtTrim(overload, 1)} ${unit}` : ''}`,
         detail: sessionStartDetail(res.session),
         tone: 'ok',
       });
@@ -1177,7 +1385,7 @@ function SessionInspectorSheet({
       open={sessionId !== null}
       onClose={handleClose}
       eyebrow={session ? fmtDate(session.local_date, { year: true }) : fallbackDate ? fmtDate(fallbackDate, { year: true }) : 'Completed session'}
-      title={session?.title ?? fallbackTitle}
+      title={splitWorkoutTitle(session?.title ?? fallbackTitle).full || 'Session'}
       width={580}
       footer={
         session ? (

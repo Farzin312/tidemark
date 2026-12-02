@@ -246,7 +246,7 @@ export function InboxRow({
     return (
       <li data-inbox-id={item.id} className={cx(frame, 'flex items-center gap-2 text-[12.5px] text-ink-3')}>
         {gone === 'accept' ? <ShieldCheck size={15} className="shrink-0 text-ok" aria-hidden /> : <Check size={14} className="shrink-0 text-ink-3" aria-hidden />}
-        <span className="truncate">{item.title}</span> — {gone === 'accept' && !decision ? 'accepted' : DONE_LABEL[gone]}
+        <span className="truncate">{item.title}</span> · {gone === 'accept' && !decision ? 'accepted' : DONE_LABEL[gone]}
       </li>
     );
   }

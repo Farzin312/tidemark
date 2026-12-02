@@ -260,7 +260,7 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
         </div>
       ) : null}
       <VoicePanel voice={voice} />
-      {photo ? <AttachmentPreview photo={photo} onRemove={dropPhoto} busy={reading} hint={reading ? 'Reading the photo…' : 'Meal, label, scale or workout — add a note if it helps, then send.'} className="mb-2" /> : null}
+      {photo ? <AttachmentPreview photo={photo} onRemove={dropPhoto} busy={reading} hint={reading ? 'Reading the photo…' : 'Meal, label, scale or workout. Add a note if it helps, then send.'} className="mb-2" /> : null}
       {attachment.refusal ? (
         <p role="alert" className="mb-2 text-[12px] text-attn">
           {attachment.refusal}

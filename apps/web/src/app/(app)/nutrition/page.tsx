@@ -38,7 +38,7 @@ const VIEWS: readonly NutritionView[] = ['log', 'targets', 'recipes'];
 
 const COMPLETENESS: { value: Completeness; label: string; tip: string }[] = [
   { value: 'complete', label: 'Complete', tip: 'Everything eaten is logged' },
-  { value: 'partial', label: 'Partial', tip: 'Some meals missing — totals are lower bounds' },
+  { value: 'partial', label: 'Partial', tip: 'Some meals missing: totals are lower bounds' },
   { value: 'skipped', label: 'Skipped', tip: 'Exclude this day from energy tracking' },
 ];
 
@@ -52,17 +52,17 @@ const MACROS: {
   code: CoreCode;
   label: string;
   unit: string;
-  meterTone: 'accent' | 'coral' | 'gold' | 'cobalt';
+  meterTone: 'accent' | 'coral' | 'gold' | 'ink';
   swatch: string;
   inkTone: string;
 }[] = [
   { code: 'protein_g', label: 'Protein', unit: 'g', meterTone: 'accent', swatch: 'bg-accent', inkTone: 'text-accent-ink' },
   { code: 'carbohydrate_g', label: 'Carbs', unit: 'g', meterTone: 'coral', swatch: 'bg-coral', inkTone: 'text-coral-ink' },
   { code: 'fat_g', label: 'Fat', unit: 'g', meterTone: 'gold', swatch: 'bg-gold', inkTone: 'text-gold-ink' },
-  { code: 'fiber_g', label: 'Fiber', unit: 'g', meterTone: 'cobalt', swatch: 'bg-cobalt', inkTone: 'text-cobalt-ink' },
+  { code: 'fiber_g', label: 'Fiber', unit: 'g', meterTone: 'ink', swatch: 'bg-ink-2', inkTone: 'text-ink-2' },
 ];
 
-const TARGET_ROWS: { code: CoreCode; label: string; unit: string; meterTone: 'accent' | 'coral' | 'gold' | 'cobalt'; swatch: string; inkTone: string }[] = [
+const TARGET_ROWS: { code: CoreCode; label: string; unit: string; meterTone: 'accent' | 'coral' | 'gold' | 'ink'; swatch: string; inkTone: string }[] = [
   { code: 'energy_kcal', label: 'Energy', unit: 'kcal', meterTone: 'accent', swatch: 'bg-accent', inkTone: 'text-accent-ink' },
   ...MACROS.map((m) => ({ code: m.code, label: m.label, unit: m.unit, meterTone: m.meterTone, swatch: m.swatch, inkTone: m.inkTone })),
 ];
@@ -423,7 +423,7 @@ export default function NutritionPage() {
                                 value={kcal === 0 && unknown > 0 ? null : energyValue(kcal, units)}
                                 unit={units.energy_unit}
                                 estimated={slotEstimated}
-                                why={slotEstimated ? 'Includes estimated values — not lab-verified' : undefined}
+                                why={slotEstimated ? 'Includes estimated values (not lab-verified)' : undefined}
                                 partial={unknown > 0 ? { known: entries.length - unknown, total: entries.length } : null}
                                 unknownTip="Energy not reported"
                               />
@@ -527,14 +527,12 @@ export default function NutritionPage() {
               {view ? (
                 <>
                   <section aria-label="Meal split" className="band !pb-0">
-                    <SectionHead
-                      title="Meal split"
-                      aside={
-                        <button type="button" className="link-target text-[12.5px] font-semibold text-accent-ink hover:text-ink" onClick={() => setTab('targets')}>
-                          Micros <ArrowRight size={13} aria-hidden />
-                        </button>
-                      }
-                    />
+                    <div className="mb-3 flex items-baseline justify-between gap-2">
+                      <h2 className="eyebrow !text-ink-2">Meal split</h2>
+                      <button type="button" className="link-target items-center gap-1 text-[12.5px] font-semibold text-accent-ink hover:text-ink" onClick={() => setTab('targets')}>
+                        Micros <ArrowRight size={13} aria-hidden />
+                      </button>
+                    </div>
                     <ul className="space-y-3">
                       {slotTotals.map((s) => (
                         <li key={s.slot} className="space-y-1.5">

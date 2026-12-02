@@ -427,7 +427,7 @@ export function LoadError({ error, onRetry, what, compact = false }: { error: un
   const api = error instanceof ApiError ? error : null;
   const Icon = api?.offline ? CloudOff : api?.unavailable ? ServerOff : RefreshCw;
   const headline = api?.offline
-    ? `Offline — ${what} loads when you reconnect`
+    ? `Offline: ${what} loads when you reconnect`
     : api?.unavailable
       ? `${what} unavailable`
       : `Couldn't load ${what}`;
@@ -627,7 +627,7 @@ export function Sheet({
 /** Dashed chip that marks a write still sitting in the offline outbox. */
 export function QueuedChip() {
   return (
-    <span className="chip chip-dashed" data-tip="Saved here — syncs when online">
+    <span className="chip chip-dashed" data-tip="Saved here. Syncs when online.">
       queued
     </span>
   );

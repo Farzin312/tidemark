@@ -174,7 +174,7 @@ export function previewSet(draft: DraftSet, bodyweightKg: number | null): SetPre
       effectiveKg: result.effectiveKg,
       e1rmKg: result.epleyKg,
       volumeKg: result.volumeKgRep,
-      note: needsBw ? 'No bodyweight reference yet — effective load unknown' : result.confidence === 'low_confidence' ? 'e1RM not estimated above 12 reps' : null,
+      note: needsBw ? 'No bodyweight reference yet: effective load unknown' : result.confidence === 'low_confidence' ? 'e1RM not estimated above 12 reps' : null,
     };
   } catch (error) {
     return { effectiveKg: null, e1rmKg: null, volumeKg: null, note: error instanceof Error ? error.message : 'Invalid set' };
@@ -263,7 +263,7 @@ function parseRoutineLine(raw: string): RoutineLine {
   if (sets < 1 || sets > 20 || reps < 1) return fail('Sets must be 1–20 and reps at least 1');
   const base = { raw, exercise, sets, reps };
 
-  if (!tail) return { ...base, ok: false, load_mode: null, load: 0, unit: 'kg', problem: 'No load given — pick a load type' };
+  if (!tail) return { ...base, ok: false, load_mode: null, load: 0, unit: 'kg', problem: 'No load given: pick a load type' };
   const bw = /^(?:bw|bodyweight)\s*(?:([+-])\s*(\d+(?:\.\d+)?)\s*(kg|lbs?)?)?$/.exec(tail);
   if (bw) {
     if (!bw[1]) return { ...base, ok: true, load_mode: 'bodyweight_only', load: 0, unit: 'kg', problem: null };

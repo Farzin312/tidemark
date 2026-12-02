@@ -80,7 +80,7 @@ export function CycleWheel({
               aria-label={interactive ? `Session ${d.position}: ${d.name}, ${status}` : undefined}
               className={interactive ? 'cursor-pointer outline-none transition-opacity duration-150 hover:opacity-85 focus-visible:outline-2 focus-visible:outline-cobalt' : undefined}
             >
-              <title>{`${d.position}. ${d.name}${d.focus ? ` — ${d.focus}` : ''} (${status})`}</title>
+              <title>{`${d.position}. ${d.name}${d.focus ? `: ${d.focus}` : ''} (${status})`}</title>
               {interactive && <path d={dPath} fill="none" stroke="transparent" strokeWidth={44} />}
               <path
                 d={dPath}

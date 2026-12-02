@@ -6,11 +6,10 @@ import { energyValue, useUnits } from '../../lib/client/units';
 
 /**
  * The honest-number grammar (05 §5.4), used for every quantity in the product:
- *   null       → dim "—" with a dotted hairline + tooltip. Never 0.
+ *   null       → dim "—" with an explanation tooltip on hover/focus. Never 0.
  *   0          → an ordinary tabular 0.
- *   estimated  → terracotta "~" prefix + a dotted underline.
- *   partial    → "≥" prefix + a known/total micro-indicator (the value is a lower bound).
- * Three independent channels (glyph, line style, weight) — none relies on hue.
+ *   estimated  → subtle "~" prefix with a tooltip on hover/focus.
+ *   partial    → "≥" prefix + coverage info (inline fraction in detail tables, or tooltip-only when `compact`).
  */
 export interface NumProps {
   value: number | null | undefined;
@@ -23,9 +22,24 @@ export interface NumProps {
   className?: string;
   /** Overrides the default unknown tooltip, e.g. for "no weigh-in yet". */
   unknownTip?: string;
+  /** Compact display (e.g. meal headers & rows): hides inline `k/n` fraction and folds coverage into the tooltip. */
+  compact?: boolean;
+  /** Explicitly show or hide the inline `k/n` coverage fraction (defaults to `!compact`). */
+  showFraction?: boolean;
 }
 
-export function Num({ value, decimals = 0, unit, estimated = false, partial = null, why, className = '', unknownTip }: NumProps) {
+export function Num({
+  value,
+  decimals = 0,
+  unit,
+  estimated = false,
+  partial = null,
+  why,
+  className = '',
+  unknownTip,
+  compact = false,
+  showFraction,
+}: NumProps) {
   if (value === null || value === undefined || !Number.isFinite(value)) {
     const tip = unknownTip ?? UNKNOWN_TIP;
     return (
@@ -37,23 +51,46 @@ export function Num({ value, decimals = 0, unit, estimated = false, partial = nu
   const body = fmt(value, decimals);
   const unitEl = unit ? <span className="ml-[0.22em] text-[max(11px,0.74em)] font-medium tracking-normal text-ink-3">{unit}</span> : null;
   const isPartial = partial !== null && partial.total > 0 && partial.known < partial.total;
+  const renderFraction = showFraction ?? !compact;
 
   if (estimated) {
-    const tip = why ?? ESTIMATE_TIP;
-    // Estimated and partial can both hold (some items guessed, some unknown): keep the "~" and add the
-    // known/total fraction so the lower bound stays visible.
+    const baseTip = why ?? ESTIMATE_TIP;
+    const tip = isPartial && partial && !renderFraction ? `${partial.known} of ${partial.total} items reported · ${baseTip}` : baseTip;
     return (
-      <span className={`num num-est ${className}`} data-tip={tip} aria-label={`about ${isPartial ? 'at least ' : ''}${body}${unit ? ` ${unit}` : ''}, estimated`} tabIndex={0}>
+      <span
+        className={`num num-est ${className}`}
+        data-tip={tip}
+        aria-label={`about ${isPartial ? 'at least ' : ''}${body}${unit ? ` ${unit}` : ''}, estimated`}
+        tabIndex={0}
+      >
         <span className="tilde" aria-hidden>
           ~
         </span>
         {body}
         {unitEl}
-        {isPartial && partial ? (
+        {isPartial && partial && renderFraction ? (
           <span className="num-frac" data-tip={partialTip(partial.known, partial.total)} aria-hidden>
             {partial.known}/{partial.total}
           </span>
         ) : null}
+      </span>
+    );
+  }
+
+  if (isPartial && partial && !renderFraction) {
+    const coverageTip = `${partial.known} of ${partial.total} items reported (lower bound)`;
+    return (
+      <span
+        className={`num num-est ${className}`}
+        data-tip={coverageTip}
+        aria-label={`at least ${body}${unit ? ` ${unit}` : ''}, ${coverageTip}`}
+        tabIndex={0}
+      >
+        <span className="num-gte" aria-hidden>
+          ≥
+        </span>
+        {body}
+        {unitEl}
       </span>
     );
   }
@@ -67,12 +104,8 @@ export function Num({ value, decimals = 0, unit, estimated = false, partial = nu
       ) : null}
       {body}
       {unitEl}
-      {isPartial && partial ? (
-        <span
-          className="num-frac"
-          data-tip={partialTip(partial.known, partial.total)}
-          tabIndex={0}
-        >
+      {isPartial && partial && renderFraction ? (
+        <span className="num-frac" data-tip={partialTip(partial.known, partial.total)} tabIndex={0}>
           {partial.known}/{partial.total}
         </span>
       ) : null}
@@ -82,9 +115,10 @@ export function Num({ value, decimals = 0, unit, estimated = false, partial = nu
 
 export type CoreCode = 'energy_kcal' | 'protein_g' | 'carbohydrate_g' | 'fat_g' | 'fiber_g';
 
-/** Reads the three-state algebra off a `NutrientTotals` payload for one core nutrient.
+/**
+ * Reads the three-state algebra off a `NutrientTotals` payload for one core nutrient.
  *
- * `totals[code]` is the verified (known) sum only — `null` when every contributing item is an estimate —
+ * `totals[code]` is the verified (known) sum only (`null` when every contributing item is an estimate),
  * and `estimated_totals[code]` carries what the estimated items add. The displayed value is their sum, so a
  * 306 kcal estimated croissant reads `~306 kcal` (never `—`) and 110 verified + 306 estimated reads `~416`.
  */
@@ -113,7 +147,7 @@ export function totalsState(totals: NutrientTotals | null | undefined, code: Cor
   }
   if (est === null) return { value, partial, estimated: false, known };
   const d = code === 'energy_kcal' ? 0 : 1;
-  const why = known !== null && known > 0 ? `${fmt(known, d)} verified + ~${fmt(est, d)} estimated` : 'Estimated values — not lab-verified';
+  const why = known !== null && known > 0 ? `${fmt(known, d)} verified + ~${fmt(est, d)} estimated` : 'Estimated values (not lab-verified)';
   return { value, partial, estimated: true, why, known };
 }
 
@@ -124,12 +158,16 @@ export function TotalNum({
   decimals,
   unit,
   className,
+  compact = false,
+  showFraction,
 }: {
   totals: NutrientTotals | null | undefined;
   code: CoreCode;
   decimals?: number;
   unit?: string;
   className?: string;
+  compact?: boolean;
+  showFraction?: boolean;
 }) {
   const units = useUnits();
   const state = totalsState(totals, code);
@@ -146,8 +184,8 @@ export function TotalNum({
       : state.why;
   if (state.partial && state.partial.total === 0 && displayValue !== null && !state.estimated) {
     return (
-      <span className={`num ${className ?? ''}`}>
-        <span className="num-gte" data-tip={partialTip(0, 0)} tabIndex={0}>
+      <span className={`num num-est ${className ?? ''}`} data-tip={partialTip(0, 0)} tabIndex={0}>
+        <span className="num-gte" aria-hidden>
           ≥
         </span>
         {fmt(displayValue, d)}
@@ -156,7 +194,19 @@ export function TotalNum({
     );
   }
   const partial = state.partial && state.partial.total > 0 ? state.partial : null;
-  return <Num value={displayValue} decimals={d} unit={displayUnit} partial={partial} estimated={state.estimated} why={why} className={className} />;
+  return (
+    <Num
+      value={displayValue}
+      decimals={d}
+      unit={displayUnit}
+      partial={partial}
+      estimated={state.estimated}
+      why={why}
+      className={className}
+      compact={compact}
+      showFraction={showFraction}
+    />
+  );
 }
 
 /** Signed delta with a real minus sign; null renders the unknown glyph. */

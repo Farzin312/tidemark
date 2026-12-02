@@ -1,5 +1,6 @@
 'use client';
 
+import { TidePicture } from '../components/mascot/TideMascot';
 import { useEffect } from 'react';
 
 /**
@@ -40,8 +41,7 @@ export default function GlobalError({ error, reset }: { error: Error & { digest?
       <body>
         <main className="ge" role="alert">
           <div className="ge-box">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img className="ge-img" src="/mascot/tide-lost.png" width={176} height={176} alt="Tide, your training companion, studying a trail map" draggable={false} />
+            <TidePicture pose="lost" size={176} className="ge-img" alt="Tide studying a trail map" />
             <span className="ge-badge">Hit a snag</span>
             <h1>Tidemark tripped up</h1>
             <p>Something went wrong before the app could load. Everything you&apos;ve logged is safe.</p>

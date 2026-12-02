@@ -42,7 +42,7 @@ const PURPOSES: { value: ModelPurpose; label: string; blurb: string; empty: stri
     value: 'chat',
     label: 'Chat',
     blurb: 'Optional. Drives conversational coaching, planning and tool calls.',
-    empty: 'No chat model connected — and none is required. Manual logging and all local calculators work without one; connect a model only if you want conversational coaching.',
+    empty: 'No chat model connected, and none is required. Manual logging and all local calculators work without one; connect a model only if you want conversational coaching.',
   },
   {
     value: 'vision',
@@ -281,7 +281,7 @@ export function ModelsPanel() {
                   {result ? (
                     'failed' in result ? (
                       <p className="animate-enter mt-2.5 border-l-2 border-err pl-3 text-[12.5px] text-err" role="status">
-                        Probe failed — {result.failed}
+                        Probe failed: {result.failed}
                       </p>
                     ) : (
                       <p className="animate-enter mt-2.5 border-l-2 border-line-strong pl-3 text-[12.5px] leading-snug text-ink-2" role="status">

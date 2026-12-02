@@ -200,7 +200,7 @@ function PhotoTab({ kind, date, slot, onClose }: { kind: 'meal' | 'label'; date:
                 <LabelForm key={vision.result.summary} barcode="" date={date} slot={slot} initial={vision.result.label} />
               </div>
             ) : (
-              <p className="mt-3 text-[12.5px] text-ink-3">The nutrition panel couldn&apos;t be read. Try a flatter, sharper photo — or enter the label by hand under Barcode.</p>
+              <p className="mt-3 text-[12.5px] text-ink-3">The nutrition panel couldn&apos;t be read. Try a flatter, sharper photo, or enter the label by hand under Barcode.</p>
             )}
           </div>
         )
@@ -389,7 +389,7 @@ function Scanner({ active, onDetected }: { active: boolean; onDetected: (code: s
         ) : (
           <div className="px-6 text-center">
             <ScanBarcode size={34} strokeWidth={1.4} className="mx-auto text-ink-3" aria-hidden />
-            <p className="mt-2 text-[13px] text-ink-2">{supported ? 'Point the camera at the barcode.' : 'Camera scanning unavailable in this browser — type the digits.'}</p>
+            <p className="mt-2 text-[13px] text-ink-2">{supported ? 'Point the camera at the barcode.' : 'Camera scanning unavailable in this browser. Type the digits instead.'}</p>
           </div>
         )}
       </div>

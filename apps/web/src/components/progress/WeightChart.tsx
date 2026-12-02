@@ -208,7 +208,7 @@ export function WeightChart({ weight, onOpenLog }: { weight: ProgressOverviewDto
                     EWMA {fmtTrim(display(ew), 1)} {unit}
                   </span>
                 ) : null}
-                {obs.some((o) => o.excluded_from_trend) ? <span className="mt-0.5 block font-semibold">Spike — excluded from trend</span> : null}
+                {obs.some((o) => o.excluded_from_trend) ? <span className="mt-0.5 block font-semibold">Spike (excluded from trend)</span> : null}
               </>
             );
           }}

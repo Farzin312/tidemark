@@ -223,14 +223,31 @@ export const MedalCategoryDto = z.enum(['strength', 'nutrition', 'consistency', 
 export const MonthlyChallengeTierDto = z.enum(['locked', 'bronze', 'silver', 'gold', 'platinum']);
 export const MonthlyChallengeIdDto = z.enum([
   'monthly_consistency', 'monthly_iron', 'monthly_protein', 'monthly_pr_hunter', 'monthly_perfect_weeks',
+  'monthly_hydration', 'monthly_cardio', 'monthly_volume',
 ]);
-export const MonthlyChallengeUnitDto = z.enum(['active_days', 'workouts', 'training_target_weeks', 'protein_days', 'prs', 'perfect_weeks']);
+export const MonthlyChallengeUnitDto = z.enum([
+  'active_days', 'workouts', 'training_target_weeks', 'protein_days', 'prs', 'perfect_weeks',
+  'hydration_days', 'cardio_sessions', 'volume_kg',
+]);
 export const MedalIdDto = z.enum([
-  'first_iron', 'pr_breaker', 'tonnage_titan', 'split_devotee', 'heavy_volume_day',
-  'fuel_architect', 'protein_anchor', 'hydration_wave', 'macro_maestro',
-  'tide_rising', 'scale_clarity', 'cardio_engine', 'perfect_week', 'consistent_month',
-  'course_set', 'goal_crusher', 'monthly_champion', 'all_rounder',
+  'first_iron', 'pr_breaker', 'tonnage_titan', 'split_devotee', 'heavy_volume_day', 'iron_cadence',
+  'fuel_architect', 'protein_anchor', 'hydration_wave', 'macro_maestro', 'meal_architect', 'fuel_rhythm',
+  'tide_rising', 'scale_clarity', 'cardio_engine', 'perfect_week', 'consistent_month', 'perfect_day_club',
+  'course_set', 'goal_crusher', 'monthly_champion', 'all_rounder', 'ring_closer', 'tide_ascendant',
 ]);
+
+export const DailyQuestIdDto = z.enum(['quest_fuel', 'quest_protein', 'quest_move', 'quest_hydrate', 'quest_weigh_in']);
+export const DailyQuestDto = z.strictObject({
+  id: DailyQuestIdDto,
+  title: z.string(),
+  description: z.string(),
+  xp_reward: NonNegInt,
+  completed: z.boolean(),
+  progress: z.number().nonnegative(),
+  target: z.number().nonnegative(),
+  unit: z.string(),
+});
+export type DailyQuestDto = z.infer<typeof DailyQuestDto>;
 
 export const TideRingProgressDto = z.strictObject({
   value: NullableNumber,
@@ -258,6 +275,7 @@ export const MonthlyChallengeDto = z.strictObject({
   value: z.number().nonnegative(),
   unit: MonthlyChallengeUnitDto,
   threshold: z.number().nonnegative(),
+  next_tier_threshold: NullableNumber,
   progress_fraction: Fraction,
   times_earned: NonNegInt,
   months_earned: z.array(YearMonth),
@@ -290,6 +308,24 @@ export const MascotStateDto = z.strictObject({
 });
 export type MascotStateDto = z.infer<typeof MascotStateDto>;
 
+export const MascotUnlockItemDto = z.strictObject({
+  id: z.string(),
+  kind: z.enum(['kit', 'accessory', 'aura']),
+  value: z.string(),
+  label: z.string(),
+  required_level: z.number().int().min(1),
+  stage: MascotStageDto,
+  description: z.string(),
+});
+export type MascotUnlockItemDto = z.infer<typeof MascotUnlockItemDto>;
+
+export const MascotUnlocksSummaryDto = z.strictObject({
+  unlocked_count: NonNegInt,
+  total_count: NonNegInt,
+  next_unlock: MascotUnlockItemDto.nullable(),
+});
+export type MascotUnlocksSummaryDto = z.infer<typeof MascotUnlocksSummaryDto>;
+
 export const GamificationLevelDto = z.strictObject({
   level: z.number().int().min(1),
   xp: z.number().nonnegative(),
@@ -316,6 +352,8 @@ export const GamificationXpBreakdownDto = z.strictObject({
   streak_days: z.number().nonnegative(),
   hydration_target_days: z.number().nonnegative(),
   medal_tiers: z.number().nonnegative(),
+  monthly_challenges: z.number().nonnegative(),
+  daily_quests: z.number().nonnegative(),
 });
 export type GamificationXpBreakdownDto = z.infer<typeof GamificationXpBreakdownDto>;
 
@@ -326,6 +364,10 @@ export const GamificationSummaryDto = z.strictObject({
   mascot: MascotStateDto,
   rings: TideRingsSummaryDto,
   streak: GamificationStreakSummaryDto,
+  streak_multiplier: z.number().min(1).max(2),
+  daily_quests: z.array(DailyQuestDto),
+  daily_combo_completed: z.boolean(),
+  unlocks: MascotUnlocksSummaryDto,
   monthly_challenges: z.array(MonthlyChallengeDto),
   medals: z.array(MedalProgressDto),
 });

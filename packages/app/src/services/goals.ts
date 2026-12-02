@@ -211,6 +211,63 @@ export async function activeGoals(tx: UserTx, date: string): Promise<GoalDto[]> 
   return rows.map((g) => toGoalDto(g, facts));
 }
 
+/** Achievement progress retains the best result reached during each goal's effective dates. */
+export async function getGoalMilestones(
+  tx: UserTx, today: string, weekStart: number, days: readonly { date: string; workouts: number }[],
+) {
+  const goals = await loadGoalRows(tx, `effective_from <= $2 AND kind <> 'nutrition_targets'
+    AND (status = 'active' OR (status IN ('superseded', 'archived') AND effective_to IS NOT NULL))`, [today]);
+  type Measurement = { date: string; value: number };
+  const byMetric = new Map<string, Measurement[]>();
+  if (goals.some((goal) => goal.kind === 'body_weight' || goal.kind === 'body_measurement')) {
+    const { rows } = await tx.query<Measurement & { metric: string }>(
+      `SELECT to_char(local_date, 'YYYY-MM-DD') AS date, metric, value_canonical::float8 AS value
+         FROM body_measurements
+        WHERE user_id = $1 AND status = 'active' AND local_date <= $2
+        ORDER BY local_date, measured_at, id`, [tx.userId, today],
+    );
+    for (const row of rows) {
+      const values = byMetric.get(row.metric) ?? [];
+      values.push(row);
+      byMetric.set(row.metric, values);
+    }
+  }
+
+  return goals.flatMap((goal) => {
+    const inPeriod = (date: string) => date >= goal.effective_from && (goal.effective_to === null || date < goal.effective_to);
+    const bestMeasurement = (metric: string, start: number | null, target: number | null) => {
+      if (start === null || target === null) return null;
+      let best: number | null = null;
+      for (const { date, value } of byMetric.get(metric) ?? []) {
+        if (inPeriod(date) && (best === null || (target > start ? value > best : value < best))) best = value;
+      }
+      return best;
+    };
+    const workoutsByWeek = new Map<string, number>();
+    let bestWeek = 0;
+    if (goal.kind === 'training_frequency') {
+      for (const { date, workouts } of days) {
+        if (workouts === 0 || !inPeriod(date)) continue;
+        const week = weekStartOf(date, weekStart);
+        const total = (workoutsByWeek.get(week) ?? 0) + workouts;
+        workoutsByWeek.set(week, total);
+        bestWeek = Math.max(bestWeek, total);
+      }
+    }
+    const weights = byMetric.get('body_weight') ?? [];
+    const baseline = weights.findLast(({ date }) => date <= goal.effective_from) ?? weights.find(({ date }) => inPeriod(date));
+    const progress = toGoalDto(goal, {
+      latestWeightKg: bestMeasurement('body_weight', baseline?.value ?? null, toNum(goal.target_weight_kg)),
+      startWeightKg: () => baseline?.value ?? null,
+      sessionsThisWeek: bestWeek,
+      latestMeasurement: (metric) => bestMeasurement(metric, toNum(goal.target_json.start_value as number | null), toNum(goal.target_json.target_value as number | null)),
+    }).progress_fraction;
+    return progress === null ? [] : [{
+      id: goal.id, status: progress >= 1 ? ('achieved' as const) : ('active' as const), progress_fraction: progress,
+    }];
+  });
+}
+
 function validateKindPayload(kind: GoalKind, v: z.infer<typeof GoalValuesInput>): void {
   if (kind === 'body_weight' && (v.target_weight_kg === null || v.target_weight_kg === undefined)) {
     throw Errors.validation('body_weight goals need target_weight_kg', 'target_weight_kg');

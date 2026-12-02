@@ -584,7 +584,7 @@ export const TrackingType = z.enum(['load_reps', 'reps_only', 'duration', 'dista
 
 export const ExercisesSearchInput = z.strictObject({
   query: z.string().max(120).optional(),
-  queries: z.array(z.string().trim().min(1).max(120)).min(1).max(15).optional(),
+  queries: z.array(z.string().trim().min(1).max(120)).min(1).max(20).optional(),
   movement_pattern: z.string().max(40).optional(),
   equipment: z.string().max(40).optional(),
   include_variants: z.boolean().default(true),
@@ -812,7 +812,7 @@ export const ProgressSummarySuccess = z.strictObject({
     profile: GenericObject.describe('Coaching profile and latest weight when permitted').optional(),
     streaks: GenericObject.describe('Current and longest streaks, weekly training, and seven recent days').optional(),
     gamification: GenericObject.describe(
-      'Level, XP, Tide mascot stage/mood, daily rings, repeatable monthly challenges, and tiered achievement medals',
+      'Level, lifetime XP, Tide mascot stage and mood, daily rings and quests, daily combo status, streak XP multiplier, eight monthly challenges, 24 lifetime medals, and gear unlock progress',
     ).optional(),
   }),
   warnings: z.array(Warning).optional(),
@@ -943,6 +943,20 @@ export const GoalsProposeUpdateOutput = withError(GoalsProposeUpdateSuccess);
 
 // ─────────────────────────────────────────────────────────────── 17. preferences_manage
 
+export const MASCOT_PREFERENCE_SCHEMAS = {
+  'mascot.gender': z.enum(['auto', 'boy', 'girl']),
+  'mascot.kit': z.enum(['cobalt', 'tangerine', 'obsidian', 'gold', 'platinum', 'crimson']),
+  'mascot.accessory': z.enum(['none', 'headband', 'wristbands', 'shades', 'laurel', 'crown']),
+  'mascot.aura': z.enum(['none', 'cobalt_ring', 'tangerine_burst', 'gold_halo', 'apex_stars']),
+  'mascot.title': z.string().trim().min(1).max(32).nullable(),
+};
+export type MascotPreferenceKey = keyof typeof MASCOT_PREFERENCE_SCHEMAS;
+const MASCOT_PREFERENCE_KEYS = Object.keys(MASCOT_PREFERENCE_SCHEMAS) as MascotPreferenceKey[];
+
+export function isMascotPreferenceKey(key: unknown): key is MascotPreferenceKey {
+  return typeof key === 'string' && Object.hasOwn(MASCOT_PREFERENCE_SCHEMAS, key);
+}
+
 export const MCP_SETTABLE_PREFERENCE_KEYS = [
   'nutrition.default_meal_slot_by_hour',
   'nutrition.show_micronutrients',
@@ -956,6 +970,7 @@ export const MCP_SETTABLE_PREFERENCE_KEYS = [
   'coach_profile.training_equipment',
   'coach_profile.training_days_per_week',
   'coach_profile.injuries_or_notes',
+  ...MASCOT_PREFERENCE_KEYS,
 ] as const;
 export type McpSettablePreferenceKey = (typeof MCP_SETTABLE_PREFERENCE_KEYS)[number];
 
@@ -1084,7 +1099,7 @@ export const PreferencesManageInput = z
     key: z
       .enum(MCP_SETTABLE_PREFERENCE_KEYS)
       .describe(
-        'Allow-listed keys only: nutrition display keys (Tier 1), or hydration.target_ml (500–10000 ml), training.rest_timer_default_s (15–600 s), units.fluid_unit, and coach_profile.* (all Tier 2 confirmed). agent.*, notifications.*, security.* and ui.* are UI-only.',
+        'Allow-listed keys only: nutrition display and mascot customization (Tier 1), or hydration.target_ml (500–10000 ml), training.rest_timer_default_s (15–600 s), units.fluid_unit, and coach_profile.* (Tier 2). agent.*, notifications.*, security.* and ui.* are UI-only.',
       )
       .optional(),
     value: z.unknown().optional(),
@@ -1106,6 +1121,11 @@ export const PreferencesManageInput = z
       requireFields(ctx, v, ['key', 'idempotency_key'], "action='set'");
       if (!('value' in v) || v.value === undefined) {
         ctx.addIssue({ code: 'custom', path: ['value'], message: "value is required when action='set'" });
+      } else if (isMascotPreferenceKey(v.key)) {
+        const res = MASCOT_PREFERENCE_SCHEMAS[v.key].safeParse(v.value);
+        if (!res.success) {
+          ctx.addIssue({ code: 'custom', path: ['value'], message: `${v.key}: ${res.error.issues[0]?.message ?? 'invalid value'}` });
+        }
       } else if (isConfirmedPreferenceKey(v.key)) {
         if (v.key === 'hydration.target_ml' || v.key === 'training.rest_timer_default_s') {
           const b = PREFERENCE_BOUNDS[v.key];
@@ -1667,7 +1687,7 @@ export const TOOLS = {
   exercises_search: defineTool({
     name: 'exercises_search',
     title: 'Search exercises',
-    description: 'Search the exercise catalogue (global + your custom exercises). Pass query for one search or queries for up to 15 searches with shared filters and a per-query limit. Batches return results_by_query and deduplicated results. Hits include load modes, bodyweight fractions and optional variants.',
+    description: 'Search the exercise catalogue (global + your custom exercises). Pass query for one search or queries for up to 20 searches with shared filters and a per-query limit. Batches return results_by_query and deduplicated results. Hits include load modes, bodyweight fractions and optional variants.',
     input: ExercisesSearchInput,
     output: ExercisesSearchOutput,
     requiredScopes: ['training:read'],
@@ -1719,7 +1739,7 @@ export const TOOLS = {
     name: 'progress_summary',
     title: 'Progress summary (grounded)',
     description:
-      'Deterministic summary computed from stored records only. Sections the token lacks scopes for are omitted (warning SCOPE_LIMITED_RESULT). Observations vs estimates are labelled; correlations are not causal claims; not medical advice.',
+      'Deterministic summary computed from stored records. Use sections: ["gamification"] for daily quests, combo status, streak XP multiplier, eight monthly challenges, 24 lifetime medals, and Tide gear unlock progress. Use sections: ["nutrition"] with period: "today" for today’s water and electrolyte totals. Sections without sufficient scopes are omitted (SCOPE_LIMITED_RESULT). Observations and estimates are labelled.',
     input: ProgressSummaryInput,
     output: ProgressSummaryOutput,
     requiredScopes: [],
@@ -1767,7 +1787,7 @@ export const TOOLS = {
     name: 'preferences_manage',
     title: 'Read or update profile, onboarding stats, units, coaching context & food aliases',
     description:
-      'Read profile, onboarding status, body stats, units, preferences and food aliases (profile:read); update onboarding/body stats/units/day-boundary/coaching context with action update_profile (Tier 2 confirmation, scopes per field); set allow-listed nutrition display keys (Tier 1) or confirmed keys (hydration.target_ml, training.rest_timer_default_s, units.fluid_unit, coach_profile.*; Tier 2); propose a food alias (on MCP Tier 2: preview, ask the user, then repeat with confirm_token to save); or use log_hydration to log a water increment, absolute daily total or electrolytes (Tier 1, nutrition:write, requires idempotency_key).',
+      'Read profile, onboarding status, body stats, units, preferences and food aliases (profile:read). Use update_profile for profile, units and coaching context (Tier 2, scopes per field). Use set for nutrition display and Tide customization (mascot.gender, mascot.kit, mascot.accessory, mascot.aura, mascot.title) at Tier 1. Tide gear is level-gated and a null mascot.title clears it. hydration.target_ml, training.rest_timer_default_s, units.fluid_unit and coach_profile.* require Tier 2. For an MCP food alias, preview with propose_alias, ask the user, then repeat with confirm_token. Use log_hydration with water_ml or set_total_ml, optional electrolytes, note and date (Tier 1, nutrition:write, requires idempotency_key).',
     input: PreferencesManageInput,
     output: PreferencesManageOutput,
     requiredScopes: ['profile:read'],

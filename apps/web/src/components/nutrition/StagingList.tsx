@@ -148,7 +148,7 @@ export function StagingList({
             <p className="num text-[12px] text-ink-3">{date}</p>
             {done.unresolved.length > 0 && !undone ? (
               <p className="mt-1 text-[12px] leading-snug text-gold-ink">
-                Not logged — no food match for {done.unresolved.join(', ')}. Search for {done.unresolved.length === 1 ? 'it' : 'them'} by name.
+                Not logged: no food match for {done.unresolved.join(', ')}. Search for {done.unresolved.length === 1 ? 'it' : 'them'} by name.
               </p>
             ) : null}
           </div>
@@ -214,7 +214,7 @@ export function StagingList({
                   {r.matching ? (
                     <span>Matching…</span>
                   ) : r.match_error ? (
-                    <span className="text-gold-ink">Match unavailable — resolved on commit.</span>
+                    <span className="text-gold-ink">Match unavailable (resolved on commit).</span>
                   ) : r.candidates && r.candidates.length > 0 ? (
                     <select
                       className="input input-sm !w-auto max-w-full !py-0 !text-[12px]"
@@ -321,7 +321,7 @@ export function StagingList({
                     <Num value={grams.grams} decimals={0} unit="g" estimated={grams.estimated} why={grams.note ?? undefined} unknownTip={grams.note ?? undefined} />
                   </span>
                   <span className="font-semibold text-ink">
-                    <Num value={energyValue(macros.energy_kcal, units)} unit={units.energy_unit} estimated={fromPhoto} why={fromPhoto ? 'Estimated from the photo — recomputed from the matched food on commit' : undefined} />
+                    <Num value={energyValue(macros.energy_kcal, units)} unit={units.energy_unit} estimated={fromPhoto} why={fromPhoto ? 'Estimated from the photo (recomputed from the matched food on commit)' : undefined} />
                   </span>
                   {!compact ? (
                     <>

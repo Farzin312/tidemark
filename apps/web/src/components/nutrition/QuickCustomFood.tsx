@@ -184,7 +184,7 @@ export function QuickCustomFood({
         ) : null}
       </div>
       <p className="mt-1.5 text-[12px] leading-snug text-ink-3">
-        {estimate ? 'Your best guess for one portion. Leave anything you don’t know blank — it stays unknown, not 0.' : 'Copy from the Nutrition Facts panel. Blank fields stay unknown.'}
+        {estimate ? 'Your best guess for one portion. Leave anything you don’t know blank; it stays unknown, not 0.' : 'Copy from the Nutrition Facts panel. Blank fields stay unknown.'}
       </p>
 
       <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-[1.4fr_1fr]">

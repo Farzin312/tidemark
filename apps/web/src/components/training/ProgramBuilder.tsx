@@ -993,7 +993,7 @@ function ExerciseList({
                     </span>
                   ) : null}
                 </span>
-                <span className="sr-only"> — </span>
+                <span className="sr-only">: </span>
                 <span className="num max-w-full truncate text-[12px] text-ink-3">
                   {prescriptionText(toPlanned(e))}
                   {e.progression ? ` · ${PROGRESSION_LABEL[e.progression]}` : ''}

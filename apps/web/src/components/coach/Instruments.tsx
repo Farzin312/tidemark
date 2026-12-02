@@ -494,9 +494,9 @@ function SpikeFilter() {
           </dl>
           <p className="mt-2.5 text-[13px] leading-snug text-ink">
             {outside === true
-              ? 'Outside 95% band — likely water/glycogen swing; trend barely moves.'
+              ? 'Outside 95% band: likely water/glycogen swing; trend barely moves.'
               : outside === false
-                ? 'Inside the 95% band — ordinary day-to-day noise.'
+                ? 'Inside the 95% band: ordinary day-to-day noise.'
                 : 'No confidence band for this point.'}
           </p>
         </>

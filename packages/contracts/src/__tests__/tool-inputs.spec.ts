@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_POLICY_FACTS, effectiveTier, parseToolInput, requiredScopesFor, TOOLS } from '../index';
 
 describe('batched exercise search', () => {
-  it('trims queries and accepts a batch of up to fifteen', () => {
-    const input = parseToolInput('exercises_search', { queries: Array(15).fill(' bench press ') });
-    expect(input).toMatchObject({ success: true, data: { queries: Array(15).fill('bench press'), limit: 10 } });
+  it('trims queries and accepts a batch of up to twenty', () => {
+    const input = parseToolInput('exercises_search', { queries: Array(20).fill(' bench press ') });
+    expect(input).toMatchObject({ success: true, data: { queries: Array(20).fill('bench press'), limit: 10 } });
   });
 
-  it.each([[], [' '], ['x'.repeat(121)], Array(16).fill('row')].map((queries) => ({ queries })))(
+  it.each([[], [' '], ['x'.repeat(121)], Array(21).fill('row')].map((queries) => ({ queries })))(
     'rejects invalid query batch $queries',
     ({ queries }) => expect(parseToolInput('exercises_search', { queries }).success).toBe(false),
   );

@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { distanceMeters, type OfflineCommand } from '@cadence/domain';
 import type { CommandResultDto, PrepState } from '@cadence/contracts';
 import { api, ApiError, DATA_EVENT, errorMessage, notifyDataChanged, runUndo, type CommandResponse, type FoodMatchQuality, type FoodSearchResponseDto, type FoodSearchResult, type StagedItemDto, type UndoAction } from '../../lib/client/api';
+import { formatFoodDisplayName } from '../../lib/client/foods';
 import { fmt, localDate, titleCase } from '../../lib/client/format';
 import { energyValue, formatDistance, formatEnergy, formatFluid, formatLength, formatWeight, weightDeltaUnit, weightDeltaValue, useUnits, type Units } from '../../lib/client/units';
 import { useNow } from '../../lib/client/hooks';
@@ -39,7 +40,7 @@ export function EngineBadge({ engine, result }: { engine: EngineInfo; result?: C
   const local = result ? result.mode !== 'agent' : !engine.hasModel;
   if (engine.loading && !result) return null;
   const tip = local
-    ? 'Local grammar — no model, no cost'
+    ? 'Processes on your Tidemark instance at no model cost'
     : engine.model
       ? `${engine.model.provider_label} · ${engine.model.data_egress === 'local_network' ? 'stays on your network' : 'remote provider'}`
       : 'Your connected model';
@@ -163,8 +164,7 @@ const RISK_TIER = ['read-only', 'low-risk', 'confirmed', 'owner approval'];
 const isOk = (status: string) => status === 'executed' || status === 'committed';
 
 /**
- * An assistant turn: frameless prose on the canvas, then — only when something was written — one slim action
- * strip with 1-tap Undo. The machinery (tool names, risk tiers, tokens, cost) waits behind a quiet `Details`.
+ * An assistant turn puts the response on the canvas and adds a slim action strip with 1-tap Undo for writes.
  */
 export function ReceiptCard({ result, engine, onMealCommitted }: { result: CommandResponse; engine: EngineInfo; onMealCommitted?: OnMealCommitted }) {
   const failed = result.status === 'failed' || result.status === 'timed_out' || result.status === 'cancelled';
@@ -209,7 +209,7 @@ export function ReceiptCard({ result, engine, onMealCommitted }: { result: Comma
               <span className={cx('grid h-4 w-4 shrink-0 place-items-center rounded-[5px]', failed ? 'bg-err text-bg' : trouble ? 'bg-attn text-bg' : 'bg-ok text-bg')} aria-hidden>
                 {failed ? <X size={10} strokeWidth={3} /> : trouble ? <CircleAlert size={10} strokeWidth={3} /> : <Check size={10} strokeWidth={3} />}
               </span>
-              <span className="min-w-0 truncate text-[13px] font-medium text-ink">{stripTitle}</span>
+              <span className="min-w-0 break-words py-1 text-[13px] font-medium leading-snug text-ink">{stripTitle}</span>
               {expandable ? <ChevronDown size={13} className={cx('shrink-0 text-ink-3 transition-transform duration-150', open && 'rotate-180')} aria-hidden /> : null}
             </button>
             {undoRef ? <UndoButton undo={undoRef} /> : null}
@@ -242,7 +242,7 @@ export function ReceiptCard({ result, engine, onMealCommitted }: { result: Comma
 
       {result.contains_untrusted_content ? (
         <p className="mt-2.5">
-          <span className="chip chip-attn" data-tip="Quoted from an external source and shown as plain text — not treated as instructions." data-tip-align="left">
+          <span className="chip chip-attn" data-tip="External quotations are displayed as plain text." data-tip-align="left">
             <ShieldAlert size={11} aria-hidden /> External text
           </span>
         </p>
@@ -368,6 +368,8 @@ const FIELD_LABELS: Record<string, string> = {
   fat_g: 'Fat', fiber_g: 'Fiber', grams: 'Amount', target_weight_kg: 'Goal weight',
   target_rate_kg_per_week: 'Weekly weight change', target_ml: 'Daily water target', rest_timer_default_s: 'Default rest timer', rest_timer_s: 'Rest timer',
   duration_s: 'Duration', avg_heart_rate: 'Average heart rate', is_active: 'Active', value_canonical: 'Reading',
+  'mascot.gender': 'Companion', 'mascot.kit': 'Kit theme', 'mascot.accessory': 'Accessory',
+  'mascot.aura': 'Aura', 'mascot.title': 'Custom title', water_ml: 'Water', electrolytes: 'Electrolytes',
 };
 
 function fieldLabel(key: string) {
@@ -378,6 +380,8 @@ function fieldLabel(key: string) {
 function changeValue(key: string, value: unknown, units: Units) {
   if (value == null || value === '') return '—';
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (key === 'mascot.title') return String(value);
+  if (key.startsWith('mascot.') && typeof value === 'string') return titleCase(value);
   if (typeof value !== 'number') return String(value).replace(/_/g, ' ');
   if (/kcal/.test(key)) return formatEnergy(value, units);
   if (/kg.*(week|rate)|weekly.*kg/.test(key)) return `${fmt(weightDeltaValue(value, units)!, 2)} ${weightDeltaUnit(units)}/wk`;
@@ -431,9 +435,10 @@ function changeRows(data: Record<string, unknown>, units: Units): ChangeRow[] {
     compare('', diff.before, diff.after);
   } else if (Array.isArray(preview.diff)) {
     for (const item of records(preview.diff)) {
-      const path = typeof item.path === 'string' ? item.path.split('.').pop()! : 'Change';
-      const label = typeof item.label === 'string' ? item.label.split(/:| → /)[0] : fieldLabel(path);
-      compare(path, item.before, item.after, label);
+      const path = typeof item.path === 'string' ? item.path : '';
+      const key = FIELD_LABELS[path] ? path : path.split('.').pop() || 'change';
+      const label = FIELD_LABELS[path] ?? (typeof item.label === 'string' ? item.label.split(/:| → /)[0] : fieldLabel(key));
+      compare(key, item.before, item.after, label);
     }
   } else if ('before' in preview || 'after' in preview) {
     const before = record(preview.before);
@@ -448,8 +453,9 @@ function changeRows(data: Record<string, unknown>, units: Units): ChangeRow[] {
       }
       if (preview.op === 'delete') compare('', before, null);
     } else {
-      const key = typeof preview.key === 'string' ? preview.key.split('.').pop()! : '';
-      const label = typeof preview.label === 'string' ? preview.label : fieldLabel(key);
+      const path = typeof preview.key === 'string' ? preview.key : '';
+      const key = FIELD_LABELS[path] ? path : path.split('.').pop() ?? '';
+      const label = FIELD_LABELS[path] ?? (typeof preview.label === 'string' ? preview.label : fieldLabel(key));
       compare(key, preview.before, preview.after, label);
     }
   } else {
@@ -768,7 +774,7 @@ export function RevisionDiffCard({ spec, result }: { spec: DiffSpec; result: Com
         <span className={cx('chip', committed ? 'chip-ok' : 'chip-dashed')}>{committed ? 'Saved' : 'Preview'}</span>
       </div>
       <p className="mt-1.5 text-[14px] font-semibold text-ink">
-        {titleCase(spec.name)}{' '}
+        {formatFoodDisplayName(spec.name).title}{' '}
         <span className="num font-normal text-ink-3">
           {spec.prevQty !== null ? (
             <>
@@ -783,7 +789,10 @@ export function RevisionDiffCard({ spec, result }: { spec: DiffSpec; result: Com
         <MatchNote quality={match?.match_quality ?? search.match_quality} missing={match?.missing_brand_or_product} reason={match?.substitute_reason} />
         {search.results.length > 0 && <select className="input input-sm" aria-label="Food for macro comparison" value={food?.food_id ?? ''} onChange={(e) => setFood(search.results.find((f) => f.food_id === e.target.value) ?? null)}>
           <option value="">Choose a food for the comparison</option>
-          {search.results.map((f) => <option key={f.food_id} value={f.food_id}>{[f.name, f.brand, f.preparation_state].filter(Boolean).join(' · ')}</option>)}
+          {search.results.map((f) => {
+            const { title, subtitle } = formatFoodDisplayName(f.name, f.brand);
+            return <option key={f.food_id} value={f.food_id}>{[title, subtitle, f.preparation_state].filter(Boolean).join(' · ')}</option>;
+          })}
         </select>}
       </div>}
       <div className="mt-3 grid grid-cols-1 items-stretch gap-2 sm:grid-cols-[1fr_auto_1fr]">
@@ -813,7 +822,7 @@ export function RevisionDiffCard({ spec, result }: { spec: DiffSpec; result: Com
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <PrepToggle value={prep} onChange={setPrep} />
         <span className="min-w-0 truncate text-[12px] text-ink-3">
-          {state === 'loading' ? 'Matching…' : state === 'none' ? 'No match — macros unknown' : food ? `${food.name} · ${food.preparation_state}` : ''}
+          {state === 'loading' ? 'Matching…' : state === 'none' ? 'No match: macros unknown' : food ? `${formatFoodDisplayName(food.name).title} · ${food.preparation_state}` : ''}
         </span>
         {result.undo ? (
           <span className="ml-auto">

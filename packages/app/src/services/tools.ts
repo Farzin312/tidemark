@@ -15,6 +15,7 @@ import {
   RecipeInput,
   effectiveTier,
   isConfirmedPreferenceKey,
+  isMascotPreferenceKey,
   isToolName,
   PREFERENCE_BOUNDS,
   parseToolInput,
@@ -57,12 +58,12 @@ import { addDays, isValidTimezone, weekStartOf } from '../util/time';
 import { getSettings } from './activity-settings-export';
 import { coachingProfileContext, getCoachProfile } from './coach-profile';
 import { getStreaks } from './streaks';
-import { getGamificationSummary } from './gamification';
+import { getGamificationSummary, MASCOT_PREFERENCE_DEFAULTS, prepareMascotPreference } from './gamification';
 import { deleteCardio, getCardioOverview, logCardio } from './cardio';
 import { aggregateTotals, loadMealEntries, sourceRefFromSnapshot } from './food-core';
 import { archiveCustomFood, createCustomFood, foodDetail, listCustomFoods, listFoodAliases, recentFoods, searchFoods, updateCustomFood, upsertFoodAlias } from './foods';
 import { createGoal, decideGoal, getGoalOverview, previewGoalChange, previewGoalDecision } from './goals';
-import { logHydration } from './hydration';
+import { getHydrationDay, logHydration } from './hydration';
 import {
   createMealFromPrepared,
   dryRun,
@@ -435,7 +436,7 @@ export function proposalCard(
   return card;
 }
 
-const PREFERENCE_DEFAULTS: Readonly<Record<string, unknown>> = { 'hydration.target_ml': 2500 };
+const PREFERENCE_DEFAULTS: Readonly<Record<string, unknown>> = { 'hydration.target_ml': 2500, ...MASCOT_PREFERENCE_DEFAULTS };
 const PREFERENCE_UNDO_TTL_MS = 24 * 3600_000;
 
 function splitPreferenceKey(key: string): [string, string] {
@@ -472,6 +473,7 @@ function assertPreferenceValue(key: string, value: unknown): void {
  */
 export async function applyPreferenceChange(tx: UserTx, ctx: ActorContext, now: Date, key: string, value: unknown): Promise<Record<string, unknown>> {
   assertPreferenceValue(key, value);
+  if (isMascotPreferenceKey(key)) value = await prepareMascotPreference(tx, now, key, value);
   const [ns, k] = splitPreferenceKey(key);
   const stored = (await getPreferenceValue<unknown>(tx, ns, k)) ?? null;
   if (value === null || value === undefined) {
@@ -661,8 +663,9 @@ async function bestEffortTdeeKcal(tx: UserTx, now: Date): Promise<number | null>
 }
 
 /** Before → after diff for an allow-listed preference write (the Tier-2 confirmation card). */
-async function preferencePreview(tx: UserTx, key: string, value: unknown): Promise<Record<string, unknown>> {
+async function preferencePreview(tx: UserTx, now: Date, key: string, value: unknown): Promise<Record<string, unknown>> {
   assertPreferenceValue(key, value);
+  if (isMascotPreferenceKey(key)) value = await prepareMascotPreference(tx, now, key, value);
   const [ns, k] = splitPreferenceKey(key);
   const stored = await getPreferenceValue<unknown>(tx, ns, k);
   const before = stored ?? PREFERENCE_DEFAULTS[key] ?? null;
@@ -683,7 +686,7 @@ export async function stagePreferenceConfirmation(
 ): Promise<{ tool_invocation_id: string; expires_at: string; preview: Record<string, unknown> }> {
   const parsed = parseToolInput('preferences_manage', { action: 'set', key, value, idempotency_key: 'stage_preference_validation' });
   if (!parsed.success) throw new AppError('VALIDATION_FAILED', parsed.issues.map((i) => i.message).join('; '), 422);
-  const preview = await preferencePreview(tx, key, value);
+  const preview = await preferencePreview(tx, now, key, value);
   const expiresAt = new Date(now.getTime() + PREVIEW_TTL_MS);
   const id = await insertInvocation(tx, ctx, {
     toolName: 'preferences_manage',
@@ -908,7 +911,7 @@ async function previewTool(deps: AppDeps, tx: UserTx, ctx: ActorContext, now: Da
     }
     case 'preferences_manage': {
       const i = input as ToolInput<'preferences_manage'>;
-      if (i.action === 'set' && i.key) return preferencePreview(tx, i.key, i.value);
+      if (i.action === 'set' && i.key) return preferencePreview(tx, now, i.key, i.value);
       if (i.action === 'update_profile') {
         const r = await resolveProfileUpdate(tx, now, i);
         return { action: 'update_profile', diff: r.diff, profile_changes: r.profileChanges, preference_changes: r.preferenceChanges };
@@ -1488,7 +1491,11 @@ async function commitTool(
         }
         const logged = days.filter((d) => d.kcal !== null && d.kcal > 0);
         const avg = (k: 'kcal' | 'protein') => (logged.length ? round(logged.reduce((a, d) => a + (d[k] ?? 0), 0) / logged.length, 1) : null);
-        sections.nutrition = { kind: 'observation', days_in_range: days.length, days_logged: logged.length, avg_energy_kcal: avg('kcal'), avg_protein_g: avg('protein'), days };
+        const nutrition = { kind: 'observation', days_in_range: days.length, days_logged: logged.length, avg_energy_kcal: avg('kcal'), avg_protein_g: avg('protein'), days };
+        if (range.from === range.to) {
+          const { entries: _entries, ...hydration } = await getHydrationDay(tx, range.from);
+          sections.nutrition = { ...nutrition, hydration };
+        } else sections.nutrition = nutrition;
       }
       if (want('body', 'metrics:read')) {
         const o = await getProgressOverview(tx, now, { from: range.from, to: range.to });

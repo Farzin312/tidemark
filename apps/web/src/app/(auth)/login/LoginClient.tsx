@@ -81,11 +81,11 @@ export function LoginClient({ initialStatus, next: rawNext, oauthError }: { init
   return (
     <AuthFrame env={status.env}>
       <div className="flex items-center gap-3">
-        <TideAvatar stage="steady" mood="encouraging" size={48} className="shrink-0" />
-        <div className="min-w-0">
-          <h2 className="display text-[28px] leading-none text-ink sm:text-[32px]">Sign in</h2>
-          <p className="mt-1.5 text-[13.5px] text-ink-2">Welcome back. Tide kept your log warm.</p>
+        <div aria-hidden className="flex shrink-0 items-center">
+          <TideAvatar gender="boy" stage="vanguard" size={36} className="z-10 -mr-1.5" />
+          <TideAvatar gender="girl" stage="steady" kit="tangerine" size={36} />
         </div>
+        <h2 className="display text-[28px] leading-none text-ink sm:text-[32px]">Sign in</h2>
       </div>
 
       <div className="mt-6 space-y-4">
@@ -143,7 +143,7 @@ export function LoginClient({ initialStatus, next: rawNext, oauthError }: { init
           >
             <span className="min-w-0 flex-1">
               <span className="block text-[14px] font-semibold text-ink">Explore Demo Athlete</span>
-              <span className="mt-0.5 block text-[12.5px] text-ink-3">One-click preview with sample data</span>
+              <span className="mt-0.5 block text-[12.5px] text-ink-3">Try Tidemark with sample data</span>
             </span>
             {busy === 'demo' ? (
               <Loader2 size={17} className="shrink-0 animate-spin text-ink-3" aria-hidden />

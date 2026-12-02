@@ -5,7 +5,7 @@ export const ESTIMATE_TIP = 'Model estimate';
 
 /** Tooltip for a `≥` lower bound: how many contributing items actually report the value. */
 export function partialTip(known: number, total: number): string {
-  return total > 0 ? `${known}/${total} items reported (lower bound)` : 'Lower bound — some items unreported';
+  return total > 0 ? `${known}/${total} items reported (lower bound)` : 'Lower bound: some items unreported';
 }
 
 export function fmt(value: number, decimals = 0): string {
@@ -159,4 +159,50 @@ export function greeting(hour: number): string {
   if (hour < 12) return 'Good morning';
   if (hour < 18) return 'Good afternoon';
   return 'Good evening';
+}
+
+export interface ParsedWorkoutTitle {
+  schedule: string | null;
+  title: string;
+  full: string;
+}
+
+const WORKOUT_SCHEDULE_PREFIX_RE =
+  /^(?:(?:week|wk\.?)\s*\d+|w\d+|day\s*\d+|session\s*\d+|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)(?:\b|$)/i;
+
+const WORKOUT_SPLIT_SEPARATORS: readonly RegExp[] = [
+  /^(.+?)\s+—\s+(.+)$/,
+  /^(.+?)\s+–\s+(.+)$/,
+  /^(.+?)\s+-\s+(.+)$/,
+  /^(.+?):\s+(.+)$/,
+  /^(.+?)\s+·\s+(.+)$/,
+];
+
+function cleanWorkoutTitleSegment(text: string): string {
+  return text.replace(/\s+—\s+/g, ' · ').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Splits a workout title into an optional schedule prefix (`Week 1 Wednesday`, `Day 2`, `Mon`, `Session 3`)
+ * and the core workout title (`Upper A`), replacing any ` — ` em-dash separators with crisp middle dots (` · `).
+ */
+export function splitWorkoutTitle(raw: string): ParsedWorkoutTitle {
+  const trimmed = raw.trim();
+  if (!trimmed) return { schedule: null, title: '', full: '' };
+
+  for (const sep of WORKOUT_SPLIT_SEPARATORS) {
+    const match = trimmed.match(sep);
+    if (!match) continue;
+    const left = (match[1] ?? '').trim();
+    const right = (match[2] ?? '').trim();
+    if (!left || !right) continue;
+    if (WORKOUT_SCHEDULE_PREFIX_RE.test(left)) {
+      const schedule = cleanWorkoutTitleSegment(left);
+      const title = cleanWorkoutTitleSegment(right);
+      return { schedule, title, full: `${schedule} · ${title}` };
+    }
+  }
+
+  const cleaned = cleanWorkoutTitleSegment(trimmed);
+  return { schedule: null, title: cleaned, full: cleaned };
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { supportsCookedRawToggle } from './foods';
+import { ESTIMATED_TIP, formatFoodDisplayName, supportsCookedRawToggle } from './foods';
 
 describe('supportsCookedRawToggle', () => {
   it('hides Cooked | Raw for beverages, dairy, yogurt, breads, spreads, and snacks', () => {
@@ -49,5 +49,139 @@ describe('supportsCookedRawToggle', () => {
     expect(supportsCookedRawToggle({ food_name: 'Clif crunch pack', preparation_state: 'unspecified' })).toBe(false);
     expect(supportsCookedRawToggle({ food_name: 'House special combo', preparation_state: 'unspecified' })).toBe(false);
     expect(supportsCookedRawToggle({ food_name: '', preparation_state: 'unspecified' })).toBe(false);
+  });
+});
+
+describe('formatFoodDisplayName', () => {
+  it('cleans every real Breakfast diary entry cleanly', () => {
+    expect(formatFoodDisplayName('Beverages, coffee, brewed from grounds, prepared with tap water')).toEqual({
+      title: 'Brewed Coffee',
+      subtitle: 'From grounds',
+      provisionalNote: null,
+      raw: 'Beverages, coffee, brewed from grounds, prepared with tap water',
+    });
+
+    expect(formatFoodDisplayName('Milk, reduced fat, fluid, 2% milkfat, with added vitamin A and vitamin D')).toEqual({
+      title: '2% Reduced-Fat Milk',
+      subtitle: 'Vitamin A & D',
+      provisionalNote: null,
+      raw: 'Milk, reduced fat, fluid, 2% milkfat, with added vitamin A and vitamin D',
+    });
+
+    expect(formatFoodDisplayName('Light + Fit yogurt (usual cup, provisional)')).toEqual({
+      title: 'Light + Fit Yogurt',
+      subtitle: null,
+      provisionalNote: 'usual cup, provisional',
+      raw: 'Light + Fit yogurt (usual cup, provisional)',
+    });
+
+    expect(formatFoodDisplayName('Oroweat White 20g Protein Bread')).toEqual({
+      title: 'Oroweat White 20g Protein Bread',
+      subtitle: null,
+      provisionalNote: null,
+      raw: 'Oroweat White 20g Protein Bread',
+    });
+
+    expect(formatFoodDisplayName('Salmon cream cheese spread (estimated)')).toEqual({
+      title: 'Salmon Cream Cheese Spread',
+      subtitle: null,
+      provisionalNote: 'estimated',
+      raw: 'Salmon cream cheese spread (estimated)',
+    });
+  });
+
+  it('strips estimation and provisional parenthetical tags into provisionalNote', () => {
+    expect(formatFoodDisplayName('Oroweat White 20g Protein Bread (per slice estimated)')).toEqual({
+      title: 'Oroweat White 20g Protein Bread',
+      subtitle: null,
+      provisionalNote: 'per slice estimated',
+      raw: 'Oroweat White 20g Protein Bread (per slice estimated)',
+    });
+
+    expect(formatFoodDisplayName('Blueberry muffin (est.)')).toEqual({
+      title: 'Blueberry Muffin',
+      subtitle: null,
+      provisionalNote: 'est.',
+      raw: 'Blueberry muffin (est.)',
+    });
+
+    expect(formatFoodDisplayName('House oatmeal bowl (provisional)')).toEqual({
+      title: 'House Oatmeal Bowl',
+      subtitle: null,
+      provisionalNote: 'provisional',
+      raw: 'House oatmeal bowl (provisional)',
+    });
+  });
+
+  it('transforms general USDA FDC comma-soup across proteins, grains, dairy, and produce', () => {
+    expect(formatFoodDisplayName('Chicken, broilers or fryers, breast, meat only, cooked, roasted')).toEqual({
+      title: 'Chicken Breast, Cooked',
+      subtitle: 'Roasted',
+      provisionalNote: null,
+      raw: 'Chicken, broilers or fryers, breast, meat only, cooked, roasted',
+    });
+
+    expect(formatFoodDisplayName('Beef, ground, 93% lean meat / 7% fat, cooked, pan-browned')).toEqual({
+      title: '93% Lean Ground Beef, Cooked',
+      subtitle: 'Pan-browned',
+      provisionalNote: null,
+      raw: 'Beef, ground, 93% lean meat / 7% fat, cooked, pan-browned',
+    });
+
+    expect(formatFoodDisplayName('Rice, white, long-grain, regular, cooked')).toEqual({
+      title: 'White Long-Grain Rice, Cooked',
+      subtitle: null,
+      provisionalNote: null,
+      raw: 'Rice, white, long-grain, regular, cooked',
+    });
+
+    expect(formatFoodDisplayName('Bread, whole-wheat, commercially prepared, toasted')).toEqual({
+      title: 'Whole-Wheat Bread',
+      subtitle: 'Toasted',
+      provisionalNote: null,
+      raw: 'Bread, whole-wheat, commercially prepared, toasted',
+    });
+
+    expect(formatFoodDisplayName('Yogurt, Greek, plain, nonfat')).toEqual({
+      title: 'Plain Nonfat Greek Yogurt',
+      subtitle: null,
+      provisionalNote: null,
+      raw: 'Yogurt, Greek, plain, nonfat',
+    });
+
+    expect(formatFoodDisplayName('Fish, salmon, Atlantic, farmed, cooked, dry heat')).toEqual({
+      title: 'Atlantic Salmon, Cooked',
+      subtitle: 'Farmed · Dry heat',
+      provisionalNote: null,
+      raw: 'Fish, salmon, Atlantic, farmed, cooked, dry heat',
+    });
+  });
+
+  it('folds non-duplicate brand into subtitle and avoids repeating brand already in title', () => {
+    expect(formatFoodDisplayName('Oroweat White 20g Protein Bread', 'Oroweat')).toEqual({
+      title: 'Oroweat White 20g Protein Bread',
+      subtitle: null,
+      provisionalNote: null,
+      raw: 'Oroweat White 20g Protein Bread',
+    });
+
+    expect(formatFoodDisplayName('Total 2% Greek Yogurt', 'Fage')).toEqual({
+      title: 'Total 2% Greek Yogurt',
+      subtitle: 'Fage',
+      provisionalNote: null,
+      raw: 'Total 2% Greek Yogurt',
+    });
+
+    expect(formatFoodDisplayName('Milk, reduced fat, fluid, 2% milkfat, with added vitamin A and vitamin D', 'Organic Valley')).toEqual({
+      title: '2% Reduced-Fat Milk',
+      subtitle: 'Organic Valley · Vitamin A & D',
+      provisionalNote: null,
+      raw: 'Milk, reduced fat, fluid, 2% milkfat, with added vitamin A and vitamin D',
+    });
+  });
+
+  it('exports ESTIMATED_TIP without em-dashes', () => {
+    expect(ESTIMATED_TIP).toBe('Estimated values (not lab-verified)');
+    expect(ESTIMATED_TIP).not.toContain(' — ');
   });
 });

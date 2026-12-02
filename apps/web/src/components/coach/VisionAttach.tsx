@@ -347,7 +347,7 @@ export function VisionSummary({ result, className }: { result: VisionAnalysisDto
         </ul>
       ) : null}
       <p className="mt-1.5 text-[12px] text-ink-3">
-        Estimated by <span className="num">{result.model_id}</span> — check before logging.
+        Estimated by <span className="num">{result.model_id}</span>. Check before logging.
       </p>
     </div>
   );
@@ -396,7 +396,7 @@ export function VisionResultCard({
           result.scale ? (
             <WeighInAction scale={result.scale} date={date} />
           ) : (
-            <p className="text-[12.5px] text-ink-3">The display couldn&apos;t be read. Type the weight instead — e.g. “weight 78.4 kg”.</p>
+            <p className="text-[12.5px] text-ink-3">The display couldn&apos;t be read. Type the weight instead (e.g. “weight 78.4 kg”).</p>
           )
         ) : result.kind === 'label' ? (
           result.label ? (
@@ -434,7 +434,7 @@ function WeighInAction({ scale, date }: { scale: VisionScale; date: string }) {
       notifyDataChanged();
       toast.push({
         title: `Weight ${fmtTrim(scale.weight)} ${scale.unit}`,
-        detail: res.plausibility === 'unusual_jump' ? 'Logged — flagged as an unusual jump against your trend' : `Logged for ${fmtDate(onDate)}`,
+        detail: res.plausibility === 'unusual_jump' ? 'Logged (flagged as an unusual jump against your trend)' : `Logged for ${fmtDate(onDate)}`,
         tone: res.plausibility === 'unusual_jump' ? 'attn' : 'ok',
         undo: res.undo ?? null,
       });
@@ -447,7 +447,7 @@ function WeighInAction({ scale, date }: { scale: VisionScale; date: string }) {
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
       <p className="text-[22px] font-medium leading-none tracking-[-0.03em] text-ink">
-        <Num value={scale.weight} decimals={scale.weight % 1 === 0 ? 0 : 1} unit={scale.unit} estimated why="Read from the photo — check the digits" />
+        <Num value={scale.weight} decimals={scale.weight % 1 === 0 ? 0 : 1} unit={scale.unit} estimated why="Read from the photo (check the digits)" />
       </p>
       {typeof scale.body_fat_pct === 'number' ? (
         <p className="text-[12.5px] text-ink-2">
@@ -522,7 +522,7 @@ function LabelQuickSave({ label }: { label: VisionLabel }) {
           </button>
         )}
       </div>
-      {!food && state !== 'done' ? <p className="mt-1.5 text-[12px] text-attn">{name.trim() === '' ? 'Name the food to save it.' : 'Enter the serving weight in grams — label values are per serving.'}</p> : null}
+      {!food && state !== 'done' ? <p className="mt-1.5 text-[12px] text-attn">{name.trim() === '' ? 'Name the food to save it.' : 'Enter the serving weight in grams (label values are per serving).'}</p> : null}
     </div>
   );
 }

@@ -194,7 +194,7 @@ export function useVoiceRecorder(onTranscript: (t: VoiceTranscript) => void): Vo
             return;
           }
           if (!fallback) {
-            setNotice({ tone: 'err', text: 'No words heard — try again or type.' });
+            setNotice({ tone: 'err', text: 'No words heard. Try again or type.' });
             setPhase('idle');
             return;
           }
@@ -215,14 +215,14 @@ export function useVoiceRecorder(onTranscript: (t: VoiceTranscript) => void): Vo
           }
           setNotice(
             gate
-              ? { tone: 'info', text: 'Transcribed by this browser — review before sending. Your speech model needs permission to be used.', gate }
-              : { tone: 'info', text: 'Transcribed by this browser — review before sending.' },
+              ? { tone: 'info', text: 'Transcribed by this browser. Review before sending. Your speech model needs permission to be used.', gate }
+              : { tone: 'info', text: 'Transcribed by this browser. Review before sending.' },
           );
         }
       }
       setPhase('idle');
       if (fallback) onTranscriptRef.current({ text: fallback, confidence: fallbackConfidence, engine: 'browser' });
-      else if (!blob) setNotice({ tone: 'err', text: 'No speech recognised — try again or type.' });
+      else if (!blob) setNotice({ tone: 'err', text: 'No speech recognised. Try again or type.' });
     },
     [teardown],
   );
@@ -252,7 +252,7 @@ export function useVoiceRecorder(onTranscript: (t: VoiceTranscript) => void): Vo
         const res = await api.voice.transcribe(blob, audioName(blob));
         const text = (res?.text ?? '').trim();
         if (text) onTranscriptRef.current({ text, confidence: res.confidence ?? undefined, engine: 'server' });
-        else setNotice({ tone: 'err', text: 'No words heard — try again or type.' });
+        else setNotice({ tone: 'err', text: 'No words heard. Try again or type.' });
       } catch (error) {
         const code = error instanceof ApiError ? ` [${error.code}]` : '';
         setNotice({ tone: 'err', text: `Speech-to-text unavailable${code}: ${errorMessage(error)}` });
@@ -341,7 +341,7 @@ export function useVoiceRecorder(onTranscript: (t: VoiceTranscript) => void): Vo
           tone: 'err',
           text:
             name === 'NotAllowedError' || name === 'SecurityError'
-              ? 'Microphone blocked — allow it in browser settings.'
+              ? 'Microphone blocked: allow it in browser settings.'
               : name === 'NotFoundError'
                 ? 'No microphone found.'
                 : `Microphone couldn't start (${name || 'unknown error'}).`,

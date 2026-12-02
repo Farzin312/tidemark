@@ -9,7 +9,7 @@ const PILLARS = [
   { key: 'fuel', label: 'Fuel', color: 'var(--coral)', icon: Flame, radius: 91 },
   { key: 'protein', label: 'Protein', color: 'var(--accent)', icon: Beef, radius: 78 },
   { key: 'move', label: 'Move', color: 'var(--gold)', icon: Dumbbell, radius: 65 },
-  { key: 'hydrate', label: 'Hydrate', color: 'var(--cobalt)', icon: Droplets, radius: 52 },
+  { key: 'hydrate', label: 'Hydrate', color: 'var(--accent)', icon: Droplets, radius: 52 },
 ] as const;
 
 type Pillar = typeof PILLARS[number]['key'];

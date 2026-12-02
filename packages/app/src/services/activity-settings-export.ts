@@ -5,7 +5,7 @@
  */
 import { z } from 'zod/v4';
 import { APP_UNDO_TOOLS, executeAppUndo } from './daily-log';
-import { PreferenceUndoRef, UndoRef, type ActivityItemDto, type ActivityKind, type InboxItemDto, type McpClientDto, type SettingsDto } from '@cadence/contracts';
+import { isMascotPreferenceKey, MASCOT_PREFERENCE_SCHEMAS, PreferenceUndoRef, UndoRef, type ActivityItemDto, type ActivityKind, type InboxItemDto, type McpClientDto, type SettingsDto } from '@cadence/contracts';
 import { identityRepo, mcpRepo, type UserTx } from '@cadence/db';
 import type { AppConfig } from '../config';
 import type { ActorContext } from '../core';
@@ -16,6 +16,7 @@ import { toNum } from '../util/num';
 import { isValidTimezone } from '../util/time';
 import { deleteCardio, restoreCardio } from './cardio';
 import { COACH_PROFILE_PREFS } from './coach-profile';
+import { lockMascotPreferences, prepareMascotPreference } from './gamification';
 import { decideGoal } from './goals';
 import { HydrationTargetInput } from './hydration';
 import { undoMeal } from './nutrition';
@@ -271,11 +272,14 @@ export async function executeUndo(tx: UserTx, ctx: ActorContext, now: Date, req:
       const namespace = a.key.slice(0, dot);
       const key = a.key.slice(dot + 1);
       if (a.value === null || a.value === undefined) {
+        if (isMascotPreferenceKey(a.key)) await lockMascotPreferences(tx);
         await tx.query(`DELETE FROM preferences WHERE user_id = $1 AND namespace = $2 AND key = $3`, [tx.userId, namespace, key]);
       } else {
+        const value = isMascotPreferenceKey(a.key) ? await prepareMascotPreference(tx, now, a.key, a.value) : a.value;
         const schema = KNOWN_PREFS[a.key];
-        if (schema && !schema.safeParse(a.value).success) throw Errors.validation(`Invalid value for ${a.key}`, 'args.value');
-        await identityRepo.setPreference(tx, namespace, key, a.value, 'user');
+        if (schema && !schema.safeParse(value).success) throw Errors.validation(`Invalid value for ${a.key}`, 'args.value');
+        await identityRepo.setPreference(tx, namespace, key, value, 'user');
+        a.value = value;
       }
       await audit(tx, ctx, { action: 'preference.restore', entityType: 'preference', entityId: null, metadata: { key: a.key } });
       return { tool: req.tool, result: { key: a.key, value: a.value ?? null } };
@@ -406,6 +410,7 @@ const COACH_MODES = ['quick_log', 'nutritionist', 'strength', 'analyst', 'meal_p
 
 /** Known preference keys get typed validation; any other "namespace.key" is accepted as small JSON. */
 const KNOWN_PREFS: Record<string, z.ZodType> = {
+  ...MASCOT_PREFERENCE_SCHEMAS,
   ...Object.fromEntries(Object.entries(COACH_PROFILE_PREFS).map(([key, schema]) => [`coach_profile.${key}`, schema])),
   'ui.shell': z.enum(['atelier', 'chronicle']),
   'ui.theme': z.enum(['light', 'dark', 'system']),
@@ -530,7 +535,7 @@ export async function getSettings(tx: UserTx, config: AppConfig): Promise<Settin
   };
 }
 
-export async function updateSettings(tx: UserTx, ctx: ActorContext, config: AppConfig, input: SettingsPatchInput): Promise<SettingsDto> {
+export async function updateSettings(tx: UserTx, ctx: ActorContext, now: Date, config: AppConfig, input: SettingsPatchInput): Promise<SettingsDto> {
   if (ctx.actor !== 'user') throw Errors.forbidden('Settings can only be changed by the account owner');
   const profile: Record<string, unknown> = { ...(input.profile ?? {}) };
   if (input.display_name !== undefined) profile.display_name = input.display_name;
@@ -561,14 +566,17 @@ export async function updateSettings(tx: UserTx, ctx: ActorContext, config: AppC
   }
 
   const changedPrefs: string[] = [];
-  for (const [flat, value] of Object.entries(prefs)) {
+  for (const [flat, rawValue] of Object.entries(prefs)) {
     const dot = flat.indexOf('.');
     const namespace = flat.slice(0, dot);
     const key = flat.slice(dot + 1);
     if (dot <= 0 || !key) throw Errors.validation(`Preference key '${flat}' must be "namespace.key"`, `preferences.${flat}`);
     if (isInternalPref(namespace, key)) throw Errors.forbidden(`Preference '${flat}' is managed by the server`);
     const schema = KNOWN_PREFS[flat];
-    if (schema) {
+    let value = rawValue;
+    if (isMascotPreferenceKey(flat)) {
+      value = await prepareMascotPreference(tx, now, flat, value);
+    } else if (schema) {
       const r = schema.safeParse(value);
       if (!r.success) throw Errors.validation(`Invalid value for ${flat}: ${r.error.issues[0]?.message ?? 'invalid'}`, `preferences.${flat}`);
     }

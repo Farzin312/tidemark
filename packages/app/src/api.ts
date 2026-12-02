@@ -749,12 +749,12 @@ export class CadenceApi {
   }
   updateSettings(userId: string, raw: RawInput) {
     const input = parseInput(SettingsPatchInput, raw);
-    return this.tx(userId, (tx, ctx) => updateSettings(tx, ctx, this.c.config, input));
+    return this.tx(userId, (tx, ctx, now) => updateSettings(tx, ctx, now, this.c.config, input));
   }
   /** `PATCH /api/v1/settings/profile` — the body IS the profile patch (incl. `onboarding_completed_at`). */
   updateProfile(userId: string, raw: RawInput) {
     const profile = parseInput(ProfilePatchInput, raw);
-    return this.tx(userId, (tx, ctx) => updateSettings(tx, ctx, this.c.config, { profile }));
+    return this.tx(userId, (tx, ctx, now) => updateSettings(tx, ctx, now, this.c.config, { profile }));
   }
   models(userId: string) {
     return this.tx(userId, (tx) => listModelConnections(tx), true);

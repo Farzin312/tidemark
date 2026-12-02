@@ -4,7 +4,7 @@ import { Check, ClipboardList, Flag, Plus, Scale, Smartphone, Sparkles, Wrench }
 import { useEffect, useId, useRef, useState } from 'react';
 import type { LoadMode } from '@cadence/contracts';
 import { api, isQueued, notifyDataChanged, runUndo, type WorkoutFinishedDto } from '../../lib/client/api';
-import { fmtClock } from '../../lib/client/format';
+import { fmtClock, splitWorkoutTitle } from '../../lib/client/format';
 import { useApi, useLocalState, useMounted, useNow } from '../../lib/client/hooks';
 import { prescriptionExtras, setsRepsText } from '../../lib/client/programs';
 import type { QuickAction } from '../../lib/client/quicklog';
@@ -367,7 +367,7 @@ export function LiveSession({ sessionId, onFinished, onReopened }: { sessionId: 
       if (isQueued(res)) {
         acknowledgeSets(0);
         setQueued((n) => n + requests.length);
-        toast.push({ title: 'Saved on this device', detail: `${title} — syncs when you reconnect`, tone: 'attn' });
+        toast.push({ title: 'Saved on this device', detail: `${title}: syncs when you reconnect`, tone: 'attn' });
       } else {
         if (res.session) session.setData(res.session);
         const logged = res.sets ?? [];
@@ -488,7 +488,10 @@ export function LiveSession({ sessionId, onFinished, onReopened }: { sessionId: 
   if (session.initial || !units.ready) return <Skeleton className="h-[420px] w-full rounded-2xl" />;
   if (!data) return <LoadError error={session.error} what="this session" onRetry={session.reload} />;
 
-  const title = data.title ?? data.cycle?.day_name ?? 'Workout';
+  const rawTitle = data.title ?? data.cycle?.day_name ?? 'Workout';
+  // The raw `Week 1 Wednesday` + `Upper A` title shows as `Upper A` in the header, the schedule as a quiet badge beside the cycle label.
+  const parsedTitle = splitWorkoutTitle(rawTitle);
+  const title = parsedTitle.title || rawTitle;
   const cycleLabel = [data.cycle?.cycle_number != null ? `Cycle ${data.cycle.cycle_number}` : null, data.cycle?.cycle_position ? `Day ${data.cycle.cycle_position}` : null].filter(Boolean).join(' · ');
   const summary = data.summary;
   const dayDeload = planDayMeta(data.plan).is_deload;
@@ -522,7 +525,7 @@ export function LiveSession({ sessionId, onFinished, onReopened }: { sessionId: 
       celebrate({ tone: 'workout', label: 'Workout complete!' });
       const s = result.session.summary;
       toast.push({
-        title: `${result.session.title ?? 'Workout'} finished`,
+        title: `${splitWorkoutTitle(result.session.title ?? 'Workout').title || 'Workout'} finished`,
         detail: `${s.set_count} set${s.set_count === 1 ? '' : 's'} · ${formatVolume(s.volume_kg, units)}${result.next_planned ? ` · next up: ${result.next_planned.day_name}` : ''}`,
         tone: 'ok',
         undo,
@@ -550,9 +553,10 @@ export function LiveSession({ sessionId, onFinished, onReopened }: { sessionId: 
                 {live ? 'Live session' : data.status}
               </span>
               {cycleLabel}
+              {parsedTitle.schedule ? <span className="chip border-transparent bg-accent-soft font-medium normal-case tracking-normal text-accent-ink">{parsedTitle.schedule}</span> : null}
             </p>
             <div className="mt-1.5 flex items-baseline justify-between gap-3">
-              <h2 className="kin min-w-0 truncate text-[26px] leading-none text-ink">{title}</h2>
+              <h2 className="display min-w-0 truncate text-[24px] font-bold leading-[1.1] tracking-[-0.03em] text-ink">{title}</h2>
               <ElapsedClock startedAt={data.started_at} endedAt={data.ended_at} live={live} />
             </div>
             <p className="num mt-1 truncate text-[12.5px] text-ink-2">

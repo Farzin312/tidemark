@@ -4,19 +4,19 @@ import { Plus } from 'lucide-react';
 import { useEffect } from 'react';
 import { AutoLogToggle } from '../../../components/coach/AutoLogToggle';
 import { EngineBadge } from '../../../components/coach/Cards';
-import { CoachComposer, MODE_ICON } from '../../../components/coach/CoachComposer';
-import { COACH_MODES, useCoach } from '../../../components/coach/CoachProvider';
-import { CoachEmptyState, CoachThread } from '../../../components/coach/CoachThread';
+import { CoachComposer } from '../../../components/coach/CoachComposer';
+import { useCoach } from '../../../components/coach/CoachProvider';
+import { CoachEmptyState, CoachStarters, CoachThread, useCoachToday } from '../../../components/coach/CoachThread';
+import { cx } from '../../../components/ui/kit';
 
 /**
  * The full-canvas Coach: one centred column, a minimal status strip, the frameless thread, and the composer
  * pinned above the mobile tab bar. The shell hides the floating orb and drawer on this route.
  */
 export default function CoachPage() {
-  const { thread, mode, engine, clear, setOpen, focusRef } = useCoach();
+  const { thread, engine, clear, setOpen, focusRef } = useCoach();
   const empty = thread.length === 0;
-  const current = COACH_MODES.find((m) => m.id === mode) ?? COACH_MODES[0]!;
-  const ModeIcon = MODE_ICON[mode];
+  const context = useCoachToday(empty);
 
   // While this page is showing, the Coach counts as open: replies are never "unread" and ⌘K focuses the composer.
   // On touch screens the arrival focus is skipped so the keyboard does not cover the page uninvited.
@@ -39,34 +39,39 @@ export default function CoachPage() {
   }, [setOpen, focusRef]);
 
   return (
-    <div className="mx-auto flex min-h-[calc(100dvh_-_4.25rem_-_env(safe-area-inset-top))] w-full max-w-[740px] flex-col pb-[calc(3.75rem+env(safe-area-inset-bottom))] md:min-h-[calc(100dvh_-_4.75rem)] md:pb-0">
-      <header className="flex min-h-11 flex-wrap items-center gap-x-2.5 gap-y-2 border-b border-line/70 pb-3">
+    <div className={cx(
+      'mx-auto flex w-full max-w-[740px] flex-col pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0',
+      empty
+        ? 'min-h-[calc(100dvh_-_4.3125rem_-_env(safe-area-inset-top))] md:min-h-[calc(100dvh_-_4.8125rem_-_env(safe-area-inset-top))]'
+        : 'h-[calc(100dvh_-_4.3125rem_-_env(safe-area-inset-top))] md:h-[calc(100dvh_-_4.8125rem_-_env(safe-area-inset-top))]',
+    )}>
+      <header className="flex min-h-11 shrink-0 items-center gap-2 border-b border-line/70 pb-2">
         <h1 className="text-[17px] font-semibold tracking-[-0.015em] text-ink">Coach</h1>
-        {!engine.loading && <>
-          <span aria-hidden className="text-ink-3">{' · '}</span>
+        <div className="min-w-0 max-w-[9rem]">
           <EngineBadge engine={engine} />
-        </>}
-        <span aria-hidden className="text-ink-3">{' · '}</span>
-        <span className="inline-flex min-w-0 items-center gap-1.5 text-[13px] font-medium text-ink-2">
-          <ModeIcon size={14} tone="accent" className="shrink-0" />
-          <span className="truncate">{current.label}</span>
-        </span>
+        </div>
         <div className="ml-auto flex shrink-0 items-center gap-2">
-          <AutoLogToggle />
+          <AutoLogToggle compact className="max-sm:min-h-11 [@media(pointer:coarse)]:min-h-11" />
           {!empty ? (
-            <button type="button" className="btn btn-quiet btn-sm shrink-0" onClick={clear} title="Start a new conversation">
-              <Plus size={14} aria-hidden /> New chat
+            <button type="button" className="btn btn-quiet btn-sm shrink-0" onClick={clear} title="Start a new conversation" aria-label="New chat">
+              <Plus size={14} aria-hidden /> <span className="hidden min-[360px]:inline">New chat</span>
             </button>
           ) : null}
         </div>
       </header>
 
-      <div className="flex flex-1 flex-col">
-        {empty ? <CoachEmptyState className="pb-12 pt-4 sm:pb-8 sm:pt-8" /> : <CoachThread className="pb-6 pt-4" />}
-      </div>
-
-      <div className="sticky bottom-[calc(3.75rem+env(safe-area-inset-bottom))] z-20 border-t border-line bg-bg pb-3 pt-3 md:bottom-0 md:pb-5">
-        <CoachComposer variant="page" />
+      <div className={cx('flex min-h-0 flex-1 flex-col items-center', empty && 'justify-center gap-4 py-6')}>
+        {empty ? (
+          <CoachEmptyState variant="page" context={context} />
+        ) : (
+          <div className="scroll-quiet min-h-0 w-full flex-1 overflow-y-auto overscroll-contain">
+            <CoachThread className="mx-auto w-full max-w-[680px] pb-6 pt-4" />
+          </div>
+        )}
+        <div className={cx('w-full shrink-0', empty ? 'max-w-[680px]' : 'sticky bottom-0 z-20 border-t border-line bg-bg pb-3 pt-3 md:pb-5')}>
+          <CoachComposer variant="page" menuPlacement={empty ? 'down' : 'up'} className="mx-auto max-w-[680px]" />
+        </div>
+        {empty ? <CoachStarters /> : null}
       </div>
     </div>
   );

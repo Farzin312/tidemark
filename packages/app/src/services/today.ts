@@ -34,12 +34,12 @@ export async function getToday(tx: UserTx, now: Date, date?: string): Promise<To
   const streaks = await getStreaks(tx, now, profile, date === undefined ? frequencyGoal?.sessions_per_week ?? null : undefined);
   const cardio = await weekCardioTotals(tx, weekFrom, weekTo);
   const a = active.rows[0];
-  // Gamification is always "as of now"; reuse today's goals/streaks/body trend only when this dashboard is for today.
+  // Gamification is always "as of now", even when the dashboard shows another date.
   const isToday = today === todayFor(profile, now);
   const gamification = await getGamificationSummary(tx, now, profile, {
     ratePerWeekKg: body.ratePerWeek,
     trendKg: body.trendKg,
-    ...(isToday ? { goals, streaks } : {}),
+    ...(isToday ? { goals } : {}),
   });
 
   const warnings: Warning[] = [...day.warnings];
