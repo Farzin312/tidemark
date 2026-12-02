@@ -1,37 +1,51 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
+import { playSound, type SoundEffect } from '../../lib/client/sound';
+import { MedalArt } from '../gamification/MedalArt';
+import { TideAvatar } from '../mascot/TideMascot';
 
-export type CelebrateTone = 'gold' | 'accent' | 'cobalt' | 'ok';
+export type CelebrateTone = 'gold' | 'accent' | 'cobalt' | 'ok' | 'pr' | 'workout' | 'medal' | 'streak' | 'goal' | 'hydrate' | 'level_up';
 
 export interface CelebrateOptions {
   /** Viewport coordinates of the acknowledgement. Defaults to upper-centre of the screen. */
   x?: number;
   y?: number;
-  /** `gold` (a new PR) and `accent` (a finished workout) are milestones. Other tones are ignored. */
   tone?: CelebrateTone;
-  /** Short badge caption, e.g. "New e1RM". */
   label?: string;
+  detail?: string;
+  sound?: SoundEffect | false;
+  medalId?: string;
 }
 
 const EVENT = 'cadence:celebrate';
+const MILESTONES = {
+  gold: { title: 'Personal record!', color: 'gold', sound: 'pr' },
+  accent: { title: 'Workout complete!', color: 'accent', sound: 'workout' },
+  cobalt: { title: 'Hydration logged', color: 'cobalt', sound: 'hydrate' },
+  ok: { title: 'Logged!', color: 'ok', sound: 'log' },
+  pr: { title: 'Personal record!', color: 'gold', sound: 'pr' },
+  workout: { title: 'Workout complete!', color: 'accent', sound: 'workout' },
+  medal: { title: 'Medal earned!', color: 'gold', sound: 'medal' },
+  streak: { title: 'Streak milestone!', color: 'coral', sound: 'streak' },
+  goal: { title: 'Goal reached!', color: 'ok', sound: 'goal' },
+  hydrate: { title: 'Hydration milestone!', color: 'cobalt', sound: 'hydrate' },
+  level_up: { title: 'Tide leveled up!', color: 'accent', sound: 'level_up' },
+} as const satisfies Record<CelebrateTone, { title: string; color: string; sound: SoundEffect }>;
 
-/**
- * Acknowledge a genuine milestone — a new PR or a finished workout. Routine saves are confirmed by their
- * toast, not by this layer, so the confirmation tones (`ok`, `cobalt`) render nothing.
- */
 export function celebrate(opts: CelebrateOptions = {}): void {
-  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent<CelebrateOptions>(EVENT, { detail: opts }));
+  if (typeof window === 'undefined') return;
+  const milestone = MILESTONES[opts.tone ?? (opts.medalId ? 'medal' : 'gold')];
+  if (opts.sound !== false) playSound(opts.sound ?? milestone.sound);
+  window.dispatchEvent(new CustomEvent<CelebrateOptions>(EVENT, { detail: opts }));
 }
 
-/** Acknowledge from the centre of an element (usually the control that was just pressed). */
 export function celebrateFrom(el: Element | null | undefined, opts: Omit<CelebrateOptions, 'x' | 'y'> = {}): void {
   if (!el) return celebrate(opts);
   const r = el.getBoundingClientRect();
   celebrate({ ...opts, x: r.left + r.width / 2, y: r.top + r.height / 2 });
 }
 
-/** Fires at most once per key per device, so reloading a finished day doesn't acknowledge it again. */
 export function celebrateOnce(key: string, opts: CelebrateOptions = {}): boolean {
   if (typeof window === 'undefined') return false;
   const storageKey = `cadence.celebrated.${key}`;
@@ -45,62 +59,80 @@ export function celebrateOnce(key: string, opts: CelebrateOptions = {}): boolean
   return true;
 }
 
-interface Halo {
-  id: number;
-  x: number;
-  y: number;
-  color: string;
-  label: string | null;
+const BURSTS = [
+  { path: 'M0 -5 3 0 0 5 -3 0Z', x: -46, y: -27, spin: -25, color: 'gold' },
+  { path: 'M-5 -3 0 0 5 -3 5 1 0 4 -5 1Z', x: -16, y: -47, spin: -34, color: 'cobalt' },
+  { path: 'M0 -6 2 -2 6 0 2 2 0 6 -2 2 -6 0 -2 -2Z', x: 28, y: -38, spin: 25, color: 'accent' },
+  { path: 'M0 -5 3 0 0 5 -3 0Z', x: 49, y: 6, spin: 38, color: 'gold' },
+  { path: 'M-5 -3 0 0 5 -3 5 1 0 4 -5 1Z', x: 20, y: 42, spin: 55, color: 'cobalt' },
+  { path: 'M0 -6 2 -2 6 0 2 2 0 6 -2 2 -6 0 -2 -2Z', x: -36, y: 31, spin: -50, color: 'accent' },
+] as const;
+
+const MOTION = `
+@media (prefers-reduced-motion: no-preference) {
+  .tide-milestone-card { animation: tide-milestone-card 2200ms ease-out both; }
+  .tide-milestone-shard { animation: tide-milestone-shard 760ms cubic-bezier(.18,.67,.29,1) both; }
+  @keyframes tide-milestone-card {
+    0% { opacity: 0; transform: translateY(8px) scale(.97); }
+    10%, 88% { opacity: 1; transform: translateY(0) scale(1); }
+    100% { opacity: 0; transform: translateY(-5px); }
+  }
+  @keyframes tide-milestone-shard {
+    0% { opacity: 0; transform: scale(.5); }
+    12% { opacity: 1; }
+    100% { opacity: 0; transform: translate(var(--dx), var(--dy)) rotate(var(--spin)); }
+  }
 }
+`;
 
-const MILESTONE: Partial<Record<CelebrateTone, string>> = { gold: 'var(--gold)', accent: 'var(--accent)' };
+interface Celebration extends CelebrateOptions { id: number }
 
-/**
- * Mounted once in the shell. One hairline halo opens from the origin (~500 ms) and a crisp ink badge names
- * the milestone, then both leave. No particles. Under `prefers-reduced-motion` only the still badge shows.
- */
 export function CelebrateLayer() {
-  const [halos, setHalos] = useState<Halo[]>([]);
-
+  const [active, setActive] = useState<Celebration | null>(null);
   useEffect(() => {
-    let seq = 0;
-    const timers = new Set<number>();
-    const onFire = (event: Event) => {
-      const o = (event as CustomEvent<CelebrateOptions>).detail ?? {};
-      const color = MILESTONE[o.tone ?? 'gold'];
-      if (!color) return;
-      const id = ++seq;
-      const pad = 72;
-      const x = Math.min(window.innerWidth - pad, Math.max(pad, o.x ?? window.innerWidth / 2));
-      const y = Math.max(96, o.y ?? Math.min(window.innerHeight * 0.36, 320));
-      setHalos((list) => [...list.slice(-1), { id, x, y, color, label: o.label ?? null }]);
-      const t = window.setTimeout(() => {
-        timers.delete(t);
-        setHalos((list) => list.filter((h) => h.id !== id));
-      }, 1750);
-      timers.add(t);
+    let id = 0;
+    let timeout: number;
+    const show = (event: Event) => {
+      window.clearTimeout(timeout);
+      setActive({ ...(event as CustomEvent<CelebrateOptions>).detail, id: ++id });
+      timeout = window.setTimeout(() => setActive(null), 2200);
     };
-    window.addEventListener(EVENT, onFire);
+    window.addEventListener(EVENT, show);
     return () => {
-      window.removeEventListener(EVENT, onFire);
-      timers.forEach((t) => window.clearTimeout(t));
+      window.removeEventListener(EVENT, show);
+      window.clearTimeout(timeout);
     };
   }, []);
 
-  if (halos.length === 0) return null;
+  const milestone = MILESTONES[active?.tone ?? (active?.medalId ? 'medal' : 'gold')];
+  const title = active?.label ?? milestone.title;
   return (
-    <div className="pointer-events-none fixed inset-0 z-[95] overflow-hidden" aria-hidden>
-      {halos.map((h) => (
-        <div key={h.id} className="absolute" style={{ left: h.x, top: h.y, ['--halo' as string]: h.color }}>
-          <span className="halo-ring" />
-          {h.label ? (
-            <span className="halo-badge">
-              <i />
-              {h.label}
-            </span>
-          ) : null}
+    <div className="pointer-events-none fixed inset-0 z-[95] overflow-hidden">
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">{active && [title, active.detail].filter(Boolean).join('. ')}</div>
+      {active && (
+        <div key={active.id} aria-hidden className="absolute w-[min(18rem,calc(100%-1.5rem))] -translate-x-1/2 -translate-y-1/2"
+          style={{
+            left: `clamp(min(50%, 9.75rem), ${active.x == null ? '50%' : active.x + 'px'}, max(50%, calc(100% - 9.75rem)))`,
+            top: `clamp(calc(env(safe-area-inset-top) + 4rem), ${active.y == null ? '18%' : active.y + 'px'}, calc(100% - 4rem))`,
+          }}>
+          <style>{MOTION}</style>
+          <div className="tide-milestone-card flex items-center gap-3 rounded-2xl border border-line-strong border-l-4 bg-elevated px-4 py-3" style={{ borderLeftColor: `var(--${milestone.color})` }}>
+            <div className="relative shrink-0">
+              {active.medalId ? <MedalArt id={active.medalId} tier="gold" size={56} /> : <TideAvatar mood="celebrating" size={56} />}
+              <svg viewBox="-58 -58 116 116" aria-hidden className="absolute left-1/2 top-1/2 h-[116px] w-[116px] -translate-x-1/2 -translate-y-1/2 overflow-visible motion-reduce:hidden">
+                {BURSTS.map(({ path, x, y, spin, color }) => (
+                  <path key={x} d={path} fill={`var(--${color})`} className="tide-milestone-shard"
+                    style={{ '--dx': x + 'px', '--dy': y + 'px', '--spin': spin + 'deg' } as CSSProperties} />
+                ))}
+              </svg>
+            </div>
+            <div className="min-w-0">
+              <p className="line-clamp-2 text-base font-bold leading-tight tracking-tight text-ink">{title}</p>
+              {active.detail && <p className="mt-1 line-clamp-2 text-xs leading-snug text-ink-2">{active.detail}</p>}
+            </div>
+          </div>
         </div>
-      ))}
+      )}
     </div>
   );
 }

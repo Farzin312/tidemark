@@ -12,10 +12,10 @@ import { alternativesText, DRIFT_LABEL, plannedName, plannedTitle, prescriptionE
 import { displayToKg, formatVolume, kgToDisplay, loadIncrements, loadValue, useUnits, type Units } from '../../lib/client/units';
 import { pathLength, ScrubChart, useContainerWidth } from '../charts/Scrub';
 import { useCoach } from '../coach/CoachProvider';
-import { IconCoach, PR_LABEL, PrMedal, type PrFlagKind } from '../ui/CadenceIcons';
+import { IconBarbell, IconCoach, IconTrophyCrest, PR_LABEL, PrMedal, type PrFlagKind } from '../ui/CadenceIcons';
 import { Num } from '../ui/Num';
 import { useToast } from '../ui/Toast';
-import { cx, EmptyState, InlineError, LoadError, Sheet, Skeleton, SkeletonRows } from '../ui/kit';
+import { Card, cx, EmptyState, InlineError, LoadError, Sheet, Skeleton, SkeletonRows } from '../ui/kit';
 import { AdherenceSummary } from './Adherence';
 import { CycleWheel } from './CycleWheel';
 import { kgText, setLoadText, setQuantityText } from './live';
@@ -223,11 +223,12 @@ export function StartCard({
   if (!units.ready) return <Skeleton className="h-[300px] w-full rounded-2xl" />;
 
   return (
-    <section className="@container/start rounded-2xl border border-line bg-elevated text-ink" aria-label="Start a session">
+    <section className="card @container/start overflow-hidden text-ink" aria-label="Start a session">
       <div className="grid @3xl/start:grid-cols-12">
         <div className="min-w-0 px-4 py-5 sm:px-7 sm:py-6 @3xl/start:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="eyebrow flex flex-wrap items-center gap-x-2 gap-y-1">
+              <IconBarbell size={20} tone="accent" />
               {next ? `Next up · Cycle ${next.cycle_number} · Session ${next.cycle_position}/${next.cycle_length}` : 'Next up'}
               {dayDeload ? (
                 <span className="chip chip-attn normal-case tracking-normal" title="Reduced sets or load on purpose">
@@ -322,7 +323,7 @@ export function StartCard({
           ) : null}
         </div>
 
-        <div className="min-w-0 border-t border-line px-4 py-5 sm:px-7 sm:py-6 @3xl/start:col-span-5 @3xl/start:border-l @3xl/start:border-t-0">
+        <div className="min-w-0 border-t border-line bg-surface px-4 py-5 sm:px-7 sm:py-6 @3xl/start:col-span-5 @3xl/start:border-l @3xl/start:border-t-0">
           {planned.length > 0 ? (
             <>
               <p className="eyebrow">On the plan</p>
@@ -435,10 +436,10 @@ export function MuscleSection({ overview, selected, onSelect }: { overview: Trai
 
   return (
     <div className="grid gap-8 lg:grid-cols-12">
-      <div className="rounded-2xl bg-surface/50 p-5 lg:col-span-5">
+      <Card tone="sunken" className="self-start lg:col-span-5">
         <MuscleMap sets={load.sets} selected={selected} onSelect={onSelect} />
         <p className="mt-3 text-center text-[11.5px] text-ink-3">7-day working sets. Tap any group.</p>
-      </div>
+      </Card>
 
       <div className="min-w-0 lg:col-span-7">
         {sel ? (
@@ -500,7 +501,7 @@ export function MuscleSection({ overview, selected, onSelect }: { overview: Trai
                 .sort((a, b) => load.sets[b] - load.sets[a])
                 .map((m) => (
                   <li key={m}>
-                    <button type="button" className="tactile flex w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left hover:bg-surface/70" onClick={() => onSelect(m)}>
+                    <button type="button" className="tactile flex min-h-11 w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left hover:bg-surface/70" onClick={() => onSelect(m)}>
                       <span className="w-[88px] shrink-0 text-[13.5px] font-medium sm:w-[92px]">{MUSCLE_LABEL[m]}</span>
                       <span className="relative h-2.5 flex-1 overflow-hidden rounded-full bg-sunken">
                         <span
@@ -738,13 +739,13 @@ export function TrophyShelf({
   const inspectedSummary = inspectedId ? (overview.recent_sessions.find((s) => s.id === inspectedId) ?? null) : null;
 
   return (
-    <div className="grid gap-x-8 gap-y-7 sm:grid-cols-2 lg:grid-cols-3">
+    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
       {shown.map((g) => {
         const trend = overview.e1rm_trends?.find((t) => t.exercise_id === g.id)?.points ?? [];
         const best = g.records.find((r) => r.flag === 'e1rm') ?? g.records[0];
         const bestShown = best ? prDisplay(best.value, best.unit, units) : null;
         return (
-          <article key={g.id} className="min-w-0 border-t border-line pt-2.5">
+          <article key={g.id} className="card min-w-0 p-4">
             <button
               type="button"
               aria-haspopup="dialog"
@@ -942,7 +943,6 @@ function PrDetailSheet({
 }
 
 function E1rmSpark({ points, name, units }: { points: readonly { date: string; e1rm_kg: number }[]; name: string; units: Units }) {
-  const gradId = useId();
   const [wrapRef, measuredW] = useContainerWidth<HTMLDivElement>(240);
   const W = Math.max(160, measuredW);
   const H = 56;
@@ -977,13 +977,7 @@ function E1rmSpark({ points, name, units }: { points: readonly { date: string; e
       >
         {(active) => (
           <>
-            <defs>
-              <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="var(--gold)" stopOpacity="0.2" />
-                <stop offset="100%" stopColor="var(--gold)" stopOpacity="0" />
-              </linearGradient>
-            </defs>
-            <path d={area} fill={`url(#${gradId})`} />
+            <path d={area} fill="var(--gold)" fillOpacity={0.12} />
             {active !== null && pts[active] ? <line x1={pts[active].x} x2={pts[active].x} y1={2} y2={H - 2} stroke="var(--ink-3)" strokeWidth={0.9} strokeDasharray="2 3" /> : null}
             <path
               className="arc-draw"
@@ -998,14 +992,9 @@ function E1rmSpark({ points, name, units }: { points: readonly { date: string; e
               style={{ ['--len' as string]: len } as CSSProperties}
             />
             {pts.map((p, i) => (
-              <circle key={i} cx={p.x} cy={p.y} r={2.4} fill="var(--bg)" stroke="var(--gold)" strokeWidth={1.4} />
+              <rect key={i} x={p.x - 2.5} y={p.y - 2.5} width={5} height={5} rx={1}
+                fill={active === i ? 'var(--gold)' : 'var(--elevated)'} stroke="var(--gold)" strokeWidth={active === i ? 3 : 1.4} />
             ))}
-            {active !== null && pts[active] ? (
-              <g>
-                <circle cx={pts[active].x} cy={pts[active].y} r={8} fill="var(--gold)" opacity={0.22} />
-                <circle cx={pts[active].x} cy={pts[active].y} r={3.8} fill="var(--gold)" stroke="var(--bg)" strokeWidth={1.5} />
-              </g>
-            ) : null}
           </>
         )}
       </ScrubChart>
@@ -1078,7 +1067,7 @@ export function RecentSessions({ overview, onStarted }: { overview: TrainingOver
                 </span>
                 {s.pr_count > 0 ? (
                   <span className="chip chip-gold num">
-                    <PrMedal flag="e1rm" size={13} /> {s.pr_count}
+                    <IconTrophyCrest size={15} tone="gold" /> {s.pr_count}
                   </span>
                 ) : (
                   <span className="hidden sm:inline-block sm:w-[46px]" aria-hidden />
@@ -1231,7 +1220,7 @@ function SessionInspectorSheet({
               </span>
             </Stat>
             <Stat label="PRs">
-              <span className={cx('num', session.summary.pr_count > 0 && 'text-gold')}>{session.summary.pr_count}</span>
+              <span className={cx('num', session.summary.pr_count > 0 && 'text-gold-ink')}>{session.summary.pr_count}</span>
             </Stat>
           </dl>
 

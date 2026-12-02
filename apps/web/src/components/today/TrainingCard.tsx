@@ -8,7 +8,7 @@ import { addDays, fmtDate, fmtDuration, localDate, weekdayShort } from '../../li
 import type { ApiState } from '../../lib/client/hooks';
 import { useMaxHr } from '../../lib/client/maxhr';
 import { CycleWheel } from '../training/CycleWheel';
-import { IconCardio } from '../ui/CadenceIcons';
+import { IconCardio, IconLiveBars } from '../ui/CadenceIcons';
 import { Num } from '../ui/Num';
 import { cx, Skeleton } from '../ui/kit';
 
@@ -53,7 +53,14 @@ export function TrainingCard({
 
   const body = (
     <div className="min-w-0">
-      <p className="eyebrow">{active ? 'In progress' : 'Next up'}</p>
+      <div className="flex items-center gap-2">
+        <p className="eyebrow">{active ? 'In progress' : 'Next up'}</p>
+        {active ? (
+          <span className="inline-flex items-center gap-1 rounded-md border border-coral/40 bg-coral-soft px-1.5 py-[3px] text-[10px] font-extrabold uppercase leading-none tracking-[0.14em] text-coral-ink">
+            <IconLiveBars size={12} tone="coral" /> Live
+          </span>
+        ) : null}
+      </div>
       {loading ? (
         <Skeleton className="mt-2 h-8 w-3/5" />
       ) : (

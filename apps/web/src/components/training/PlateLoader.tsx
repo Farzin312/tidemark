@@ -3,6 +3,7 @@
 import { useState, type KeyboardEvent } from 'react';
 import { fmtTrim } from '../../lib/client/format';
 import { BARS, e1rm, fromKg, loadPlates, plateLabel, platesFor, type BarKind, type Plate, type PlateUnit } from '../../lib/client/training-math';
+import { IconBarbell } from '../ui/CadenceIcons';
 import { Num } from '../ui/Num';
 import { cx } from '../ui/kit';
 
@@ -54,6 +55,8 @@ export function PlateLoader({
   const manualValid = manual !== null && manual.bar === bar && manual.unit === unit && loadKg !== null && Math.abs(totalOf(manual.plates, bar) - loadKg) < 0.001;
   const plates = manualValid && manual ? manual.plates : derived.perSide;
   const total = totalOf(plates, bar);
+  const counts = new Map<number, number>();
+  for (const plate of plates) counts.set(plate.value, (counts.get(plate.value) ?? 0) + 1);
   const remainder = loadKg === null ? 0 : loadKg - total;
   const est = reps !== null && reps >= 1 ? e1rm(total, reps) : null;
   const other: PlateUnit = unit === 'kg' ? 'lb' : 'kg';
@@ -80,7 +83,7 @@ export function PlateLoader({
     <div className="min-w-0">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
-          <p className="eyebrow">On the bar</p>
+          <p className="eyebrow flex items-center gap-2"><IconBarbell size={20} tone="accent" /> On the bar</p>
           <p className="mt-1 flex items-baseline gap-1.5 text-ink">
             <span className="num kin text-[48px] leading-[0.9]">{shown(total, unit)}</span>
             <span className="text-[15px] font-medium text-ink-3">{unit}</span>
@@ -112,7 +115,7 @@ export function PlateLoader({
       </div>
 
       {/* the bar */}
-      <svg viewBox="0 0 520 124" className="mt-4 block w-full" role="group" aria-label={`Barbell loaded to ${shown(total, unit)} ${unit}. ${plates.length} plate${plates.length === 1 ? '' : 's'} per side.`}>
+      <svg viewBox="0 0 520 124" className="mt-4 block w-full rounded-xl border border-line bg-surface" role="group" aria-label={`Barbell loaded to ${shown(total, unit)} ${unit}. ${plates.length} plate${plates.length === 1 ? '' : 's'} per side.`}>
         <rect x={150} y={CY - 3.5} width={220} height={7} rx={2} fill="var(--ink-3)" />
         <rect x={10} y={CY - 6} width={140} height={12} rx={3} fill="var(--line-strong)" opacity={0.85} />
         <rect x={370} y={CY - 6} width={140} height={12} rx={3} fill="var(--line-strong)" opacity={0.85} />
@@ -189,9 +192,16 @@ export function PlateLoader({
       </div>
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 text-[12.5px] text-ink-2">
-        <p className="min-w-0">
-          Per side: {plates.length > 0 ? <span className="num text-ink">{summarise(plates)}</span> : <span className="text-ink-3">empty</span>}
-        </p>
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5" role="group" aria-label="Remove a plate pair">
+          <span>Per side</span>
+          {counts.size === 0 && <span className="text-ink-3">empty</span>}
+          {Array.from(counts, ([value, count]) => (
+            <button key={value} type="button" className="pill num" aria-label={`Remove one ${value} ${unit} pair`}
+              onClick={() => removeAt(plates.findIndex((p) => p.value === value))}>
+              {count > 1 ? `${count} × ` : ''}{value} {unit} <span aria-hidden>−</span>
+            </button>
+          ))}
+        </div>
         <button
           type="button"
           className="btn btn-quiet btn-sm"
@@ -221,10 +231,4 @@ export function PlateLoader({
       ) : null}
     </div>
   );
-}
-
-function summarise(plates: readonly Plate[]): string {
-  const counts = new Map<number, number>();
-  for (const p of plates) counts.set(p.value, (counts.get(p.value) ?? 0) + 1);
-  return [...counts.entries()].map(([value, n]) => (n > 1 ? `${n} × ${value}` : `${value}`)).join(' + ');
 }

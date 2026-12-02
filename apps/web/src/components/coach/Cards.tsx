@@ -9,8 +9,10 @@ import { api, ApiError, DATA_EVENT, errorMessage, notifyDataChanged, runUndo, ty
 import { fmt, localDate, titleCase } from '../../lib/client/format';
 import { energyValue, formatDistance, formatEnergy, formatFluid, formatLength, formatWeight, weightDeltaUnit, weightDeltaValue, useUnits, type Units } from '../../lib/client/units';
 import { useNow } from '../../lib/client/hooks';
+import { playSound } from '../../lib/client/sound';
 import { gramsFor, macrosFor, type MacroLine, type StagedRow } from '../../lib/client/staging';
 import { Delta, Num } from '../ui/Num';
+import { IconSpark } from '../ui/CadenceIcons';
 import { cx, Skeleton } from '../ui/kit';
 import { PrepToggle, StagingList } from '../nutrition/StagingList';
 import { useCoach, type EngineInfo } from './CoachProvider';
@@ -43,7 +45,7 @@ export function EngineBadge({ engine, result }: { engine: EngineInfo; result?: C
       : 'Your connected model';
   return (
     <span className="inline-flex h-6 max-w-full items-center gap-1.5 rounded-full border border-line/80 px-2 text-[11px] font-medium text-ink-3" data-tip={tip} data-tip-align="left">
-      {local ? <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-ink-3/70" aria-hidden /> : <Cpu size={11} className="shrink-0 text-accent-ink" aria-hidden />}
+      {local ? <IconSpark size={12} tone="accent" className="shrink-0" /> : <Cpu size={11} className="shrink-0 text-accent-ink" aria-hidden />}
       <span className={cx('truncate', !local && 'num text-ink-2')}>{engineLabel(engine, result)}</span>
     </span>
   );
@@ -204,7 +206,7 @@ export function ReceiptCard({ result, engine, onMealCommitted }: { result: Comma
               aria-expanded={expandable ? open : undefined}
               tabIndex={expandable ? 0 : -1}
             >
-              <span className={cx('grid h-4 w-4 shrink-0 place-items-center rounded-full', failed ? 'bg-err text-bg' : trouble ? 'bg-attn text-bg' : 'bg-ok text-bg')} aria-hidden>
+              <span className={cx('grid h-4 w-4 shrink-0 place-items-center rounded-[5px]', failed ? 'bg-err text-bg' : trouble ? 'bg-attn text-bg' : 'bg-ok text-bg')} aria-hidden>
                 {failed ? <X size={10} strokeWidth={3} /> : trouble ? <CircleAlert size={10} strokeWidth={3} /> : <Check size={10} strokeWidth={3} />}
               </span>
               <span className="min-w-0 truncate text-[13px] font-medium text-ink">{stripTitle}</span>
@@ -465,7 +467,8 @@ function changeRows(data: Record<string, unknown>, units: Units): ChangeRow[] {
   return rows;
 }
 
-function ChangeTable({ data }: { data: Record<string, unknown> }) {
+/** Before → After rows for a pending change (Coach confirmations, proposals and Inbox approvals). */
+export function ChangeTable({ data }: { data: Record<string, unknown> }) {
   const units = useUnits();
   const rows = useMemo(() => changeRows(data, units), [data, units]);
   const [expanded, setExpanded] = useState(false);
@@ -526,8 +529,10 @@ export function ProposalCard({ proposal, runId }: { proposal: Proposal; runId: C
         undo = next.undo ?? (next.undo_all?.length === 1 ? next.undo_all[0]! : null);
       }
       proposalDecisions.set(proposal, { label: approve ? 'Applied' : 'Declined', undo });
+      playSound(approve ? (isGoal ? 'goal' : 'log') : 'tap');
       notifyDataChanged();
     } catch (cause) {
+      playSound('error');
       setError(errorMessage(cause));
     } finally {
       setBusy(false);
@@ -594,10 +599,13 @@ function PendingChange({ pending, message, runId, onResolved }: {
     api.command
       .confirm(pending.tool_invocation_id, decision, runId)
       .then((next) => {
+        const applied = next.status !== 'failed' && next.status !== 'timed_out';
+        playSound(decision === 'approve' ? (applied ? (pending.tool_name === 'goals_propose_update' ? 'goal' : 'log') : 'error') : 'tap');
         if (decision === 'approve') notifyDataChanged();
         onResolved(next);
       })
       .catch((cause: unknown) => {
+        playSound('error');
         setError(errorMessage(cause));
         setErrorDetails(cause instanceof ApiError ? cause.details : undefined);
         setBusy(null);

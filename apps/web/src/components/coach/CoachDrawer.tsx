@@ -81,7 +81,7 @@ export function CoachDrawer() {
           {empty ? <CoachEmptyState compact onNavigate={close} className="pt-2" /> : <CoachThread onNavigate={close} />}
         </div>
 
-        <div className="px-4 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] pt-2 sm:px-5">
+        <div className="border-t border-line bg-bg px-4 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] pt-3 sm:px-5">
           <CoachComposer variant="drawer" />
         </div>
       </aside>

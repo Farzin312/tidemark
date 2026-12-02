@@ -1,6 +1,6 @@
 'use client';
 
-import { Check, ClipboardList, Flag, Plus, Scale, Sparkles, Sun, Wrench } from 'lucide-react';
+import { Check, ClipboardList, Flag, Plus, Scale, Smartphone, Sparkles, Wrench } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { LoadMode } from '@cadence/contracts';
 import { api, isQueued, notifyDataChanged, runUndo, type WorkoutFinishedDto } from '../../lib/client/api';
@@ -11,9 +11,10 @@ import type { QuickAction } from '../../lib/client/quicklog';
 import { BARS, defaultBar, fromKg, PLATE_STEP, toKg, warmupRamp, type BarKind, type DraftSet } from '../../lib/client/training-math';
 import { formatVolume, useUnits, type LoadUnit } from '../../lib/client/units';
 import { useCoach } from '../coach/CoachProvider';
+import { IconBarbell, IconLiveBars, IconTrophyCrest } from '../ui/CadenceIcons';
 import { celebrate } from '../ui/Celebrate';
 import { useToast } from '../ui/Toast';
-import { cx, LoadError, Sheet, Skeleton, ViewTabs } from '../ui/kit';
+import { cx, LoadError, Meter, Sheet, Skeleton, ViewTabs } from '../ui/kit';
 import {
   completedWork,
   cueFor,
@@ -43,8 +44,9 @@ import {
 import { BulkSets, ExercisePicker, FinishPanel } from './LiveTools';
 import { planBadges, planDayMeta } from './plan';
 import { PlateLoader } from './PlateLoader';
-import { playRestChime, primeRestAudio, REST_AUTO_KEY, REST_MUTED_KEY, RestBar, RestPill, type RestState } from './RestTimer';
+import { REST_AUTO_KEY, REST_MUTED_KEY, RestAlert, RestBar, RestPill, type RestState } from './RestTimer';
 import { SessionLog, type EditingSet } from './SessionLog';
+import { acknowledgeSets } from './setFeedback';
 import { SetLogger, type LogRequest } from './SetLogger';
 
 const WAKE_LOCK_KEY = 'cadence.wake-lock.v1';
@@ -274,7 +276,6 @@ export function LiveSession({ sessionId, onFinished, onReopened }: { sessionId: 
   const restVisible = rest.endsAt !== null || restOpen;
 
   const startRest = (seconds: number) => {
-    if (!muted) primeRestAudio();
     setRest({ endsAt: Date.now() + seconds * 1000, totalS: seconds });
   };
   const chooseRest = (seconds: number) => {
@@ -289,13 +290,11 @@ export function LiveSession({ sessionId, onFinished, onReopened }: { sessionId: 
       else setPreset(next);
       return;
     }
-    if (!muted) primeRestAudio();
     const base = Math.max(Date.now(), rest.endsAt);
     const nextEnd = Math.max(Date.now() + 1000, base + delta * 1000);
     setRest({ endsAt: nextEnd, totalS: Math.max(rest.totalS + delta, Math.ceil((nextEnd - Date.now()) / 1000)) });
   };
   const toggleMute = () => {
-    if (muted) primeRestAudio();
     setMuted(!muted);
   };
 
@@ -366,6 +365,7 @@ export function LiveSession({ sessionId, onFinished, onReopened }: { sessionId: 
       const first = requests[0];
       const title = requests.length === 1 && first ? `${exercise.name} · ${draftLabel(first.draft)}` : `${exercise.name} · ${requests.length} sets`;
       if (isQueued(res)) {
+        acknowledgeSets(0);
         setQueued((n) => n + requests.length);
         toast.push({ title: 'Saved on this device', detail: `${title} — syncs when you reconnect`, tone: 'attn' });
       } else {
@@ -377,7 +377,7 @@ export function LiveSession({ sessionId, onFinished, onReopened }: { sessionId: 
           setFlash(new Set(prIds));
           window.setTimeout(() => setFlash(new Set()), 4200);
         }
-        if (e1rmPr) celebrate({ tone: 'gold', label: `New e1RM PR · ${e1rmPr.e1rm_kg !== null ? kgText(e1rmPr.e1rm_kg, unit) : exercise.name}` });
+        acknowledgeSets(prIds.length, e1rmPr?.e1rm_kg != null ? `${exercise.name} · e1RM ~${kgText(e1rmPr.e1rm_kg, unit)}` : exercise.name);
         const detail = [prIds.length > 0 ? `${prIds.length} personal record${prIds.length === 1 ? '' : 's'}` : null, restsAfter ? `rest ${fmtClock(length)} started` : null].filter(Boolean).join(' · ');
         toast.push({ title, detail: detail ? detail.charAt(0).toUpperCase() + detail.slice(1) : undefined, tone: 'ok', undo: res.undo ?? null });
         notifyDataChanged();
@@ -489,10 +489,12 @@ export function LiveSession({ sessionId, onFinished, onReopened }: { sessionId: 
   if (!data) return <LoadError error={session.error} what="this session" onRetry={session.reload} />;
 
   const title = data.title ?? data.cycle?.day_name ?? 'Workout';
-  const liveLabel = ['Live session', data.cycle?.cycle_number != null ? `Cycle ${data.cycle.cycle_number}` : null, data.cycle?.cycle_position ? `Day ${data.cycle.cycle_position}` : null].filter(Boolean).join(' · ');
+  const cycleLabel = [data.cycle?.cycle_number != null ? `Cycle ${data.cycle.cycle_number}` : null, data.cycle?.cycle_position ? `Day ${data.cycle.cycle_position}` : null].filter(Boolean).join(' · ');
   const summary = data.summary;
   const dayDeload = planDayMeta(data.plan).is_deload;
   const planDone = items.filter((it) => it.done >= it.plan.sets).length;
+  const plannedSets = items.reduce((sum, item) => sum + item.plan.sets, 0);
+  const finishedSets = items.reduce((sum, item) => sum + Math.min(item.done, item.plan.sets), 0);
 
   const nextIndex = items.findIndex((it, i) => i !== activeIndex && it.done < it.plan.sets);
   const nextItem = nextIndex >= 0 ? (items[nextIndex] ?? null) : null;
@@ -517,7 +519,7 @@ export function LiveSession({ sessionId, onFinished, onReopened }: { sessionId: 
       onReopened(sessionId);
     } : null;
     if (action === 'finish') {
-      celebrate({ tone: 'accent', label: 'Workout finished' });
+      celebrate({ tone: 'workout', label: 'Workout complete!' });
       const s = result.session.summary;
       toast.push({
         title: `${result.session.title ?? 'Workout'} finished`,
@@ -537,14 +539,17 @@ export function LiveSession({ sessionId, onFinished, onReopened }: { sessionId: 
       <RestAlert rest={rest} muted={muted} />
 
       {/* ── sticky session header: title, clock, totals, rest pill, keep awake, tools, Finish */}
-      <header className="sticky top-[calc(env(safe-area-inset-top)+3.5rem+1px)] z-20 -mx-4 border-b border-line bg-bg/95 px-4 backdrop-blur-md md:-mx-6 md:px-6 lg:-mx-10 lg:px-10">
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 py-2">
+      <header className="sticky top-[calc(env(safe-area-inset-top)+3.5rem+1px)] z-20 rounded-2xl border border-line-strong bg-elevated px-3 shadow-[var(--shadow-lip)] sm:px-5">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 py-3">
           <div className="min-w-0 flex-1 basis-[250px]">
             <p className="eyebrow flex items-center gap-1.5 !text-[10px]">
-              <span className={cx('h-1.5 w-1.5 shrink-0 rounded-full', live ? 'bg-ok' : 'bg-ink-3')} aria-hidden />
-              {live ? liveLabel : liveLabel.replace('Live session', 'Session')}
+              <span className={cx('inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5', live ? 'border-ok/30 bg-ok-soft/70 text-ok' : 'border-line bg-surface text-ink-2')}>
+                {live ? <IconLiveBars size={16} tone="ok" /> : <IconBarbell size={16} tone="ink" />}
+                {live ? 'Live session' : data.status}
+              </span>
+              {cycleLabel}
             </p>
-            <div className="mt-0.5 flex items-baseline justify-between gap-3">
+            <div className="mt-1.5 flex items-baseline justify-between gap-3">
               <h2 className="kin min-w-0 truncate text-[26px] leading-none text-ink">{title}</h2>
               <ElapsedClock startedAt={data.started_at} endedAt={data.ended_at} live={live} />
             </div>
@@ -555,7 +560,8 @@ export function LiveSession({ sessionId, onFinished, onReopened }: { sessionId: 
               {' · '}
               <span>{formatVolume(summary.volume_kg, units)}</span>
               {' · '}
-              <span className={cx(summary.pr_count > 0 && 'font-semibold text-gold')}>
+              <span className={cx(summary.pr_count > 0 && 'font-semibold text-gold-ink')}>
+                {summary.pr_count > 0 && <IconTrophyCrest size={14} className="mr-1 inline align-text-bottom" />}
                 {summary.pr_count} PR{summary.pr_count === 1 ? '' : 's'}
               </span>
             </p>
@@ -574,7 +580,7 @@ export function LiveSession({ sessionId, onFinished, onReopened }: { sessionId: 
                 title={keepAwake ? (wake.active ? 'The screen stays on while this session is live. Tap to allow sleep.' : 'Waiting for the screen lock. Tap to turn off.') : 'Keep the screen on between sets'}
                 onClick={() => setKeepAwake(!keepAwake)}
               >
-                <Sun size={14} aria-hidden />
+                <Smartphone size={14} aria-hidden />
                 <span className="hidden min-[430px]:inline">Keep awake</span>
               </button>
             ) : null}
@@ -636,7 +642,13 @@ export function LiveSession({ sessionId, onFinished, onReopened }: { sessionId: 
                   </span>
                 ) : null}
               </p>
-              <ul className="relative -mx-4 mt-2 flex gap-1.5 overflow-x-auto px-4 pb-1 @3xl/live:mx-0 @3xl/live:flex-wrap @3xl/live:overflow-visible @3xl/live:px-0">
+              {plannedSets > 0 && (
+                <div className="mt-2 flex items-center gap-3">
+                  <Meter value={finishedSets} max={plannedSets} height={5} tone="accent" label="Planned sets completed" />
+                  <span className="num shrink-0 text-xs text-ink-2">{finishedSets}/{plannedSets} sets</span>
+                </div>
+              )}
+              <ul className="relative -mx-4 mt-2 flex gap-1.5 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0 @3xl/live:flex-wrap @3xl/live:overflow-visible">
                 {items.map((it, i) => {
                   const complete = it.done >= it.plan.sets;
                   const active = i === activeIndex;
@@ -852,25 +864,6 @@ function ElapsedClock({ startedAt, endedAt, live }: { startedAt: string | null; 
       {elapsed === null ? '—' : fmtClock(elapsed)}
     </p>
   );
-}
-
-/** Chime and vibrate once when a rest countdown reaches zero. Renders nothing. */
-function RestAlert({ rest, muted }: { rest: RestState; muted: boolean }) {
-  const running = rest.endsAt !== null;
-  const now = useNow(250, running);
-  const done = rest.endsAt !== null && now >= rest.endsAt;
-  const fired = useRef<number | null>(null);
-  useEffect(() => {
-    if (!done || rest.endsAt === null || fired.current === rest.endsAt) return;
-    fired.current = rest.endsAt;
-    try {
-      navigator.vibrate?.([120, 60, 120]);
-    } catch {
-      /* vibration is optional */
-    }
-    if (!muted) playRestChime();
-  }, [done, rest.endsAt, muted]);
-  return null;
 }
 
 /** Plate calculator, bulk entry and the optional AI quick-log: one quiet menu, opened on demand. */

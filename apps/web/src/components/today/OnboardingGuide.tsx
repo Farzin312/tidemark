@@ -35,6 +35,8 @@ import {
 } from '../settings/coach-profile';
 import { Pills } from '../settings/CoachProfile';
 import { useInstallPrompt } from '../settings/install';
+import { useCoach } from '../coach/CoachProvider';
+import { TideMascot } from '../mascot/TideMascot';
 import { IconCoach } from '../ui/CadenceIcons';
 import { Num } from '../ui/Num';
 import { cx, Field, InlineError, Segmented } from '../ui/kit';
@@ -136,6 +138,7 @@ function convertDraft(draft: Draft, toImperial: boolean): Draft {
 
 function Guide({ settings, onSettings, onDone, className }: { settings: SettingsView; onSettings: (next: SettingsView) => void; onDone: () => void; className?: string }) {
   const toast = useToast();
+  const coach = useCoach();
   const goals = useApi('goals', (signal) => api.goals.overview(signal));
   const progress = useApi('progress:30', (signal) => api.progress.overview(30, signal));
   const [step, setStep] = useState<Step>(0);
@@ -370,6 +373,14 @@ function Guide({ settings, onSettings, onDone, className }: { settings: Settings
     }
   };
 
+  // The Coach route: it asks the same questions in conversation and proposes targets for approval. Nothing is
+  // written until the athlete approves a proposal, so the manual steps stay available alongside it.
+  const askCoach = () =>
+    coach.compose(
+      `Set up Tidemark for me. Ask me what you need (body stats, goal, training days and food preferences), one question at a time, then propose my daily energy and macro targets for me to approve. Start with: ${STEPS[step]?.title ?? 'body stats'}.`,
+      'nutritionist',
+    );
+
   const saveNow = async (patch: SettingsPatch, label: string) => {
     try {
       await patchSettings(patch);
@@ -381,18 +392,25 @@ function Guide({ settings, onSettings, onDone, className }: { settings: Settings
   };
 
   return (
-    <section aria-label="First-time setup" className={cx('@container/guide animate-enter border-y border-line py-5', className)}>
-      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+    <section aria-label="First-time setup" className={cx('@container/guide card animate-enter p-4 sm:p-6', className)}>
+      <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-3 sm:gap-x-5 @2xl/guide:grid-cols-[auto_minmax(0,1fr)_auto]">
+        <TideMascot stage="rookie" mood="encouraging" size={76} interactive ariaLabel="Tide the otter, cheering you on" className="shrink-0" />
         <div className="min-w-0">
           <p className="eyebrow">
             Setup · <span className="num">{step + 1}</span> of <span className="num">{STEPS.length}</span>
           </p>
           <h2 className="mt-1 text-[19px] font-semibold tracking-[-0.02em] text-ink">{STEPS[step]?.title}</h2>
           <p className="mt-0.5 text-[12.5px] text-ink-3">{STEPS[step]?.note}</p>
+          <p className="mt-1.5 hidden text-[12.5px] font-medium text-ink-2 sm:block">Tide&apos;s got you. Fill it in yourself, or let the Coach ask the questions.</p>
         </div>
-        <button type="button" className="btn btn-quiet btn-sm" disabled={busy !== null} onClick={() => void close('skip')}>
-          {busy === 'skip' ? <Loader2 size={13} className="animate-spin" aria-hidden /> : null} Skip for now
-        </button>
+        <div className="col-span-2 flex flex-wrap items-center gap-2 @2xl/guide:col-span-1 @2xl/guide:justify-end">
+          <button type="button" className="btn btn-primary tactile min-w-0 flex-1 @2xl/guide:flex-none" disabled={busy !== null} onClick={askCoach}>
+            <IconCoach size={16} tone="ink" className="shrink-0" /> <span className="truncate">Let Coach set this up for me</span>
+          </button>
+          <button type="button" className="btn btn-quiet btn-sm" disabled={busy !== null} onClick={() => void close('skip')}>
+            {busy === 'skip' ? <Loader2 size={13} className="animate-spin" aria-hidden /> : null} Skip for now
+          </button>
+        </div>
       </div>
 
       <ol className="mt-3 flex gap-1.5" aria-label="Setup steps">
@@ -854,7 +872,7 @@ function Launch({ icon, title, where, href, chip, action, children }: { icon: Re
   return (
     <li className="flex min-w-0 flex-col border-t border-line py-4 first:border-t-0 @2xl/guide:border-l @2xl/guide:border-t-0 @2xl/guide:px-5 @2xl/guide:first:border-l-0 @2xl/guide:first:pl-0 @2xl/guide:last:pr-0">
       <p className="flex items-center gap-2 text-ink">
-        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-surface text-ink-2">{icon}</span>
+        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-surface text-ink-2">{icon}</span>
         <span className="min-w-0 text-[14px] font-semibold tracking-[-0.01em]">{title}</span>
         {chip ? <span className="chip chip-ok ml-auto shrink-0">{chip}</span> : null}
       </p>

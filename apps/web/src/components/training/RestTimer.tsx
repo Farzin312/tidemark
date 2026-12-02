@@ -1,7 +1,8 @@
 'use client';
 
 import { ChevronDown, Play, RotateCcw, SkipForward, Timer, Volume2, VolumeX } from 'lucide-react';
-import { useId } from 'react';
+import { useEffect, useId, useRef } from 'react';
+import { playSound } from '../../lib/client/sound';
 import { fmtClock } from '../../lib/client/format';
 import { useNow } from '../../lib/client/hooks';
 import { cx } from '../ui/kit';
@@ -16,70 +17,23 @@ export const REST_MUTED_KEY = 'cadence.rest-muted.v1';
 /** When on, logging a working set starts the rest countdown on its own. */
 export const REST_AUTO_KEY = 'cadence.rest-auto.v1';
 
-let sharedAudioCtx: AudioContext | null = null;
-
-function getAudioContext(): AudioContext | null {
-  if (typeof window === 'undefined') return null;
-  const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!Ctx) return null;
-  if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
-    sharedAudioCtx = new Ctx();
-  }
-  return sharedAudioCtx;
-}
-
-/** Unlock Web Audio inside a user gesture so the end-of-rest chime is not blocked by autoplay policies. */
-export function primeRestAudio(): void {
-  try {
-    const ctx = getAudioContext();
-    if (ctx && ctx.state === 'suspended') {
-      void ctx.resume().catch(() => undefined);
+/** Chime and vibrate once when a rest countdown reaches zero. Renders nothing. */
+export function RestAlert({ rest, muted }: { rest: RestState; muted: boolean }) {
+  const running = rest.endsAt !== null;
+  const now = useNow(250, running);
+  const done = rest.endsAt !== null && now >= rest.endsAt;
+  const fired = useRef<number | null>(null);
+  useEffect(() => {
+    if (!done || rest.endsAt === null || fired.current === rest.endsAt) return;
+    fired.current = rest.endsAt;
+    try {
+      navigator.vibrate?.([120, 60, 120]);
+    } catch {
+      /* vibration is optional */
     }
-  } catch {
-    /* Web Audio unavailable */
-  }
-}
-
-/** Synthesize a subtle two-tone sine/triangle bell chime when rest completes. */
-export function playRestChime(): void {
-  try {
-    const ctx = getAudioContext();
-    if (!ctx) return;
-    const trigger = () => {
-      try {
-        const now = ctx.currentTime;
-        const tones: { freq: number; delay: number; duration: number; type: OscillatorType; peak: number }[] = [
-          { freq: 659.25, delay: 0, duration: 0.34, type: 'triangle', peak: 0.14 },
-          { freq: 880, delay: 0.15, duration: 0.5, type: 'sine', peak: 0.12 },
-        ];
-        for (const t of tones) {
-          const osc = ctx.createOscillator();
-          const gain = ctx.createGain();
-          osc.type = t.type;
-          osc.frequency.setValueAtTime(t.freq, now + t.delay);
-          gain.gain.setValueAtTime(0.0001, now + t.delay);
-          gain.gain.exponentialRampToValueAtTime(t.peak, now + t.delay + 0.018);
-          gain.gain.exponentialRampToValueAtTime(0.0001, now + t.delay + t.duration);
-          osc.connect(gain);
-          gain.connect(ctx.destination);
-          osc.start(now + t.delay);
-          osc.stop(now + t.delay + t.duration + 0.02);
-        }
-      } catch {
-        /* ignore audio synthesis failures */
-      }
-    };
-    if (ctx.state === 'suspended') {
-      void ctx
-        .resume()
-        .then(trigger)
-        .catch(() => undefined);
-    } else {
-      trigger();
-    }
-  } catch {
-    /* Web Audio unavailable or blocked by autoplay policy */
-  }
+    if (!muted) playSound('streak');
+  }, [done, rest.endsAt, muted]);
+  return null;
 }
 
 export const REST_PRESETS = [60, 90, 120, 180] as const;
@@ -177,7 +131,7 @@ export function RestBar({
           aria-hidden
         />
       ) : null}
-      <div className="flex items-center justify-between gap-2 py-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 py-1.5">
         <p className="flex min-w-0 items-baseline gap-2" role="timer" aria-label={clock.running ? `Rest: ${fmtClock(clock.remaining)} remaining` : `Rest timer ready, ${fmtClock(preset)}`}>
           <span className={cx('eyebrow !text-[10px]', clock.done ? '!text-ok' : clock.running ? '!text-accent-ink' : undefined)}>{clock.done ? 'Go' : clock.running ? 'Rest' : 'Ready'}</span>
           <span className={cx('num kin text-[28px] leading-none', tone)}>{fmtClock(clock.remaining)}</span>
@@ -222,10 +176,7 @@ export function RestBar({
             data-tone="quiet"
             className="pill shrink-0"
             title="Start the countdown automatically after each working set"
-            onClick={() => {
-              if (!autoStart && !muted) primeRestAudio();
-              onAutoStart(!autoStart);
-            }}
+            onClick={() => onAutoStart(!autoStart)}
           >
             Auto-start {autoStart ? 'on' : 'off'}
           </button>

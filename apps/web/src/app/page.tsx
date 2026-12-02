@@ -3,7 +3,7 @@
 import { ArrowRight } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { api, notifyDataChanged, type TodayView } from '../lib/client/api';
 import { useDayRoute } from '../lib/client/calendar';
 import { addDays, fmt, fmtDate, greeting, localDate } from '../lib/client/format';
@@ -12,6 +12,7 @@ import { usePrefs } from '../lib/client/prefs';
 import { copyDay } from '../lib/client/repeat';
 import { energyValue, fluidLabel, fluidValue, useSharedSettings, useUnits } from '../lib/client/units';
 import { InboxRow, ReceiptRow } from '../components/activity/Receipts';
+import { TideCompanionCard } from '../components/gamification/TideCompanionCard';
 import { useCoach } from '../components/coach/CoachProvider';
 import { QuickLogBar } from '../components/coach/QuickLogBar';
 import { ShellToggle } from '../components/shell/ShellFrame';
@@ -25,15 +26,13 @@ import { OnboardingGuide } from '../components/today/OnboardingGuide';
 import { StreakStrip } from '../components/today/StreakStrip';
 import { TodayActions } from '../components/today/TodayActions';
 import { TrainingCard } from '../components/today/TrainingCard';
+import { IconFuelFlame, IconReceipts, IconScaleWave } from '../components/ui/CadenceIcons';
 import { Num, TotalNum } from '../components/ui/Num';
-import { EmptyState, LoadError, PageHeader, Skeleton, SkeletonRows, ViewTabs } from '../components/ui/kit';
+import { Card, cx, EmptyState, LoadError, PageHeader, Skeleton, SkeletonRows } from '../components/ui/kit';
 import { useToast } from '../components/ui/Toast';
 
 const LOGGED_KINDS = new Set(['meal_logged', 'meal_revised', 'weight_logged', 'measurement_logged', 'cardio_logged', 'sets_logged', 'workout_finished']);
 const WORKOUT_KINDS = new Set(['workout_finished', 'cardio_logged']);
-
-/** The three directed views under Today's horizon. One is open at a time. */
-type TodayTab = 'fuel' | 'body' | 'activity';
 
 export default function TodayPage() {
   const now = useNow(30_000);
@@ -44,7 +43,6 @@ export default function TodayPage() {
   const toast = useToast();
   const router = useRouter();
   const [repeating, setRepeating] = useState(false);
-  const [tab, setTab] = useState<TodayTab>('fuel');
 
   const dash = useApi(date ? `today:${date}` : null, (s) => api.today(date ?? '', s));
   const hydration = useApi(date ? `hydration:${date}` : null, (s) => api.hydration.get(date ?? '', s));
@@ -117,11 +115,14 @@ export default function TodayPage() {
 
   if (!date || !today) {
     return (
-      <div aria-busy="true">
+      <div aria-busy="true" className="@container/today">
         <Skeleton className="h-4 w-40" />
         <Skeleton className="mt-4 h-12 w-3/5" />
         <Skeleton className="mt-8 h-12 w-full !rounded-2xl" />
-        <Skeleton className="mt-6 h-80 w-full" />
+        <div className="mt-6 grid grid-cols-1 gap-4 sm:gap-5 @4xl/today:grid-cols-12">
+          <Skeleton className="h-80 w-full !rounded-[18px] @4xl/today:col-span-7" />
+          <Skeleton className="h-80 w-full !rounded-[18px] @4xl/today:col-span-5" />
+        </div>
       </div>
     );
   }
@@ -133,6 +134,10 @@ export default function TodayPage() {
   const pendingInbox = (inbox.data ?? []).filter((i) => i.status === 'pending' || i.status === 'delivered' || i.status === 'read');
   const more = 'link-target text-[12.5px] font-semibold text-ink-2 transition-colors hover:text-ink';
   const loggedMeals = view ? view.nutrition.meals.filter((m) => m.status === 'active').length : 0;
+  // Tide is on unless the athlete switched the mascot off (`ui.mascot_enabled`, default true). The companion
+  // needs the server's gamification summary; an older server simply omits it and the card stays away.
+  const mascotEnabled = settings.data?.preferences['ui.mascot_enabled'] !== false;
+  const companion = mascotEnabled ? (view?.gamification ?? null) : null;
   // The day itself has not answered yet: placeholders, never zeros or "not loaded".
   const dayLoading = view === null && !dash.error;
   const historyLoading = dayLoading || (feed.data === null && !feed.error);
@@ -146,13 +151,10 @@ export default function TodayPage() {
       <MomentumStrip days={momentum} today={today} selected={date} onPick={pick} loading={historyLoading} className={className} />
     );
   const waterStrip = <HydrationStrip key={date} date={date} hydration={hydration} />;
-  // The split used by the horizon and the views under it: content | hairline | content.
-  const split = 'grid gap-y-6 @3xl/today:grid-cols-[minmax(0,1.25fr)_1fr] @3xl/today:gap-x-8';
-  const splitAside = 'min-w-0 border-t border-line pt-6 @3xl/today:border-l @3xl/today:border-t-0 @3xl/today:pl-8 @3xl/today:pt-0';
 
   const warnings =
     view && view.warnings.length > 0 ? (
-      <ul className="mb-6 flex flex-wrap gap-1.5">
+      <ul className="mb-5 flex flex-wrap gap-1.5">
         {view.warnings.map((w, i) => (
           <li key={i} className="chip !h-auto !whitespace-normal !py-1" data-tip={w.code} data-tip-align="left">
             {w.message}
@@ -203,19 +205,19 @@ export default function TodayPage() {
 
       {isToday ? <OnboardingGuide className="mb-6" settings={settings} /> : null}
 
-      {/* Manual first: one tap each, no typing. On the wide Atelier canvas the Next-up slot already carries the
-          session's Start button, so this row drops its own there. */}
+      {/* Manual first: one tap each, no typing. In the Atelier bento the Training tile carries the session's own
+          Start button beside the fuel dial, so this row drops its copy once the grid goes wide. */}
       <TodayActions
         className="mb-3"
         date={date}
         hydration={hydration}
         training={view?.training ?? null}
         loading={dayLoading}
-        startClassName={shell === 'chronicle' ? undefined : '@3xl/today:hidden'}
+        startClassName={shell === 'chronicle' ? undefined : '@4xl/today:hidden'}
       />
 
       {/* The one "type or speak it" field on this page (the top-bar pill steps aside on Today). */}
-      <QuickLogBar context="today" date={date} className="mb-8" />
+      <QuickLogBar context="today" date={date} className="mb-6 sm:mb-8" />
 
       {shell === 'chronicle' ? (
         <>
@@ -230,8 +232,13 @@ export default function TodayPage() {
                 <SkeletonRows rows={5} />
               )}
             </div>
-            {/* Summary rail: hairline-separated bands beside the stream, never cards. */}
+            {/* Summary rail beside the stream: Tide first, then hairline-separated bands. */}
             <aside aria-label="Day summary" className="min-w-0 border-t border-line pt-6 @4xl/today:col-span-4 @4xl/today:border-l @4xl/today:border-t-0 @4xl/today:pl-8 @4xl/today:pt-0">
+              {companion ? (
+                <div className="mb-5">
+                  <TideCompanionCard summary={companion} compact />
+                </div>
+              ) : null}
               {consistency('pb-5')}
               <dl className="grid grid-cols-2 gap-x-4 gap-y-4 border-t border-line py-5">
                 <Ledger label="Eaten" loading={dayLoading}>
@@ -258,84 +265,93 @@ export default function TodayPage() {
         </>
       ) : (
         <>
-          {/* ── Hero horizon: fuel on the left, what is next on the right. Open canvas, one hairline between. */}
-          <section aria-label="Today at a glance" className={split}>
-            <div className="min-w-0">
+          {warnings}
+          {/* ── Bento: 12 columns on a wide canvas (1440px: companion across the top, fuel 7 | training + water 5,
+              body 7 | consistency 5, activity across). One column on a phone, in thumb order. */}
+          <div className="grid grid-cols-1 gap-4 sm:gap-5 @4xl/today:grid-cols-12">
+            {companion ? (
+              <div className="min-w-0 @4xl/today:col-span-12">
+                <TideCompanionCard summary={companion} />
+              </div>
+            ) : null}
+
+            <Tile
+              label="Fuel"
+              title="Fuel"
+              icon={<IconFuelFlame size={19} tone="coral" strokeWidth={1.8} />}
+              tone="coral"
+              aside={
+                <Link href={`/nutrition?date=${date}`} className={more}>
+                  Diary <ArrowRight size={13} aria-hidden />
+                </Link>
+              }
+              className="@4xl/today:col-span-7"
+            >
               {view ? (
-                <div className="grid items-center gap-x-8 gap-y-6 @md/today:grid-cols-[minmax(0,236px)_1fr] @3xl/today:grid-cols-1">
-                  <FuelDial nutrition={view.nutrition} size={264} />
-                  <MacroColumns nutrition={view.nutrition} />
-                </div>
+                <>
+                  <div className="grid items-center gap-x-6 gap-y-5 @lg/tile:grid-cols-[minmax(0,230px)_1fr]">
+                    <FuelDial nutrition={view.nutrition} size={252} />
+                    <MacroColumns nutrition={view.nutrition} />
+                  </div>
+                  <div className="mt-5 border-t border-line pt-4">
+                    <p className="eyebrow mb-3">By meal</p>
+                    <MealSlotBar meals={view.nutrition.meals} target={view.nutrition.targets?.energy_kcal ?? null} />
+                    {loggedMeals === 0 ? <p className="mt-3 text-[12.5px] text-ink-3">Nothing logged {isToday ? 'yet' : 'on this day'}. Use Log meal, bulk add, or type one above.</p> : null}
+                  </div>
+                </>
               ) : dash.error ? (
                 <LoadError error={dash.error} what="today's fuel" onRetry={dash.reload} />
               ) : (
-                <div className="grid items-center gap-x-8 gap-y-6 @md/today:grid-cols-[minmax(0,236px)_1fr] @3xl/today:grid-cols-1">
-                  <Skeleton className="mx-auto aspect-square w-full max-w-[236px] !rounded-full" />
+                <div className="grid items-center gap-x-6 gap-y-5 @lg/tile:grid-cols-[minmax(0,230px)_1fr]">
+                  <Skeleton className="mx-auto aspect-square w-full max-w-[230px] !rounded-full" />
                   <SkeletonRows rows={2} />
                 </div>
               )}
-            </div>
-            <div className={splitAside}>
-              <TrainingCard training={view?.training ?? null} overview={training} cardio={view?.cardio ?? null} cardioWeek={cardioWeek} date={date} />
-              {consistency('mt-5 border-t border-line pt-4')}
-            </div>
-          </section>
-
-          {/* ── Directed views: one open at a time */}
-          <ViewTabs
-            className="mt-9"
-            label="Today views"
-            value={tab}
-            onChange={setTab}
-            options={[
-              { value: 'fuel', label: 'Fuel & water' },
-              { value: 'body', label: 'Body & trend' },
-              { value: 'activity', label: 'Activity', badge: pendingInbox.length > 0 ? pendingInbox.length : undefined, badgeTone: 'attn' },
-            ]}
-          />
-
-          {tab === 'fuel' ? (
-            <div role="tabpanel" aria-label="Fuel and water" className="animate-enter pt-6">
-              {warnings}
-              <div className={split}>
-                <div className="min-w-0">
-                  <div className="mb-3 flex items-center justify-between gap-3">
-                    <p className="eyebrow">By meal</p>
-                    <Link href={`/nutrition?date=${date}`} className={more}>
-                      Diary <ArrowRight size={13} aria-hidden />
-                    </Link>
-                  </div>
-                  {view ? (
-                    <>
-                      <MealSlotBar meals={view.nutrition.meals} target={view.nutrition.targets?.energy_kcal ?? null} />
-                      {loggedMeals === 0 ? <p className="mt-3 text-[12.5px] text-ink-3">Nothing logged {isToday ? 'yet' : 'on this day'}. Use Log meal, bulk add, or type one above.</p> : null}
-                    </>
-                  ) : dash.error ? (
-                    <LoadError error={dash.error} what="meals" onRetry={dash.reload} compact />
-                  ) : (
-                    <SkeletonRows rows={2} />
-                  )}
-                </div>
-                <div className={splitAside}>{waterStrip}</div>
-              </div>
-              <div className="band mt-6 !pb-0">
+              <div className="mt-5 border-t border-line pt-4">
                 <FuelActions onBulkAdd={openBulk} onRepeat={() => void repeatYesterday()} repeating={repeating} />
               </div>
-            </div>
-          ) : null}
+            </Tile>
 
-          {tab === 'body' ? (
-            <div role="tabpanel" aria-label="Body and trend" className="animate-enter pt-6">
+            <div className="grid min-w-0 content-start gap-4 sm:gap-5 @4xl/today:col-span-5">
+              <Tile label="Training">
+                <TrainingCard training={view?.training ?? null} overview={training} cardio={view?.cardio ?? null} cardioWeek={cardioWeek} date={date} />
+              </Tile>
+              <Tile label="Water">{waterStrip}</Tile>
+            </div>
+
+            <Tile
+              label="Body and trend"
+              title="Body & trend"
+              icon={<IconScaleWave size={19} tone="cobalt" strokeWidth={1.8} />}
+              tone="cobalt"
+              className="@4xl/today:col-span-7"
+            >
               <BodyPulse body={view?.body ?? null} progress={progress} />
-            </div>
-          ) : null}
+            </Tile>
 
-          {tab === 'activity' ? (
-            <div role="tabpanel" aria-label="Activity" className="animate-enter pt-2">
+            <Tile label="Consistency" className="@4xl/today:col-span-5">
+              {consistency('')}
+            </Tile>
+
+            <Tile
+              label="Activity"
+              title="Activity"
+              icon={<IconReceipts size={19} tone="accent" strokeWidth={1.8} />}
+              tone="accent"
+              aside={
+                <span className="flex items-center gap-3">
+                  {pendingInbox.length > 0 ? (
+                    <span className="num rounded-md bg-coral-soft px-2 py-1 text-[11px] font-bold text-coral-ink">{pendingInbox.length} waiting</span>
+                  ) : null}
+                  <Link href="/activity" className={more}>
+                    All <ArrowRight size={13} aria-hidden />
+                  </Link>
+                </span>
+              }
+              className="@4xl/today:col-span-12"
+            >
               {inbox.error && !inbox.data ? (
-                <div className="pt-4">
-                  <LoadError error={inbox.error} what="the inbox" onRetry={inbox.reload} compact />
-                </div>
+                <LoadError error={inbox.error} what="the inbox" onRetry={inbox.reload} compact />
               ) : pendingInbox.length > 0 ? (
                 <ul className="border-b border-line [&>li:first-child]:border-t-0">
                   {pendingInbox.slice(0, 3).map((item) => (
@@ -354,18 +370,62 @@ export default function TodayPage() {
                   <EmptyState title="No activity yet">Logged actions appear here with quick Undo.</EmptyState>
                 )
               ) : dash.error ? null : (
-                <SkeletonRows rows={3} className="pt-4" />
+                <SkeletonRows rows={3} />
               )}
-              <div className="mt-2 border-t border-line pt-1">
-                <Link href="/activity" className={more}>
-                  All activity <ArrowRight size={13} aria-hidden />
-                </Link>
-              </div>
-            </div>
-          ) : null}
+            </Tile>
+          </div>
         </>
       )}
     </div>
+  );
+}
+
+const TILE_TONE: Record<'coral' | 'gold' | 'cobalt' | 'accent', string> = {
+  coral: 'border-coral/35 bg-coral-soft text-coral-ink',
+  gold: 'border-gold/40 bg-gold-soft text-gold-ink',
+  cobalt: 'border-cobalt/35 bg-cobalt-soft text-cobalt-ink',
+  accent: 'border-accent/35 bg-accent-soft text-accent-ink',
+};
+
+/**
+ * One bento tile: a flat tactile `Card` (elevated fill, hairline, 2px lip) with an optional header (a rounded
+ * semantic icon badge, the title and an aside link). It is a size container (`@container/tile`), so the content
+ * lays out by the tile's own width, not the window's.
+ */
+function Tile({
+  label,
+  title,
+  icon,
+  tone = 'accent',
+  aside,
+  className,
+  children,
+}: {
+  label: string;
+  title?: string;
+  icon?: ReactNode;
+  tone?: keyof typeof TILE_TONE;
+  aside?: ReactNode;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <Card padded={false} role="region" aria-label={label} className={cx('@container/tile min-w-0 p-4 sm:p-5', className)}>
+      {title ? (
+        <header className="mb-4 flex items-center justify-between gap-3">
+          <h2 className="flex min-w-0 items-center gap-2.5 text-[15px] font-semibold tracking-[-0.01em] text-ink">
+            {icon ? (
+              <span aria-hidden className={cx('grid h-8 w-8 shrink-0 place-items-center rounded-lg border', TILE_TONE[tone])}>
+                {icon}
+              </span>
+            ) : null}
+            <span className="truncate">{title}</span>
+          </h2>
+          {aside ? <div className="flex shrink-0 items-center">{aside}</div> : null}
+        </header>
+      ) : null}
+      {children}
+    </Card>
   );
 }
 

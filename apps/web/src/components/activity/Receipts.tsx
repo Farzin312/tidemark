@@ -1,10 +1,13 @@
 'use client';
 
-import { Bot, Check, ChevronDown, Clock, Hand, Loader2, Plug, Server, ShieldAlert, Undo2, X } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, Clock, Info, Loader2, ShieldAlert, ShieldCheck, Undo2, X } from 'lucide-react';
 import { useState } from 'react';
 import type { ActivityItemDto, InboxItemDto } from '@cadence/contracts';
 import { api, notifyDataChanged } from '../../lib/client/api';
+import { playSound } from '../../lib/client/sound';
 import { fmtRelative, fmtTime, titleCase } from '../../lib/client/format';
+import { ChangeTable } from '../coach/Cards';
+import { IconManualHand, IconMcpPlug, IconSpark, IconSystemGear, type CadenceIcon, type IconTone } from '../ui/CadenceIcons';
 import { cx } from '../ui/kit';
 import { useToast } from '../ui/Toast';
 
@@ -31,19 +34,23 @@ export function ReceiptScopeFilter({ scope, onChange }: { scope: ReceiptScope; o
   );
 }
 
-const CHANNEL: Record<Channel, { label: string; icon: typeof Hand; cls: string }> = {
-  manual: { label: 'Manual', icon: Hand, cls: '' },
-  agent: { label: 'AI Coach', icon: Bot, cls: 'chip-accent' },
-  mcp: { label: 'MCP', icon: Plug, cls: 'chip-gold' },
-  system: { label: 'System', icon: Server, cls: 'chip-dashed' },
+/**
+ * Who wrote a receipt. Each channel has its own bespoke glyph and tone (never a coloured dot): a hand for
+ * manual, Tide's spark for the AI Coach, a plug for a connected MCP app, a gear for the system.
+ */
+export const CHANNEL_META: Record<Channel, { label: string; tip: string; icon: CadenceIcon; tone: IconTone; cls: string; bar: string }> = {
+  manual: { label: 'Manual', tip: 'Logged directly in the app', icon: IconManualHand, tone: 'ink', cls: '', bar: 'var(--ink-2)' },
+  agent: { label: 'AI Coach', tip: 'Written by Coach', icon: IconSpark, tone: 'accent', cls: 'chip-accent', bar: 'var(--accent)' },
+  mcp: { label: 'MCP', tip: 'Written by a connected app', icon: IconMcpPlug, tone: 'cobalt', cls: 'chip-cobalt', bar: 'var(--cobalt)' },
+  system: { label: 'System', tip: 'Scheduled or automatic', icon: IconSystemGear, tone: 'ink', cls: 'chip-dashed', bar: 'var(--line-strong)' },
 };
 
 /** Who did it. MCP client names are self-asserted, so they are always labelled as such. */
 export function ChannelBadge({ channel, client }: { channel: Channel; client?: string | null }) {
-  const c = CHANNEL[channel];
+  const c = CHANNEL_META[channel];
   return (
     <span className={cx('chip', c.cls)} data-tip={channel === 'mcp' && client ? `Connected app "${client}" (self-reported)` : `Written via ${c.label}`}>
-      <c.icon size={11} aria-hidden />
+      <c.icon size={12} tone={c.tone} />
       {c.label}
       {channel === 'mcp' && client ? <span className="max-w-[9ch] truncate font-medium">· {client}</span> : null}
     </span>
@@ -156,69 +163,138 @@ const CATEGORY_LABEL: Record<InboxItemDto['category'], string> = {
   suggestion: 'Suggestion',
 };
 
-/** Inbox item with quiet rationale metadata and Accept / Snooze / Dismiss actions. */
+type InboxAction = 'accept' | 'reject' | 'snooze' | 'dismiss';
+
+const DONE_LABEL: Record<InboxAction, string> = { accept: 'approved', reject: 'declined', snooze: 'snoozed', dismiss: 'dismissed' };
+
+/** A proposal the server can apply or reject from the Inbox (a goal proposal or a Tier-3 tool call). */
+function isDecision(item: InboxItemDto): boolean {
+  const type = (item.action as { type?: unknown } | null)?.type;
+  return item.category === 'proposal_pending' && (type === 'review_goal_proposal' || type === 'confirm_tool' || type === 'confirm_proposal');
+}
+
+/** `2450 → 2350 kcal` pairs quoted in a proposal's body, for a before/after when no structured diff is loaded. */
+export function arrowPairs(text: string | null): { before: string; after: string }[] {
+  if (!text) return [];
+  const pairs: { before: string; after: string }[] = [];
+  for (const m of text.matchAll(/(-?[\d.,]+)\s*(?:→|->)\s*(-?[\d.,]+)\s*([a-zA-Z%/]+)?/g)) {
+    const unit = m[3] ? ` ${m[3]}` : '';
+    pairs.push({ before: `${m[1]}${unit}`, after: `${m[2]}${unit}` });
+  }
+  return pairs;
+}
+
+/**
+ * An Inbox item. Proposals show a crystal-clear before → after (the goal comparison when the page loaded it,
+ * else the pairs quoted in the body), the explain-why note, and tactile Approve / Decline. Everything else keeps
+ * Accept / Snooze / Dismiss. `card` renders it as a tactile elevated card (the Activity Inbox).
+ */
 export function InboxRow({
   item,
   onActed,
   compact = false,
   highlighted = false,
+  card = false,
+  diff = null,
 }: {
   item: InboxItemDto;
-  onActed?: (id: string, action: 'accept' | 'snooze' | 'dismiss') => void;
+  onActed?: (id: string, action: InboxAction) => void;
   compact?: boolean;
-  /** Deep-linked target (`/activity?item=…`): a quiet accent rule on the left. */
+  /** Deep-linked target (`/activity?item=…`): an accent rule on the left. */
   highlighted?: boolean;
+  card?: boolean;
+  /** Structured comparison (`{ field: { current, proposed } }`) for a goal proposal. */
+  diff?: Record<string, unknown> | null;
 }) {
   const toast = useToast();
-  const [busy, setBusy] = useState<string | null>(null);
-  const [gone, setGone] = useState<string | null>(null);
+  const [busy, setBusy] = useState<InboxAction | null>(null);
+  const [gone, setGone] = useState<InboxAction | null>(null);
   const actionable = item.status !== 'acted' && item.status !== 'dismissed' && item.status !== 'expired';
+  const decision = isDecision(item);
+  const pairs = diff ? [] : arrowPairs(item.body);
 
-  const act = async (action: 'accept' | 'snooze' | 'dismiss') => {
+  const act = async (action: InboxAction) => {
     setBusy(action);
     try {
       await api.inbox.act(item.id, action);
+      playSound(action === 'accept' ? (decision ? 'goal' : 'log') : 'tap');
       setGone(action);
       onActed?.(item.id, action);
       notifyDataChanged();
-      toast.push({ title: action === 'accept' ? 'Accepted' : action === 'snooze' ? 'Snoozed' : 'Dismissed', detail: item.title, tone: 'ok' });
+      toast.push({ title: action === 'accept' ? (decision ? 'Approved' : 'Accepted') : action === 'reject' ? 'Declined' : action === 'snooze' ? 'Snoozed' : 'Dismissed', detail: item.title, tone: 'ok' });
     } catch (error) {
+      playSound('error');
       toast.fail('Nothing was changed', error);
     } finally {
       setBusy(null);
     }
   };
 
+  const frame = card
+    ? cx('card animate-enter', compact ? 'p-3.5' : 'p-4 sm:p-5', highlighted && '!border-accent')
+    : cx('hair', compact ? 'py-3' : 'py-4', highlighted && 'border-l-2 border-accent pl-3');
+
   if (gone) {
     return (
-      <li data-inbox-id={item.id} className={cx('hair flex items-center gap-2 py-3 text-[12.5px] text-ink-3', highlighted && 'border-l-2 border-accent pl-3')}>
-        <Check size={14} className="shrink-0 text-ok" aria-hidden /> <span className="truncate">{item.title}</span> — {gone === 'accept' ? 'accepted' : gone === 'snooze' ? 'snoozed' : 'dismissed'}
+      <li data-inbox-id={item.id} className={cx(frame, 'flex items-center gap-2 text-[12.5px] text-ink-3')}>
+        {gone === 'accept' ? <ShieldCheck size={15} className="shrink-0 text-ok" aria-hidden /> : <Check size={14} className="shrink-0 text-ink-3" aria-hidden />}
+        <span className="truncate">{item.title}</span> — {gone === 'accept' && !decision ? 'accepted' : DONE_LABEL[gone]}
       </li>
     );
   }
 
+  const btn = cx('btn btn-sm min-h-11 sm:min-h-9', card && 'sm:min-h-10');
   return (
-    <li data-inbox-id={item.id} aria-current={highlighted ? 'true' : undefined} className={cx('hair', compact ? 'py-3' : 'py-4', highlighted && 'border-l-2 border-accent pl-3')}>
+    <li data-inbox-id={item.id} aria-current={highlighted ? 'true' : undefined} className={frame}>
       <div className="flex flex-wrap items-center gap-2">
-        <span className={cx('chip', item.category === 'proposal_pending' ? 'chip-accent' : item.category === 'sync_conflict' ? 'chip-attn' : '')}>{CATEGORY_LABEL[item.category]}</span>
-        <p className="min-w-0 flex-1 break-words text-[14px] font-semibold text-ink">{item.title}</p>
+        <span className={cx('chip', item.category === 'proposal_pending' ? 'chip-accent' : item.category === 'sync_conflict' ? 'chip-attn' : '')}>
+          {decision ? <ShieldAlert size={11} aria-hidden /> : null}
+          {CATEGORY_LABEL[item.category]}
+        </span>
+        <p className={cx('min-w-0 flex-1 break-words font-semibold text-ink', card ? 'text-[15px] tracking-[-0.01em]' : 'text-[14px]')}>{item.title}</p>
         <span className="num text-[11px] text-ink-3">{fmtRelative(item.created_at)}</span>
       </div>
       {item.body ? <p className="mt-1 break-words text-[13px] leading-snug text-ink-2">{item.body}</p> : null}
+
+      {decision && diff ? <ChangeTable data={diff} /> : null}
+      {decision && pairs.length > 0 ? (
+        <ul className="mt-3 grid gap-1.5" aria-label="Proposed change">
+          {pairs.map((p, i) => (
+            <li key={i} className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2 text-[13px]">
+              <span className="eyebrow !text-ink-3">Before</span>
+              <span className="num text-ink-3 line-through decoration-line-strong">{p.before}</span>
+              <ArrowRight size={14} className="shrink-0 text-ink-3" aria-label="becomes" />
+              <span className="eyebrow !text-accent-ink">After</span>
+              <span className="num font-semibold text-ink">{p.after}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
       {item.explain_why ? (
-        <p className="mt-1.5 break-words border-l-2 border-line pl-2.5 text-[12px] leading-snug text-ink-3">{item.explain_why}</p>
+        <p className={cx('mt-2.5 flex items-start gap-2 break-words text-[12px] leading-snug text-ink-3', card ? 'rounded-lg bg-surface px-3 py-2' : 'border-l-2 border-line pl-2.5')}>
+          {card ? <Info size={13} className="mt-px shrink-0 text-ink-3" aria-hidden /> : null}
+          <span className="min-w-0">{item.explain_why}</span>
+        </p>
       ) : null}
       {actionable ? (
-        <div className="mt-2.5 flex flex-wrap gap-1.5">
-          <button type="button" className="btn btn-primary btn-sm min-h-11 sm:min-h-9" disabled={busy !== null} onClick={() => void act('accept')}>
-            {busy === 'accept' ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />} Accept
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          <button type="button" className={cx(btn, 'btn-primary')} disabled={busy !== null} onClick={() => void act('accept')}>
+            {busy === 'accept' ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />} {decision ? 'Approve' : 'Accept'}
           </button>
-          <button type="button" className="btn btn-sm min-h-11 sm:min-h-9" disabled={busy !== null} onClick={() => void act('snooze')}>
+          {decision ? (
+            <button type="button" className={btn} disabled={busy !== null} onClick={() => void act('reject')}>
+              {busy === 'reject' ? <Loader2 size={13} className="animate-spin" /> : <X size={13} />} Decline
+            </button>
+          ) : null}
+          <button type="button" className={cx(btn, decision && 'btn-quiet')} disabled={busy !== null} onClick={() => void act('snooze')}>
             {busy === 'snooze' ? <Loader2 size={13} className="animate-spin" /> : <Clock size={13} />} Snooze
           </button>
-          <button type="button" className="btn btn-quiet btn-sm min-h-11 sm:min-h-9" disabled={busy !== null} onClick={() => void act('dismiss')}>
-            {busy === 'dismiss' ? <Loader2 size={13} className="animate-spin" /> : <X size={13} />} Dismiss
-          </button>
+          {decision ? null : (
+            <button type="button" className={cx(btn, 'btn-quiet')} disabled={busy !== null} onClick={() => void act('dismiss')}>
+              {busy === 'dismiss' ? <Loader2 size={13} className="animate-spin" /> : <X size={13} />} Dismiss
+            </button>
+          )}
         </div>
       ) : (
         <p className="mt-2 text-[11.5px] text-ink-3">{titleCase(item.status)}</p>

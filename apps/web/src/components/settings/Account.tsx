@@ -99,7 +99,7 @@ export function AccountSecurity({
 
   return (
     <div>
-      <dl className="divide-y divide-line">
+      <dl className="divide-y divide-line rounded-xl border border-line bg-surface px-3.5">
         <Row label="Signed in as">
           <span className="inline-flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
             {username ? <span className="num font-semibold text-ink">@{username}</span> : null}

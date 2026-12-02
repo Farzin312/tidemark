@@ -354,7 +354,7 @@ export function SetLogger({
             return (
               <li key={s.id} className={cx('border-b border-line', flash.has(s.id) && 'animate-enter bg-gold/10')}>
                 <div className={GRID}>
-                  <span className="num flex h-7 w-7 items-center justify-center rounded-full border border-ok/50 text-[12px] font-semibold text-ok" title={TYPE_LABEL[s.set_type] ?? s.set_type}>
+                  <span className="num flex h-7 w-7 items-center justify-center rounded-md border border-ok/40 bg-ok-soft/70 text-[12px] font-semibold text-ok" title={TYPE_LABEL[s.set_type] ?? s.set_type}>
                     {tag ?? i + 1}
                   </span>
                   <button
@@ -520,7 +520,7 @@ function PendingRow({
           onLog();
         }}
       >
-        <span className="num flex h-7 w-7 items-center justify-center rounded-full border border-line text-[12px] font-semibold text-ink-2" title={TYPE_LABEL[view.type]}>
+        <span className="num flex h-7 w-7 items-center justify-center rounded-md border border-line text-[12px] font-semibold text-ink-2" title={TYPE_LABEL[view.type]}>
           {tag ?? view.number}
         </span>
         {weighted ? (

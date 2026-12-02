@@ -15,6 +15,7 @@ import {
   type CalendarSummaryDto,
   type HydrationDayDto,
   type ConsentStatusDto,
+  type GamificationSummaryDto,
   type TodayDashboardDto,
   type VisionAnalyzeResultDto,
 } from '@cadence/contracts';
@@ -49,7 +50,8 @@ import { CommandInput, confirmCommand, ConfirmInput, runCommand } from './servic
 import { CORE_CODES } from './services/food-core';
 import {
   archiveCustomFood, createCustomFood, CustomFoodInput, CustomFoodPatchInput, deleteFoodAlias, foodDetail,
-  CustomFoodsQuery, FoodAliasInput, FoodSearchQuery, listCustomFoods, listFoodAliases, recentFoods, RecentFoodsQuery, searchFoods, updateCustomFood, upsertFoodAlias,
+  CustomFoodsQuery, FoodAliasInput, FoodSearchQuery, importExternalFood, ImportExternalFoodInput,
+  listCustomFoods, listFoodAliases, recentFoods, RecentFoodsQuery, searchFoods, updateCustomFood, upsertFoodAlias,
 } from './services/foods';
 import { getHydrationDay, HydrationInput, logHydration, type HydrationDay } from './services/hydration';
 import { createGoal, decideGoal, GoalCreateInput, GoalDecisionInput, getGoalOverview } from './services/goals';
@@ -83,6 +85,7 @@ import {
 import { installProgramPreset, InstallProgramPresetInput, listProgramPresets } from './services/programs';
 import { getProgressOverview, logMeasurement, MeasurementInput, voidMeasurement } from './services/progress';
 import { archiveRecipe, createRecipe, getRecipe, listRecipes, RecipeInput, RecipePatchInput, updateRecipe } from './services/recipes';
+import { getGamificationSummary } from './services/gamification';
 import { getToday } from './services/today';
 import { decideInvocation } from './services/tools';
 import { analyzeVision, VisionAnalyzeInput, type VisionProviderFactory } from './services/vision';
@@ -337,6 +340,11 @@ export class CadenceApi {
     return this.tx(userId, (tx, _c, now) => getToday(tx, now, d), true);
   }
 
+  /** Level/XP, Tide mascot, daily rings, monthly challenges and medals — derived on read (`GET /api/v1/gamification`). */
+  gamification(userId: string): Promise<GamificationSummaryDto> {
+    return this.tx(userId, (tx, _c, now) => getGamificationSummary(tx, now), true);
+  }
+
   nutritionDay(userId: string, q: QueryInput) {
     const date = one(q, 'date');
     return this.tx(
@@ -382,18 +390,34 @@ export class CadenceApi {
   }
 
   searchFoods(userId: string, q: QueryInput) {
+    const rawSources = q.sources;
+    const sources = Array.isArray(rawSources)
+      ? rawSources
+      : typeof rawSources === 'string' && rawSources.trim()
+        ? rawSources.split(',').map((s) => s.trim()).filter(Boolean)
+        : undefined;
+    const rawIncludeExt = one(q, 'include_external');
+    const include_external = rawIncludeExt === 'true' ? true : rawIncludeExt === 'false' ? false : undefined;
     const input = parseInput(FoodSearchQuery, {
       q: one(q, 'q') ?? one(q, 'query'),
       barcode: one(q, 'barcode'),
       preparation_state: one(q, 'preparation_state'),
       limit: one(q, 'limit'),
+      ...(sources?.length ? { sources } : {}),
+      meal_slot: one(q, 'meal_slot'),
+      ...(include_external !== undefined ? { include_external } : {}),
     });
     return searchFoods(this.c.deps, this.ctx(userId), input);
   }
 
   recentFoods(userId: string, q: QueryInput) {
-    const { limit } = parseInput(RecentFoodsQuery, { limit: one(q, 'limit') });
-    return this.tx(userId, (tx) => recentFoods(tx, limit), true);
+    const { limit, meal_slot } = parseInput(RecentFoodsQuery, { limit: one(q, 'limit'), meal_slot: one(q, 'meal_slot') });
+    return this.tx(userId, (tx, _ctx, now) => recentFoods(tx, limit, meal_slot, now), true);
+  }
+
+  importExternalFood(userId: string, raw: RawInput) {
+    const input = parseInput(ImportExternalFoodInput, raw);
+    return importExternalFood(this.c.deps, this.ctx(userId), input);
   }
 
   listCustomFoods(userId: string, q: QueryInput = {}) {

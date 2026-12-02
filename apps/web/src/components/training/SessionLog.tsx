@@ -56,7 +56,7 @@ export function SessionLog({
           <section key={`${block.block_index}-${block.exercise_id}`} className="min-w-0" aria-label={block.exercise_name}>
             <button
               type="button"
-              className={cx('flex min-h-[44px] w-full items-center justify-between gap-2 border-t py-1.5 text-left', active ? 'border-accent' : 'border-line')}
+              className={cx('flex min-h-[44px] w-full items-center justify-between gap-2 border-t py-1.5 text-left', active ? 'border-accent bg-accent-soft px-2' : 'border-line px-2')}
               aria-pressed={active}
               title={active ? 'This exercise is in the logger' : 'Log more sets of this exercise'}
               onClick={() => onSelect(block)}

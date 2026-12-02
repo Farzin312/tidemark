@@ -2,9 +2,9 @@
 
 import { useEffect, useState } from 'react';
 import { api } from '../../../lib/client/api';
-import { displayToKg } from '../../../lib/client/units';
+import { displayToKg, useUnits } from '../../../lib/client/units';
 import { useApi } from '../../../lib/client/hooks';
-import { IconSpark } from '../../../components/ui/CadenceIcons';
+import { IconGoals, IconSpark } from '../../../components/ui/CadenceIcons';
 import { useCoach } from '../../../components/coach/CoachProvider';
 import { ActiveGoals, Proposals } from '../../../components/goals/GoalCards';
 import { draftFromGoal, MacroBuilder, type MacroDraft } from '../../../components/goals/MacroBuilder';
@@ -24,6 +24,7 @@ export default function GoalsPage() {
     setHighlight(new URLSearchParams(window.location.search).get('proposal'));
   }, []);
 
+  const units = useUnits();
   const coach = useCoach();
   const data = goals.data;
   const weight = progress.data?.weight ?? null;
@@ -34,14 +35,15 @@ export default function GoalsPage() {
   const draft = edited ?? draftFromGoal(nutrition, weightKg);
 
   return (
-    <div>
+    <div className="@container/goals">
       <PageHeader
         title="Goals"
+        art={<IconGoals size={46} tone="gold" />}
         lede="Weight pace, daily macros, and pending Coach proposals."
-        actions={<button type="button" className="btn btn-sm rounded-full" onClick={() => coach.compose('Propose an adjustment to my goals.', 'tdee')}><IconSpark size={14} /> Propose adjustment</button>}
+        actions={<button type="button" className="btn btn-sm tactile" onClick={() => coach.compose('Propose an adjustment to my goals.', 'tdee')}><IconSpark size={14} /> Propose adjustment</button>}
       />
 
-      {goals.initial ? (
+      {goals.initial || !units.ready ? (
         <div className="space-y-6">
           <Skeleton className="h-[320px] w-full rounded-3xl" />
           <SkeletonRows rows={4} />
@@ -80,8 +82,11 @@ export default function GoalsPage() {
                 <SectionHead title="Pace & projected weight" />
                 {progress.initial ? (
                   <Skeleton className="h-[320px] w-full rounded-3xl" />
+                ) : progress.error && !progress.data ? (
+                  <LoadError error={progress.error} what="your weight trend" onRetry={progress.reload} />
                 ) : (
                   <WeightCone
+                    key={weight?.trend.length ? 'with-trend' : 'empty'}
                     weight={weight}
                     tdeeKcal={progress.data?.tdee?.estimate_kcal ?? null}
                     active={body}

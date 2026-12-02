@@ -291,7 +291,7 @@ export function CoachComposer({ variant = 'drawer', className }: { variant?: 'dr
         ))}
       </MenuSurface>
 
-      <div className="relative rounded-2xl border border-line bg-surface/65 transition-all duration-200 focus-within:border-ink-3 focus-within:bg-bg focus-within:shadow-[0_2px_16px_-6px_rgb(0_0_0/0.08)]">
+      <div className="relative rounded-2xl border border-line bg-elevated shadow-[var(--shadow-lip)] transition-[border-color,box-shadow] duration-200 focus-within:border-accent focus-within:shadow-[0_2px_0_var(--accent-lip)]">
         {attachment.dragging ? (
           <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-2xl border border-dashed border-ink-3 bg-bg/92 text-[13px] font-medium text-ink-2" aria-hidden>
             Drop the photo to attach it
@@ -361,7 +361,7 @@ export function CoachComposer({ variant = 'drawer', className }: { variant?: 'dr
             disabled={!canSend}
             aria-label={photo ? 'Send photo' : 'Send'}
             title="Send (Enter)"
-            className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-accent text-on-accent transition-[background-color,color,transform] duration-150 active:scale-95 disabled:bg-line/80 disabled:text-ink-3 sm:h-9 sm:w-9"
+            className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-accent text-on-accent shadow-[0_2px_0_var(--accent-lip)] transition-[background-color,color,transform,box-shadow] duration-150 active:translate-y-px active:shadow-none disabled:bg-line/80 disabled:text-ink-3 disabled:shadow-none sm:h-9 sm:w-9"
           >
             {busy ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <ArrowUp size={17} strokeWidth={2.5} aria-hidden />}
           </button>

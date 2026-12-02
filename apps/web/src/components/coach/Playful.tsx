@@ -1,6 +1,6 @@
 'use client';
 
-import { ListPlus, Shuffle } from 'lucide-react';
+import { ChevronRight, ListPlus, Shuffle } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { api } from '../../lib/client/api';
 import { fmt, uuid } from '../../lib/client/format';
@@ -222,7 +222,7 @@ export function WeekRecap({ seed }: { seed: string }) {
           <ul className="mt-3 space-y-2">
             {lines.map((line, i) => (
               <li key={`${mood}-${i}`} className="animate-enter flex gap-2.5 text-[13.5px] leading-snug text-ink" style={{ animationDelay: `${i * 60}ms` }}>
-                <span className="mt-[7px] h-1 w-1 shrink-0 rounded-full bg-accent" aria-hidden />
+                <ChevronRight size={14} strokeWidth={2.2} className="mt-[3px] shrink-0 text-accent-ink" aria-hidden />
                 <span className="min-w-0">{line}</span>
               </li>
             ))}

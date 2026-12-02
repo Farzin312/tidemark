@@ -5,6 +5,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { addMonths, monthGrid, monthLabel, monthOf, shiftMonth, startOfWeek, weekdayHeaders, type DateMarker, type MarkersByDate } from '../../lib/client/calendar';
 import { addDays, fmtDate, localDate } from '../../lib/client/format';
 import { useMounted } from '../../lib/client/hooks';
+import { IconBarbell, IconFuelFlame, IconScaleWave } from '../ui/CadenceIcons';
 import { cx } from '../ui/kit';
 
 export type { DateMarker, MarkersByDate };
@@ -63,12 +64,12 @@ export function DateStepper({ date, onChange, today: todayProp, markersByDate, o
     };
   }, [open, close]);
 
-  const step = 'grid h-11 w-11 place-items-center rounded-full text-ink-2 transition-colors duration-150 hover:text-ink disabled:opacity-35 md:h-10 md:w-10';
+  const step = 'grid h-11 w-11 place-items-center text-ink-2 transition-colors duration-150 hover:text-ink disabled:opacity-35 md:h-10 md:w-10 rounded-full';
 
   return (
     <div className={cx('flex flex-wrap items-center gap-1.5', className)}>
       <div ref={wrapRef} className="relative">
-        <div className="flex h-11 items-center rounded-full border border-line bg-elevated md:h-10">
+        <div className="flex h-11 items-center border border-line bg-elevated md:h-10 rounded-full">
           <button type="button" className={step} aria-label="Previous day" onClick={() => onChange(addDays(date, -1))}>
             <ChevronLeft size={17} aria-hidden />
           </button>
@@ -268,7 +269,7 @@ function CalendarPopover({
                     aria-pressed={selected}
                     onClick={() => onPick(day)}
                     className={cx(
-                      'relative grid h-11 w-full max-w-11 md:h-10 md:w-10 place-items-center rounded-full text-[13px] transition-colors duration-150 disabled:cursor-default disabled:opacity-30',
+                      'relative grid h-11 w-full max-w-11 md:h-10 md:w-10 place-items-center rounded-full text-[13px] transition-colors duration-150 disabled:cursor-default disabled:opacity-50',
                       selected ? 'bg-ink font-semibold text-bg' : cx('hover:bg-surface', inMonth ? 'text-ink' : 'text-ink-3'),
                       isToday && !selected && 'font-semibold text-accent-ink ring-1 ring-inset ring-accent',
                     )}
@@ -286,13 +287,13 @@ function CalendarPopover({
       <div className="mt-2 flex items-center justify-between gap-2 border-t border-line pt-2">
         <ul className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10.5px] text-ink-3" aria-label="Legend">
           <li className="flex items-center gap-1">
-            <span className="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden /> Fuel
+            <IconFuelFlame size={12} tone="coral" strokeWidth={2} className="shrink-0 text-coral-ink" /> Fuel
           </li>
           <li className="flex items-center gap-1">
-            <span className="h-1.5 w-1.5 rounded-full bg-gold" aria-hidden /> Training
+            <IconBarbell size={12} tone="gold" strokeWidth={2} className="shrink-0 text-gold-ink" /> Training
           </li>
           <li className="flex items-center gap-1">
-            <span className="h-1.5 w-1.5 rounded-full bg-cobalt" aria-hidden /> Weigh-in
+            <IconScaleWave size={12} tone="cobalt" strokeWidth={2} className="shrink-0 text-cobalt-ink" /> Weigh-in
           </li>
         </ul>
         {date !== today ? (
@@ -321,19 +322,19 @@ function dayLabel(day: string, isToday: boolean, marker: DateMarker | undefined)
   return parts.join(', ');
 }
 
-/** Up to three dots under the day number: fuel, training, weigh-in. No dot means nothing was logged. */
+/** Up to three micro-bars under the day number: fuel, training, weigh-in. No bar means nothing was logged. */
 function MarkerDots({ marker, inverted }: { marker: DateMarker | undefined; inverted: boolean }) {
   if (!marker) return null;
   const fuel = (marker.meals ?? 0) > 0;
   const train = (marker.workouts ?? 0) + (marker.cardio ?? 0) > 0;
   const body = marker.weighed_in === true;
   if (!fuel && !train && !body) return null;
-  const dot = 'h-1 w-1 rounded-full';
+  const bar = 'h-[3px] w-2 rounded-[1px]';
   return (
-    <span className="pointer-events-none absolute inset-x-0 bottom-[5px] flex justify-center gap-[3px]" aria-hidden>
-      {fuel ? <span className={cx(dot, inverted ? 'bg-bg' : 'bg-accent')} /> : null}
-      {train ? <span className={cx(dot, inverted ? 'bg-bg' : 'bg-gold')} /> : null}
-      {body ? <span className={cx(dot, inverted ? 'bg-bg' : 'bg-cobalt')} /> : null}
+    <span className="pointer-events-none absolute inset-x-0 bottom-[5px] flex justify-center gap-[2px]" aria-hidden>
+      {fuel ? <span className={cx(bar, inverted ? 'bg-bg' : 'bg-coral')} /> : null}
+      {train ? <span className={cx(bar, inverted ? 'bg-bg' : 'bg-gold')} /> : null}
+      {body ? <span className={cx(bar, inverted ? 'bg-bg' : 'bg-cobalt')} /> : null}
     </span>
   );
 }

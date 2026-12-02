@@ -410,6 +410,8 @@ const KNOWN_PREFS: Record<string, z.ZodType> = {
   'ui.shell': z.enum(['atelier', 'chronicle']),
   'ui.theme': z.enum(['light', 'dark', 'system']),
   'ui.units': z.enum(['metric', 'imperial']),
+  'ui.sound_effects': z.boolean(),
+  'ui.mascot_enabled': z.boolean(),
   'units.fluid_unit': z.enum(['ml', 'fl oz']),
   'coach.default_mode': z.enum(COACH_MODES),
   'hydration.target_ml': HydrationTargetInput,
@@ -451,7 +453,17 @@ export const SettingsPatchInput = z.object({
   timezone: z.string().max(64).optional(),
   profile: ProfilePatch.optional(),
   preferences: z.record(z.string().regex(/^[a-z][a-z0-9_]{0,31}\.[a-z0-9_.]{1,64}$/), z.unknown()).optional(),
-  ui: z.object({ shell: z.enum(['atelier', 'chronicle']).optional(), theme: z.enum(['light', 'dark', 'system']).optional(), units: z.enum(['metric', 'imperial']).optional() }).optional(),
+  ui: z
+    .object({
+      shell: z.enum(['atelier', 'chronicle']).optional(),
+      theme: z.enum(['light', 'dark', 'system']).optional(),
+      units: z.enum(['metric', 'imperial']).optional(),
+      /** Celebration sounds for rings, medals and level-ups (UI-only). */
+      sound_effects: z.boolean().optional(),
+      /** Show the Tide mascot companion (UI-only). */
+      mascot_enabled: z.boolean().optional(),
+    })
+    .optional(),
   coach: z.object({ default_mode: z.enum(COACH_MODES).optional() }).optional(),
   /** Default model connection per purpose (`null` clears the user's default). */
   model_defaults: ModelDefaultsPatch.optional(),
@@ -528,6 +540,8 @@ export async function updateSettings(tx: UserTx, ctx: ActorContext, config: AppC
   if (input.ui?.shell) prefs['ui.shell'] = input.ui.shell;
   if (input.ui?.theme) prefs['ui.theme'] = input.ui.theme;
   if (input.ui?.units) prefs['ui.units'] = input.ui.units;
+  if (input.ui?.sound_effects !== undefined) prefs['ui.sound_effects'] = input.ui.sound_effects;
+  if (input.ui?.mascot_enabled !== undefined) prefs['ui.mascot_enabled'] = input.ui.mascot_enabled;
   if (input.coach?.default_mode) prefs['coach.default_mode'] = input.coach.default_mode;
 
   // ui.units mirrors the profile unit system (and its derived display units) so server-side formatting follows the UI.

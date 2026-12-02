@@ -81,7 +81,7 @@ export function SetEditor({
 
   return (
     <form
-      className="animate-enter mb-3 ml-1 mt-1.5 border-l-2 border-accent/60 pl-3"
+      className="animate-enter my-2 rounded-lg border-l-[3px] border-accent bg-surface px-3 py-3"
       aria-label={`Edit ${exerciseName} set`}
       onSubmit={(e) => {
         e.preventDefault();

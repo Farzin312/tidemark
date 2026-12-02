@@ -4,11 +4,14 @@ import { ENERGY_FLOOR_KCAL, type GoalDto } from '@cadence/contracts';
 import { Loader2 } from 'lucide-react';
 import { useState, type CSSProperties, type ReactNode } from 'react';
 import { api, notifyDataChanged } from '../../lib/client/api';
+import { playSound } from '../../lib/client/sound';
 import { useUnits, kcalToDisplay, displayToKcal, formatEnergy, kgToDisplay, weightDeltaUnit } from '../../lib/client/units';
 import { fmt, fmtTrim, signed, toNumber } from '../../lib/client/format';
 import { arcPath } from '../../lib/client/geometry';
 import { macroSplit } from '../../lib/client/goal-math';
 import type { QuickAction } from '../../lib/client/quicklog';
+import { IconSpark } from '../ui/CadenceIcons';
+import { useCoach } from '../coach/CoachProvider';
 import { AiPrefill } from '../coach/QuickLogBar';
 import { useToast } from '../ui/Toast';
 import { cx, InlineError } from '../ui/kit';
@@ -21,17 +24,34 @@ export interface MacroDraft {
 }
 
 const PARTS = [
-  { key: 'protein', label: 'Protein', color: 'var(--accent)', kcalPerG: 4 },
-  { key: 'carb', label: 'Carbs', color: 'var(--cobalt)', kcalPerG: 4 },
-  { key: 'fat', label: 'Fat', color: 'var(--amber)', kcalPerG: 9 },
+  { key: 'protein', label: 'Protein', color: 'var(--accent)', ink: 'text-accent-ink' },
+  { key: 'carb', label: 'Carbs', color: 'var(--coral)', ink: 'text-coral-ink' },
+  { key: 'fat', label: 'Fat', color: 'var(--gold)', ink: 'text-gold-ink' },
 ] as const;
 type PartKey = (typeof PARTS)[number]['key'];
 
 export function draftFromGoal(goal: GoalDto | null, weightKg: number | null): MacroDraft {
   const kcal = goal?.energy_kcal ?? 2300;
   const proteinG = goal?.protein_g ?? Math.round((weightKg ?? 75) * 1.8);
-  const fatPct = goal?.fat_g != null && kcal > 0 ? Math.min(45, Math.max(15, Math.round(((goal.fat_g * 9) / kcal) * 100))) : 28;
+  const fatPct = goal?.fat_g != null && kcal > 0 ? (goal.fat_g * 9 * 100) / kcal : 28;
   return { kcal, proteinG, fatPct, fiberG: goal?.fiber_g ?? null };
+}
+
+function splitForDraft(draft: MacroDraft, current: GoalDto | null, weightKg: number | null) {
+  const split = macroSplit(draft.kcal, draft.proteinG, draft.fatPct);
+  if (!current) return split;
+
+  const original = draftFromGoal(current, weightKg);
+  if (draft.kcal !== original.kcal || draft.proteinG !== original.proteinG || draft.fatPct !== original.fatPct) return split;
+
+  // Stored gram targets can differ from the calculated energy remainder.
+  return {
+    ...split,
+    proteinG: current.protein_g ?? split.proteinG,
+    fatG: current.fat_g ?? split.fatG,
+    carbG: current.carbohydrate_g ?? split.carbG,
+    carbKcal: current.carbohydrate_g == null ? split.carbKcal : current.carbohydrate_g * 4,
+  };
 }
 
 /**
@@ -43,14 +63,15 @@ export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: Mac
   const energy = (kcal: number) => kcalToDisplay(kcal, units.energy_unit);
   const proteinUnit = weightDeltaUnit(units);
   const massFactor = kgToDisplay(1, proteinUnit);
+  const coach = useCoach();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [hover, setHover] = useState<PartKey | null>(null);
   const [kcalText, setKcalText] = useState<string | null>(null);
 
-  const split = macroSplit(draft.kcal, draft.proteinG, draft.fatPct);
-  const belowFloor = draft.kcal <= ENERGY_FLOOR_KCAL;
+  const split = splitForDraft(draft, current, weightKg);
+  const belowFloor = Math.round(draft.kcal) <= ENERGY_FLOOR_KCAL;
   const veryLow = !belowFloor && draft.kcal <= 1200;
   const perKg = weightKg ? draft.proteinG / weightKg : null;
   const grams: Record<PartKey, number> = { protein: split.proteinG, carb: split.carbG, fat: split.fatG };
@@ -71,6 +92,7 @@ export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: Mac
         fat_g: split.fatG,
         ...(draft.fiberG !== null ? { fiber_g: draft.fiberG } : {}),
       });
+      playSound('goal');
       notifyDataChanged();
       toast.push({
         title: `Daily targets set · ${formatEnergy(draft.kcal, units)}`,
@@ -91,7 +113,7 @@ export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: Mac
     onDraft({
       kcal,
       proteinG: goal.values.protein_g ?? draft.proteinG,
-      fatPct: goal.values.fat_g != null && kcal > 0 ? Math.min(45, Math.max(15, Math.round(((goal.values.fat_g * 9) / kcal) * 100))) : draft.fatPct,
+      fatPct: goal.values.fat_g != null && kcal > 0 ? Math.min(45, Math.max(15, (goal.values.fat_g * 9 * 100) / kcal)) : draft.fatPct,
       fiberG: goal.values.fiber_g ?? draft.fiberG,
     });
     setKcalText(null);
@@ -109,17 +131,10 @@ export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: Mac
   });
 
   return (
-    <div className="grid gap-8 lg:grid-cols-12">
-      <div className="flex min-w-0 flex-col items-center lg:col-span-5">
-        <div
-          className="surface-luminous relative w-full max-w-[236px]"
-          style={
-            {
-              ['--glow' as string]: hover ? PARTS.find((p) => p.key === hover)?.color : 'var(--accent)',
-              ['--glow-inset' as string]: '-4%',
-            } as CSSProperties
-          }
-        >
+    <div className="grid items-start gap-4 @3xl/goals:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)]">
+      <div className="card flex min-w-0 flex-col items-center p-4 sm:p-5">
+        <h3 className="self-start text-lg font-semibold tracking-tight">Macro split</h3>
+        <div className="relative w-full max-w-[236px]">
           <svg
             viewBox="0 0 220 220"
             className="block h-auto w-full"
@@ -163,8 +178,8 @@ export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: Mac
               onPointerEnter={() => setHover(p.key)}
               onPointerLeave={() => setHover(null)}
             >
-              <span className="flex items-center justify-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.08em] text-ink-3">
-                <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: p.color }} /> {p.label}
+              <span className={cx('flex items-center justify-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.08em]', p.ink)}>
+                <span aria-hidden className="h-2.5 w-1.5 shrink-0 rounded-[2px]" style={{ background: p.color }} /> {p.label}
               </span>
               <span className="num mt-1 block text-[18px] font-semibold text-ink sm:text-[19px]">
                 {grams[p.key]}
@@ -185,7 +200,7 @@ export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: Mac
         ) : null}
       </div>
 
-      <div className="min-w-0 border-t border-line pt-6 lg:col-span-7 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
+      <div className="card min-w-0 p-4 sm:p-5">
         <div className="mb-4">
           <AiPrefill example={`Target ${Math.round(energy(2350))} ${units.energy_unit} & 180g protein`} onPlan={prefill} />
         </div>
@@ -210,19 +225,19 @@ export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: Mac
               <span className="text-[11.5px] text-ink-3">{units.energy_unit}</span>
             </span>
           }
-          min={energy(600)}
+          min={energy(ENERGY_FLOOR_KCAL)}
           max={energy(5000)}
           step={energy(25)}
-          value={energy(Math.min(5000, Math.max(600, draft.kcal)))}
+          value={energy(Math.min(5000, Math.max(ENERGY_FLOOR_KCAL, draft.kcal)))}
           onChange={(v) => {
             setKcalText(null);
             set({ kcal: displayToKcal(v, units.energy_unit) });
           }}
-          foot={[fmt(energy(600)), `min ${formatEnergy(ENERGY_FLOOR_KCAL, units)}`, fmt(energy(5000))]}
+          foot={[fmt(energy(ENERGY_FLOOR_KCAL)), `above ${formatEnergy(ENERGY_FLOOR_KCAL, units)}`, fmt(energy(5000))]}
         />
         {belowFloor ? (
           <p className="mt-1.5 rounded-lg border border-err/50 px-3 py-2 text-[12.5px] leading-snug text-err" role="alert">
-            Minimum energy target is {formatEnergy(ENERGY_FLOOR_KCAL, units)}.
+            Energy target must be above {formatEnergy(ENERGY_FLOOR_KCAL, units)}.
           </p>
         ) : veryLow ? (
           <p className="mt-1.5 text-[12px] text-attn">Very low daily energy target.</p>
@@ -250,13 +265,13 @@ export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: Mac
           label="Fat"
           readout={
             <span className="num text-[13px] text-ink">
-              {draft.fatPct}% · {split.fatG} g
+              {fmtTrim(draft.fatPct, 1)}% · {split.fatG} g
             </span>
           }
           min={15}
           max={45}
           step={1}
-          value={draft.fatPct}
+          value={Math.min(45, Math.max(15, draft.fatPct))}
           onChange={(v) => set({ fatPct: v })}
           foot={['15%', 'of energy', '45%']}
         />
@@ -283,7 +298,11 @@ export function MacroBuilder({ draft, onDraft, weightKg, current }: { draft: Mac
         ) : null}
 
         {error ? <InlineError error={error} /> : null}
-        <div className="mt-5 flex justify-end border-t border-line pt-4">
+        <div className="mt-5 flex flex-wrap items-center justify-end gap-2 border-t border-line pt-4">
+          <button type="button" className="btn btn-quiet btn-sm tactile w-full sm:w-auto" disabled={busy || belowFloor || split.over}
+            onClick={() => coach.compose(`Review my daily targets of ${formatEnergy(draft.kcal, units)}, ${split.proteinG} g protein, ${split.carbG} g carbs, and ${split.fatG} g fat${draft.fiberG === null ? '' : `, with ${draft.fiberG} g fiber`}. Show me the proposal for approval.`, 'nutritionist')}>
+            <IconSpark size={15} /> Ask Coach to review &amp; approve
+          </button>
           <button type="button" className="btn btn-primary tactile w-full sm:w-auto" disabled={busy || belowFloor || split.over} onClick={() => void save()}>
             {busy ? <Loader2 size={15} className="animate-spin" /> : null} Save daily targets
           </button>
@@ -320,7 +339,7 @@ function Slider({
         <span className="label !mb-0">{label}</span>
         {readout}
       </div>
-      <input className="range" type="range" aria-label={label} min={min} max={max} step={step} value={value} style={{ '--fill': `${((value - min) / (max - min)) * 100}%` } as CSSProperties} onChange={(e) => onChange(Number(e.target.value))} />
+      <input className="range min-h-11" type="range" aria-label={label} min={min} max={max} step={step} value={value} style={{ '--fill': `${((value - min) / (max - min)) * 100}%` } as CSSProperties} onChange={(e) => onChange(Number(e.target.value))} />
       <div className="flex justify-between text-[10.5px] text-ink-3">
         <span className="num">{foot[0]}</span>
         <span>{foot[1]}</span>

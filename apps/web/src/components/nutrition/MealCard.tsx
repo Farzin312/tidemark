@@ -7,6 +7,7 @@ import { api, notifyDataChanged, type FoodAliasDto, type FoodSearchResult, type 
 import { ESTIMATED_TIP, isEstimatedItem } from '../../lib/client/foods';
 import { fmt, fmtTime, SLOT_LABEL, toNumber } from '../../lib/client/format';
 import { mealsFromEntries } from '../../lib/client/repeat';
+import { playSound } from '../../lib/client/sound';
 import { macrosFor, type MacroLine } from '../../lib/client/staging';
 import { energyValue, useUnits } from '../../lib/client/units';
 import { ChannelBadge } from '../activity/Receipts';
@@ -25,7 +26,7 @@ function undoFrom(res: unknown): UndoRef | null {
 
 /**
  * Logged meal with inline, reversible edits. Every edit creates a new immutable revision server-side.
- * A quiet tonal block with hairline rows — no shadow, and nothing boxed inside it.
+ * A flat coastal-athletic tactile card with hairline item rows — solid tones, crisp swatches.
  *
  * Pass the day on screen (`date`) and the server's `today`: on any other day the header offers
  * "Copy to today", which re-logs the meal today with a fresh nutrient snapshot.
@@ -56,6 +57,7 @@ export function MealCard({ entry, date, today, aliases }: { entry: MealEntryDto;
     setBusy('learn');
     try {
       await api.foods.aliases.upsert({ alias: alias.alias_text, food_id: alias.food_id, default_grams: grams, default_preparation_state: alias.default_preparation_state });
+      playSound('log');
       notifyDataChanged();
       toast.push({ title: `“${alias.alias_text}” now defaults to ${fmt(grams)} g`, detail: 'Next time the shortcut logs this weight', tone: 'ok' });
       setLearn(null);
@@ -73,6 +75,7 @@ export function MealCard({ entry, date, today, aliases }: { entry: MealEntryDto;
     setBusy('copy');
     try {
       const res = await api.meals.bulk(meals);
+      playSound('log');
       notifyDataChanged();
       toast.push({
         title: `${entry.title ?? SLOT_LABEL[entry.meal_slot] ?? 'Meal'} copied to today`,
@@ -94,6 +97,7 @@ export function MealCard({ entry, date, today, aliases }: { entry: MealEntryDto;
       setLearn(null);
       const ref = undoFrom(res);
       const nextRev = entry.revision_number + 1;
+      playSound('log');
       notifyDataChanged();
       toast.push({
         title,
@@ -137,8 +141,8 @@ export function MealCard({ entry, date, today, aliases }: { entry: MealEntryDto;
   };
 
   return (
-    <article className="overflow-hidden rounded-xl border border-line/80 bg-elevated/70">
-      <header className="flex items-center gap-3 border-b border-line/70 py-2.5 pl-4 pr-2 sm:pl-5 sm:pr-3">
+    <article className="card overflow-hidden">
+      <header className="flex items-center gap-2.5 border-b border-line bg-surface/45 py-2.5 pl-4 pr-2 sm:gap-3 sm:pl-5 sm:pr-3">
         <div className="min-w-0 flex-1">
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="text-[15px] font-semibold tracking-[-0.01em] text-ink">{entry.title ?? SLOT_LABEL[entry.meal_slot] ?? 'Meal'}</span>
@@ -146,23 +150,30 @@ export function MealCard({ entry, date, today, aliases }: { entry: MealEntryDto;
             <ChannelBadge channel={entry.source_channel} />
             {entry.revision_number > 1 ? <span className="chip num" data-tip="Edited — earlier revisions are kept">Rev #{entry.revision_number}</span> : null}
           </p>
-          <p className="mt-1 text-[12px] text-ink-3 sm:hidden">
-            P <TotalNum totals={entry.totals} code="protein_g" decimals={0} /> · C <TotalNum totals={entry.totals} code="carbohydrate_g" decimals={0} /> · F{' '}
-            <TotalNum totals={entry.totals} code="fat_g" decimals={0} />
+          <p className="mt-1 flex flex-wrap items-center gap-x-2.5 text-[12px] text-ink-3 sm:hidden">
+            <span>
+              <span className="font-semibold text-accent-ink">P</span> <TotalNum totals={entry.totals} code="protein_g" decimals={0} />
+            </span>
+            <span>
+              <span className="font-semibold text-coral-ink">C</span> <TotalNum totals={entry.totals} code="carbohydrate_g" decimals={0} />
+            </span>
+            <span>
+              <span className="font-semibold text-gold-ink">F</span> <TotalNum totals={entry.totals} code="fat_g" decimals={0} />
+            </span>
           </p>
         </div>
         <p className="flex shrink-0 items-baseline gap-3 text-[12.5px] text-ink-2">
-          <span className="text-[17px] font-medium tracking-[-0.02em] text-ink">
+          <span className="text-[17px] font-semibold tracking-[-0.02em] text-ink">
             <TotalNum totals={entry.totals} code="energy_kcal" unit="kcal" />
           </span>
           <span className="hidden sm:inline">
-            P <TotalNum totals={entry.totals} code="protein_g" decimals={0} />
+            <span className="font-semibold text-accent-ink">P</span> <TotalNum totals={entry.totals} code="protein_g" decimals={0} />
           </span>
           <span className="hidden sm:inline">
-            C <TotalNum totals={entry.totals} code="carbohydrate_g" decimals={0} />
+            <span className="font-semibold text-coral-ink">C</span> <TotalNum totals={entry.totals} code="carbohydrate_g" decimals={0} />
           </span>
           <span className="hidden sm:inline">
-            F <TotalNum totals={entry.totals} code="fat_g" decimals={0} />
+            <span className="font-semibold text-gold-ink">F</span> <TotalNum totals={entry.totals} code="fat_g" decimals={0} />
           </span>
         </p>
         {canPreset ? (
@@ -189,13 +200,13 @@ export function MealCard({ entry, date, today, aliases }: { entry: MealEntryDto;
         </button>
       </header>
       {presetOpen ? <SavePreset entry={entry} defaultName={mealName} onDone={() => setPresetOpen(false)} /> : null}
-      <ul className="divide-y divide-line/70">
+      <ul className="divide-y divide-line">
         {entry.items.map((item) => (
           <ItemRow key={item.id} item={item} busy={busy} nextRevision={entry.revision_number + 1} onRevise={revise} onCorrected={onCorrected} single={entry.items.length === 1} />
         ))}
       </ul>
       {learn ? (
-        <div role="status" className="animate-enter flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line/70 py-2.5 pl-4 pr-2 sm:pl-5 sm:pr-3">
+        <div role="status" className="animate-enter flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line bg-accent-soft/50 py-2.5 pl-4 pr-2 sm:pl-5 sm:pr-3">
           <p className="min-w-0 flex-1 basis-[220px] text-[12.5px] text-ink-2">
             Update shortcut <span className="font-semibold text-ink">“{learn.alias.alias_text}”</span> default to <span className="num font-semibold text-ink">{fmt(learn.grams)} g</span>?
             {learn.alias.default_grams !== null ? (
@@ -238,6 +249,7 @@ function SavePreset({ entry, defaultName, onDone }: { entry: MealEntryDto; defau
     const input: RecipeInput = { name: name.trim(), servings: 1, yield_basis: 'sum_of_ingredients', ...(phrase ? { alias: phrase } : {}), ingredients };
     try {
       await api.recipes.create(input);
+      playSound('log');
       notifyDataChanged();
       toast.push({
         title: `Preset “${input.name}” saved`,
@@ -254,7 +266,7 @@ function SavePreset({ entry, defaultName, onDone }: { entry: MealEntryDto; defau
 
   return (
     <form
-      className="animate-enter flex flex-wrap items-end gap-x-3 gap-y-2 border-b border-line/70 py-3 pl-4 pr-2 sm:pl-5 sm:pr-3"
+      className="animate-enter flex flex-wrap items-end gap-x-3 gap-y-2 border-b border-line bg-surface/55 py-3 pl-4 pr-2 sm:pl-5 sm:pr-3"
       onSubmit={(e) => {
         e.preventDefault();
         void save();
@@ -355,17 +367,17 @@ function ItemRow({
             ) : null}
           </p>
           <p className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[12px] text-ink-3">
-            <span>
+            <span className="font-medium text-ink-2">
               <TotalNum totals={item.nutrients} code="energy_kcal" unit="kcal" />
             </span>
             <span>
-              P <TotalNum totals={item.nutrients} code="protein_g" decimals={1} />
+              <span className="font-semibold text-accent-ink">P</span> <TotalNum totals={item.nutrients} code="protein_g" decimals={1} />
             </span>
             <span>
-              C <TotalNum totals={item.nutrients} code="carbohydrate_g" decimals={1} />
+              <span className="font-semibold text-coral-ink">C</span> <TotalNum totals={item.nutrients} code="carbohydrate_g" decimals={1} />
             </span>
             <span>
-              F <TotalNum totals={item.nutrients} code="fat_g" decimals={1} />
+              <span className="font-semibold text-gold-ink">F</span> <TotalNum totals={item.nutrients} code="fat_g" decimals={1} />
             </span>
             {item.completeness_core_pct !== null && item.completeness_core_pct < 100 ? (
               <span className="num-frac !ml-0" data-tip="Share of core nutrients reported" data-tip-align="left" tabIndex={0}>
@@ -437,7 +449,7 @@ function ItemRow({
               Switch to {swap.target} · <span className="num">{fmt(item.grams)} g</span>
             </p>
             <button type="button" className="btn btn-quiet btn-icon btn-sm min-h-[44px] min-w-[44px] sm:min-h-[32px] sm:min-w-[32px]" aria-label="Close" onClick={() => setSwap(null)}>
-              <X size={14} />
+              <X size={14} aria-hidden />
             </button>
           </div>
           {swap.loading ? (
@@ -447,7 +459,7 @@ function ItemRow({
           ) : swap.options.length === 0 ? (
             <p className="mt-1.5 text-[12.5px] text-ink-3">No {swap.target} entry found.</p>
           ) : (
-            <ul className="mt-1.5 divide-y divide-line/70">
+            <ul className="mt-1.5 divide-y divide-line">
               {swap.options.map((opt) => {
                 const m = macrosFor(opt.per_100g as MacroLine, item.grams);
                 const delta = m.energy_kcal === null || energy.value === null ? null : m.energy_kcal - energy.value;

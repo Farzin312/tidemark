@@ -1,14 +1,18 @@
 'use client';
 
 import { Loader2 } from 'lucide-react';
-import { useId, useMemo, useState, type CSSProperties } from 'react';
+import { useMemo, useState, type CSSProperties } from 'react';
 import { api, notifyDataChanged, type ProgressOverviewDto } from '../../lib/client/api';
+import Link from 'next/link';
+import { playSound } from '../../lib/client/sound';
 import { useUnits, displayToKg, kgToDisplay, weightDeltaUnit, formatEnergy, kcalToDisplay } from '../../lib/client/units';
 import { fmtDate, fmtTrim, localDate, signed, toNumber } from '../../lib/client/format';
 import { bandPath, extent, linear, linePath, niceTicks } from '../../lib/client/geometry';
 import { dailyEnergyGap, projectCone } from '../../lib/client/goal-math';
 import type { QuickAction } from '../../lib/client/quicklog';
 import { pathLength, ScrubChart, useContainerWidth } from '../charts/Scrub';
+import { IconSpark } from '../ui/CadenceIcons';
+import { useCoach } from '../coach/CoachProvider';
 import { AiPrefill } from '../coach/QuickLogBar';
 import { Num } from '../ui/Num';
 import { useToast } from '../ui/Toast';
@@ -28,8 +32,8 @@ export function WeightCone({
   active: { target_weight_kg: number | null; target_rate_kg_per_week: number | null } | null;
   onUseEnergy: (kcal: number) => void;
 }) {
-  const gradId = useId();
   const [wrapRef, measuredW] = useContainerWidth<HTMLDivElement>(680);
+  const coach = useCoach();
   const toast = useToast();
   const latest = weight?.trend[weight.trend.length - 1] ?? null;
   const toKg = displayToKg(1, weight?.unit ?? 'kg');
@@ -57,7 +61,7 @@ export function WeightCone({
   if (start === null || !weight) {
     return (
       <EmptyState title="A weigh-in starts the projection">
-        Log a weigh-in above to project your weight pace.
+        Log a weigh-in on <Link href="/progress" className="link-target font-semibold text-accent-ink underline">Progress</Link> to project your weight pace.
       </EmptyState>
     );
   }
@@ -77,6 +81,7 @@ export function WeightCone({
     setError(null);
     try {
       const res = await api.goals.activate({ kind: 'body_weight', target_weight_kg: target, target_rate_kg_per_week: Number(rate.toFixed(2)) });
+      playSound('goal');
       notifyDataChanged();
       toast.push({
         title: `Weight goal set · ${fmtTrim(display(target), 1)} ${unit}`,
@@ -118,8 +123,9 @@ export function WeightCone({
   const targetLabelY = targetY - 7 < pad.t + 12 ? Math.min(H - pad.b - 6, targetY + 14) : Math.max(pad.t + 12, targetY - 7);
 
   return (
-    <div className="grid gap-8 lg:grid-cols-12">
-      <div className="min-w-0 lg:col-span-8">
+    <div className="grid items-start gap-4 @3xl/goals:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+      <div className="card min-w-0 p-4 sm:p-5">
+        <h3 className="mb-2 text-lg font-semibold tracking-tight text-ink">Weight projection</h3>
         <div ref={wrapRef} className="w-full">
           {cone && target !== null && !targetBad ? (
             <ScrubChart
@@ -150,12 +156,6 @@ export function WeightCone({
                 const at = activeIdx !== null ? pts[activeIdx] : undefined;
                 return (
                   <>
-                    <defs>
-                      <linearGradient id={gradId} x1="0" y1="0" x2="1" y2="0">
-                        <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.22" />
-                        <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.08" />
-                      </linearGradient>
-                    </defs>
                     {ticks.map((t) => (
                       <g key={t}>
                         <line x1={pad.l} x2={W - pad.r} y1={y(t)} y2={y(t)} stroke="var(--line)" strokeDasharray="2 6" />
@@ -176,7 +176,7 @@ export function WeightCone({
                     <text x={W - pad.r} y={targetLabelY} textAnchor="end" fontSize={11} fontWeight={700} fontFamily="var(--font-sans)" className="tabular-nums" fill="var(--ok)">
                       TARGET {fmtTrim(display(target), 1)} {unit}
                     </text>
-                    <path d={bandPath(pts.map((p) => ({ x: x(p.week), y: y(p.hi) })), pts.map((p) => ({ x: x(p.week), y: y(p.lo) })))} fill={`url(#${gradId})`} />
+                    <path d={bandPath(pts.map((p) => ({ x: x(p.week), y: y(p.hi) })), pts.map((p) => ({ x: x(p.week), y: y(p.lo) })))} fill="var(--accent)" fillOpacity={0.12} />
                     {measured !== null ? (
                       <line x1={x(0)} y1={y(start)} x2={x(measuredClipWeek)} y2={y(start + measured * measuredClipWeek)} stroke="var(--cobalt)" strokeWidth={1.7} strokeDasharray="3 5" strokeLinecap="round" />
                     ) : null}
@@ -192,18 +192,14 @@ export function WeightCone({
                       strokeDashoffset={0}
                       style={{ ['--len' as string]: planLen } as CSSProperties}
                     />
-                    <circle cx={x(0)} cy={y(start)} r={4.5} fill="var(--bg)" stroke="var(--ink)" strokeWidth={2} />
+                    <rect x={x(0) - 4} y={y(start) - 4} width={8} height={8} rx={1} fill="var(--bg)" stroke="var(--ink)" strokeWidth={2} />
                     {cone.weeksToGoal !== null && cone.weeksToGoal <= horizon ? (
-                      <g>
-                        <circle cx={x(cone.weeksToGoal)} cy={targetY} r={10} fill="var(--ok)" opacity={0.2} />
-                        <circle cx={x(cone.weeksToGoal)} cy={targetY} r={5} fill="var(--ok)" stroke="var(--bg)" strokeWidth={2} />
-                      </g>
+                      <path d={`M ${x(cone.weeksToGoal)} ${targetY + 5} v -18 l 10 3 -10 4`} stroke="var(--ok)" fill="var(--ok)" strokeWidth={2} />
                     ) : null}
                     {at ? (
                       <g>
                         <line x1={x(at.week)} x2={x(at.week)} y1={pad.t} y2={H - pad.b} stroke="var(--ink)" opacity={0.35} />
-                        <circle cx={x(at.week)} cy={y(at.plan)} r={9} fill="var(--accent)" opacity={0.22} />
-                        <circle cx={x(at.week)} cy={y(at.plan)} r={4.5} fill="var(--accent)" stroke="var(--bg)" strokeWidth={2} />
+                        <rect x={x(at.week) - 4} y={y(at.plan) - 4} width={8} height={8} rx={1} fill="var(--accent)" stroke="var(--bg)" strokeWidth={2} />
                       </g>
                     ) : null}
                   </>
@@ -229,7 +225,7 @@ export function WeightCone({
         </ul>
       </div>
 
-      <div className="min-w-0 border-t border-line pt-6 lg:col-span-4 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
+      <div className="card min-w-0 p-4 sm:p-5">
         <div>
           <div className="mb-3">
             <AiPrefill example={rateUnit === 'lb' ? 'Goal weight 168 lb at 0.9 lb/week' : 'Goal weight 76 kg at 0.4 kg/week'} onPlan={prefill} />
@@ -255,7 +251,7 @@ export function WeightCone({
               </span>
             </span>
             <input
-              className="range"
+              className="range min-h-11"
               type="range"
               min={0.05}
               max={1}
@@ -303,6 +299,10 @@ export function WeightCone({
               Use ~{formatEnergy(suggested, units)} in targets
             </button>
           ) : null}
+          <button type="button" className="btn btn-quiet btn-sm tactile mt-3 w-full" disabled={busy || targetBad}
+            onClick={() => target !== null && coach.compose(`Review my weight goal of ${fmtTrim(display(target), 2)} ${unit} at ${signed(displayRate(rate), 2)} ${rateUnit}/week. Show me the proposal for approval.`, 'tdee')}>
+            <IconSpark size={15} /> Ask Coach to review &amp; approve
+          </button>
           {error ? <InlineError error={error} /> : null}
           <button type="button" className="btn btn-primary tactile mt-2 w-full" disabled={busy || targetBad} onClick={() => void save()}>
             {busy ? <Loader2 size={15} className="animate-spin" /> : null} Set weight goal

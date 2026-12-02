@@ -2,7 +2,7 @@
 
 import type { PlannedExerciseDto, WorkoutAdherenceDto } from '../../lib/client/api';
 import { plannedTitle } from '../../lib/client/programs';
-import { cx } from '../ui/kit';
+import { cx, Meter } from '../ui/kit';
 import { ADHERENCE_CHIP, ADHERENCE_LABEL } from './plan';
 
 /**
@@ -29,6 +29,7 @@ export function AdherenceSummary({ adherence, plan }: { adherence: WorkoutAdhere
           ) : null}
         </p>
       </div>
+      {pct !== null && <div className="mt-2"><Meter value={adherence.required_compliant_sets} max={adherence.required_prescribed_sets} tone="ok" label="Required sets on target" /></div>}
       {adherence.movements.length > 0 ? (
         <ol className="mt-2 divide-y divide-line border-y border-line">
           {adherence.movements.map((m) => {

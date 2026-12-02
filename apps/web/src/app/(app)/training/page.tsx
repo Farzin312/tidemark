@@ -7,6 +7,7 @@ import { api, notifyDataChanged, type WorkoutFinishedDto } from '../../../lib/cl
 import { useApi } from '../../../lib/client/hooks';
 import { MUSCLE_LABEL, type Muscle } from '../../../lib/client/muscles';
 import { QuickLogBar } from '../../../components/coach/QuickLogBar';
+import { TideAvatar } from '../../../components/mascot/TideMascot';
 import { LiveSession } from '../../../components/training/LiveSession';
 import { ProgramsHub } from '../../../components/training/ProgramsHub';
 import { MuscleSection, RecentSessions, StartCard, TrophyShelf } from '../../../components/training/Sections';
@@ -50,7 +51,7 @@ export default function TrainingPage() {
     const params = new URLSearchParams(window.location.search);
     if (params.get('session') === 'active') {
       autoStarted.current = true;
-      hudRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      hudRef.current?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' });
       return;
     }
     if (params.get('start') !== '1') return;
@@ -81,7 +82,7 @@ export default function TrainingPage() {
           <PageHeader
             eyebrow="Strength"
             title="Training"
-            lede="Live session console, programs, muscle volume, and records."
+            art={<TideAvatar mood="training" size={54} />}
             actions={
               data ? (
                 <p className="text-[12.5px] text-ink-2">

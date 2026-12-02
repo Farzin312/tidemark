@@ -4,15 +4,15 @@
  * food detail (FoodDetailDto) and custom-food creation.
  */
 import { z } from 'zod/v4';
-import { CustomFoodInput, CustomFoodPatchInput, FoodAliasInput } from '@cadence/contracts';
-import type { FoodDetailDto, FoodPortionDto, FoodSearchResult as FoodSearchResultS, PrepState, Warning } from '@cadence/contracts';
+import { CustomFoodInput, CustomFoodPatchInput, FoodAliasInput, MealSlot as MealSlotSchema } from '@cadence/contracts';
+import type { FoodDetailDto, FoodPortionDto, FoodSearchResult as FoodSearchResultS, MealSlot, PrepState, Warning } from '@cadence/contracts';
 import { energyCrossCheck, NUTRIENT_REGISTRY, type NutrientCode } from '@cadence/domain';
 import type { SystemTx, UserTx } from '@cadence/db';
 import { offCacheExpiry, FoodSourceError, USDA_ATTRIBUTION, type NormalizedFood } from '@cadence/food-sources';
 import type { ActorContext, AppDeps } from '../core';
 import { audit, uuidv7 } from '../core';
 import { Errors } from '../errors';
-import { round } from '../util/num';
+import { round, toNum } from '../util/num';
 import {
   CORE_CODES,
   CORE_UNITS,
@@ -49,10 +49,18 @@ export interface MatchInfo {
   substitute_reason?: string;
 }
 
+export interface FoodSearchHistoryMeta {
+  use_count: number;
+  last_logged_at: string;
+  last_grams: number | null;
+  typical_grams: number | null;
+}
+
 export type FoodSearchHit = FoodSearchResultT & {
   recipe_id: string | null;
   is_owned_by_user: boolean;
   default_portion_grams: number | null;
+  history?: FoodSearchHistoryMeta | null;
   match_quality?: MatchInfo['match_quality'];
   missing_brand_or_product?: boolean;
   substitute_reason?: string;
@@ -84,15 +92,59 @@ interface ScoredRow {
   score: number;
   ts: boolean;
   uses: number;
+  uses_7d: number;
+  uses_30d: number;
+  slot_uses: number;
+  last_logged_at: Date | null;
+  last_grams: string | number | null;
+  median_grams: string | number | null;
   preparation_state: string;
   kind: string;
 }
 
-// ─────────────────────────────────────────── query analysis (head noun vs qualifiers)
+// ─────────────────────────────────────────── query analysis, spelling, typos & history scoring
 
 const FALLBACK_STOP_WORDS = new Set([
   'a', 'an', 'and', 'are', 'for', 'from', 'my', 'of', 'pct', 'plus', 'some', 'the', 'usual', 'with', 'w', 'in', 'on', 'or', 'n',
 ]);
+
+/** Measurement unit words stripped only when preceded by a bare quantity number (`2 cups`, `150 grams`), never standalone. */
+const QUERY_UNIT_WORDS = new Set([
+  'g', 'gram', 'grams', 'kg', 'kilogram', 'kilograms', 'oz', 'ounce', 'ounces', 'lb', 'lbs', 'pound', 'pounds',
+  'ml', 'milliliter', 'milliliters', 'l', 'liter', 'liters', 'cup', 'cups', 'tbsp', 'tablespoon', 'tablespoons',
+  'tsp', 'teaspoon', 'teaspoons', 'slice', 'slices', 'piece', 'pieces', 'serving', 'servings', 'scoop', 'scoops',
+  'can', 'cans', 'bottle', 'bottles', 'bar', 'bars', 'packet', 'packets', 'bag', 'bags', 'bowl', 'bowls', 'plate',
+]);
+
+const INLINE_QTY_UNIT_RE = /^\d+(?:\.\d+)?(?:g|grams?|kg|oz|lbs?|ml|l|cups?|tbsps?|tsps?|slices?|pieces?|servings?|scoops?)$/;
+
+const SHORTHAND_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
+  pb: ['peanut', 'butter'],
+  evoo: ['olive', 'oil'],
+  oj: ['orange', 'juice'],
+  avo: ['avocado'],
+  chx: ['chicken'],
+  chob: ['chobani'],
+};
+
+const CANONICAL_EQUIV: Readonly<Record<string, string>> = {
+  yoghurt: 'yogurt',
+  doughnut: 'donut',
+  omelette: 'omelet',
+  chilli: 'chili',
+  cacao: 'cocoa',
+  courgette: 'zucchini',
+  aubergine: 'eggplant',
+  coriander: 'cilantro',
+  prawn: 'shrimp',
+  garbanzo: 'chickpea',
+  oatmeal: 'oat',
+  loaves: 'loaf',
+  halves: 'half',
+  leaves: 'leaf',
+  knives: 'knife',
+  calves: 'calf',
+};
 
 /** Flavour / inclusion words: they describe a food but cannot by themselves stand in for a different food. */
 const FLAVOR_WORDS = new Set([
@@ -121,11 +173,37 @@ const QUALIFIER_WORDS = new Set([
 const DIET_NUTRIENT = new Set(['sugar', 'fat', 'calorie', 'calories', 'cal', 'carb', 'carbs', 'sodium', 'salt', 'lactose', 'gluten', 'caffeine']);
 const DIET_MODIFIER = new Set(['free', 'zero', 'no', 'low', 'reduced', 'less', 'lite', 'light']);
 
-function stem(token: string): string {
-  if (token.length > 4 && token.endsWith('ies')) return `${token.slice(0, -3)}y`;
-  if (token.length > 4 && /(?:ches|shes|sses|xes|oes)$/.test(token)) return token.slice(0, -2);
-  if (token.length > 3 && token.endsWith('s') && !token.endsWith('ss')) return token.slice(0, -1);
-  return token;
+export function stem(token: string): string {
+  const mapped = CANONICAL_EQUIV[token];
+  if (mapped) return mapped;
+  let base = token;
+  if (base.length > 4 && base.endsWith('ies')) base = `${base.slice(0, -3)}y`;
+  else if (base.length > 4 && /(?:ches|shes|sses|xes|oes)$/.test(base)) base = base.slice(0, -2);
+  else if (base.length > 3 && base.endsWith('s') && !base.endsWith('ss')) base = base.slice(0, -1);
+  return CANONICAL_EQUIV[base] ?? base;
+}
+
+/** Optimal string alignment (Damerau–Levenshtein) distance between two short tokens. */
+export function damerauLevenshtein(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (a === b) return 0;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const dp: number[][] = Array.from({ length: m + 1 }, () => Array<number>(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i]![0] = i;
+  for (let j = 0; j <= n; j++) dp[0]![j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let val = Math.min(dp[i - 1]![j]! + 1, dp[i]![j - 1]! + 1, dp[i - 1]![j - 1]! + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        val = Math.min(val, dp[i - 2]![j - 2]! + cost);
+      }
+      dp[i]![j] = val;
+    }
+  }
+  return dp[m]![n]!;
 }
 
 function bigramDice(a: string, b: string): number {
@@ -149,17 +227,44 @@ function bigramDice(a: string, b: string): number {
   return (2 * hits) / (ga.length + gb.length);
 }
 
-/** Token-level equivalence: same stem, a ≥4-char prefix (`croissant` ~ `croissants`), or a close typo (`chiken` ~ `chicken`). */
-function tokenMatches(q: string, c: string): boolean {
+/**
+ * Lexical token match strength in `[0, 1]`:
+ * - `1.0`: exact stem or culinary/spelling equivalent (`yoghurt` = `yogurt`, `oatmeal` = `oats`)
+ * - `0.78–0.92`: live-typing / morphological prefix (`chi` -> `chicken`, `croissant` ~ `croissants`)
+ * - `0.68–0.76`: guarded typo tolerance (`yogrt` -> `yogurt`, `egsg` -> `eggs`, zero false swaps on 4-char pairs)
+ * - `0`: no safe lexical match.
+ */
+export function tokenMatchStrength(q: string, c: string): number {
   const a = stem(q);
   const b = stem(c);
-  if (a === b) return true;
-  if (Math.min(a.length, b.length) >= 4 && (a.startsWith(b) || b.startsWith(a))) return true;
-  return Math.min(a.length, b.length) >= 5 && bigramDice(a, b) >= 0.7;
+  if (!a || !b) return 0;
+  if (a === b) return 1.0;
+  const minLen = Math.min(a.length, b.length);
+  if (a.length >= 3 && b.startsWith(a)) return round(Math.min(0.92, 0.72 + (a.length / b.length) * 0.2), 3);
+  if (minLen >= 4 && a.startsWith(b)) return round(Math.min(0.88, 0.7 + (b.length / a.length) * 0.18), 3);
+  if (a.length === 4 && b.length === 4) {
+    if ([...a].sort().join('') === [...b].sort().join('') && damerauLevenshtein(a, b) === 1) return 0.72;
+    return 0;
+  }
+  if (Math.max(a.length, b.length) >= 5 && minLen >= 4 && Math.abs(a.length - b.length) <= 1) {
+    if (damerauLevenshtein(a, b) === 1) return 0.74;
+  }
+  if (minLen >= 7 && Math.abs(a.length - b.length) <= 2 && a[0] === b[0] && damerauLevenshtein(a, b) <= 2) {
+    return 0.68;
+  }
+  if (minLen >= 5 && bigramDice(a, b) >= 0.7) return 0.7;
+  return 0;
+}
+
+/** Token-level equivalence helper used by match classification. */
+function tokenMatches(q: string, c: string): boolean {
+  return tokenMatchStrength(q, c) > 0;
 }
 
 export interface QueryAnalysis {
   normalized: string;
+  /** Stripped of quantities, prep words, stop words and expanded shorthands — ideal for DB recall & clean phrase matching. */
+  cleanQuery: string;
   /** Food words that identify what was eaten (no flavour, brand, diet, size, prep-state or stop words). */
   head: string[];
   /** Flavour / inclusion words. */
@@ -172,12 +277,31 @@ export interface QueryAnalysis {
 
 export function analyzeFoodQuery(text: string): QueryAnalysis {
   const normalized = normalizeFoodText(text);
-  const tokens = normalized.split(' ').filter(Boolean);
+  const rawTokens = normalized.split(' ').filter(Boolean);
+  const tokens: string[] = [];
+  for (let i = 0; i < rawTokens.length; i++) {
+    const t = rawTokens[i]!;
+    if (INLINE_QTY_UNIT_RE.test(t)) continue;
+    const prev = rawTokens[i - 1];
+    if (/^\d+(?:\.\d+)?$/.test(prev ?? '') && QUERY_UNIT_WORDS.has(t)) continue;
+    // Bare quantities are dropped, but a fat/percentage spec (`2%` → `2 pct`, `0%`) identifies the product and stays.
+    if (/^\d+(?:\.\d+)?$/.test(t) && rawTokens[i + 1] !== 'pct') continue;
+    const expanded = SHORTHAND_SYNONYMS[t];
+    if (expanded) tokens.push(...expanded);
+    else tokens.push(t);
+  }
   const head: string[] = [];
   const flavor: string[] = [];
   const qualifiers: string[] = [];
+  const cleanTokens: string[] = [];
   tokens.forEach((t, i) => {
-    if (FALLBACK_STOP_WORDS.has(t) || STATE_WORDS[t] || /^\d+(?:\.\d+)?$/.test(t)) return;
+    if (/^\d+(?:\.\d+)?$/.test(t)) {
+      // Percentage spec: kept in the clean phrase for recall/exact matching, not treated as a food word.
+      if (tokens[i + 1] === 'pct') cleanTokens.push(t, 'pct');
+      return;
+    }
+    if (FALLBACK_STOP_WORDS.has(t) || STATE_WORDS[t]) return;
+    cleanTokens.push(t);
     const prev = tokens[i - 1];
     const next = tokens[i + 1];
     if (DIET_NUTRIENT.has(t) && ((prev && DIET_MODIFIER.has(prev)) || (next && DIET_MODIFIER.has(next)))) {
@@ -192,6 +316,7 @@ export function analyzeFoodQuery(text: string): QueryAnalysis {
   const core = head.length ? head : flavor;
   return {
     normalized,
+    cleanQuery: cleanTokens.join(' '),
     head: [...new Set(core)],
     flavor: head.length ? [...new Set(flavor)] : [],
     qualifiers: [...new Set(qualifiers)],
@@ -213,7 +338,13 @@ export function classifyFoodMatch(query: QueryAnalysis, food: Pick<FoodRecord, '
   const cand = candidateTokens(food);
   const has = (t: string) => cand.some((c) => tokenMatches(t, c));
   const queryTokens = query.normalized.split(' ').filter(Boolean);
-  if (tokenSet(queryTokens) === tokenSet(cand) || tokenSet(queryTokens) === tokenSet(normalizeFoodText(food.name).split(' '))) {
+  const nameTokens = normalizeFoodText(food.name).split(' ').filter(Boolean);
+  const cleanTokens = query.cleanQuery ? query.cleanQuery.split(' ').filter(Boolean) : [];
+  if (
+    tokenSet(queryTokens) === tokenSet(cand) ||
+    tokenSet(queryTokens) === tokenSet(nameTokens) ||
+    (cleanTokens.length > 0 && (tokenSet(cleanTokens) === tokenSet(cand) || tokenSet(cleanTokens) === tokenSet(nameTokens)))
+  ) {
     return { match_quality: 'exact', missing_brand_or_product: false };
   }
   const missingQualifiers = query.qualifiers.filter((t) => !has(t));
@@ -257,6 +388,84 @@ const QUALITY_RANK: Record<MatchInfo['match_quality'], number> = { exact: 0, str
 /** Score ceilings keep non-strong matches below the automatic-resolution threshold (0.5). */
 const QUALITY_CEILING: Record<MatchInfo['match_quality'], number> = { exact: 1, strong: 1, generic_fallback: 0.44, ambiguous: 0.4 };
 
+export interface PersonalHistoryStats {
+  activeUses: number;
+  uses7d: number;
+  uses30d: number;
+  slotUses: number;
+  lastLoggedAt: Date | null;
+  lastGrams: number | null;
+  typicalGrams: number | null;
+}
+
+/**
+ * Computes a bounded personal-history ranking boost in `[0, 0.26]` from active (non-deleted) meal history:
+ * exponential recency decay (14-day half-life), logarithmic log count, 7d/30d habit weight, and meal-slot affinity.
+ * Future timestamps are clamped to 0 days ago. History never overrides `MatchQuality` safety ceilings.
+ */
+export function computePersonalHistoryBoost(
+  history: PersonalHistoryStats | null | undefined,
+  opts: { now?: Date; mealSlot?: MealSlot | null } = {},
+): number {
+  if (!history || history.activeUses <= 0) return 0;
+  const nowMs = (opts.now ?? new Date()).getTime();
+  const lastMs = history.lastLoggedAt ? history.lastLoggedAt.getTime() : nowMs;
+  const daysSince = Math.max(0, (nowMs - lastMs) / 86_400_000);
+  const recency = Math.exp(-Math.LN2 * (daysSince / 14));
+  const freq = Math.min(1, Math.log1p(history.activeUses) / Math.log1p(25));
+  const habit = Math.min(1, Math.log1p(Math.max(0, history.uses7d) * 2 + Math.max(0, history.uses30d) * 0.5) / Math.log1p(15));
+  const slotAffinity =
+    opts.mealSlot && history.slotUses > 0
+      ? Math.min(1, (history.slotUses / history.activeUses) * Math.min(1, history.slotUses / 2))
+      : 0;
+  return round(Math.min(0.26, 0.1 * recency + 0.08 * freq + 0.04 * habit + 0.04 * slotAffinity), 4);
+}
+
+/**
+ * Scores one candidate food in `[0, QUALITY_CEILING[match_quality]]` combining lexical match precision, phrase prefix
+ * alignment, conciseness, PG FTS/trigram similarity, prep-state match, personal history boost, ownership & data completeness.
+ */
+export function scoreFoodCandidate(params: {
+  analysis: QueryAnalysis;
+  food: Pick<FoodRecord, 'name' | 'brand' | 'kind' | 'preparationState' | 'verification' | 'completenessPct'>;
+  match: MatchInfo;
+  method?: RankedFoodMethod;
+  pgScore?: number;
+  pgTs?: boolean;
+  wantedPrepState?: PrepState | null;
+  history?: PersonalHistoryStats | null;
+  mealSlot?: MealSlot | null;
+  now?: Date;
+}): number {
+  const { analysis, food, match } = params;
+  const cand = candidateTokens(food);
+  const nameNorm = normalizeFoodText(food.name);
+  const queryTerms = [...analysis.head, ...analysis.flavor, ...analysis.qualifiers];
+  const lexical = queryTerms.length
+    ? queryTerms.reduce((sum, qt) => sum + Math.max(0, ...cand.map((ct) => tokenMatchStrength(qt, ct))), 0) / queryTerms.length
+    : 0.5;
+  const matchedCandCount = cand.filter((ct) => queryTerms.some((qt) => tokenMatches(qt, ct))).length;
+  const conciseness = matchedCandCount / Math.max(cand.length, 1);
+  const prefixBonus = analysis.cleanQuery && nameNorm.startsWith(analysis.cleanQuery) ? 0.08 : 0;
+  const pgSignal = Math.max(0, Math.min(1, (params.pgScore ?? 0) * 0.65 + (params.pgTs ? 0.35 : 0)));
+
+  let s = 0.42 * lexical + 0.16 * pgSignal + 0.12 * conciseness + prefixBonus;
+  const wanted = params.wantedPrepState ?? null;
+  if (wanted) {
+    const st = food.preparationState;
+    const prepOk = st === wanted || (wanted === 'raw' && st === 'dry') || (wanted === 'dry' && st === 'raw');
+    s += prepOk ? 0.14 : -0.2;
+  }
+  if (food.kind === 'recipe' || food.kind === 'user_custom') s += 0.03;
+  if (food.verification === 'authoritative' || food.verification === 'label_verified' || food.verification === 'user') s += 0.015;
+  if (food.completenessPct >= 80) s += 0.015;
+  s += computePersonalHistoryBoost(params.history, { now: params.now, mealSlot: params.mealSlot });
+
+  const ceiling = params.method === 'token_overlap' ? Math.min(0.44, QUALITY_CEILING[match.match_quality]) : QUALITY_CEILING[match.match_quality];
+  const floor = match.match_quality === 'exact' ? 0.9 : 0;
+  return round(Math.max(floor, Math.min(ceiling, s)), 3);
+}
+
 type RankedFoodMethod = 'fulltext' | 'trigram' | 'token_overlap';
 
 export interface RankedFood {
@@ -264,65 +473,113 @@ export interface RankedFood {
   score: number;
   method: RankedFoodMethod;
   match: MatchInfo;
+  history: PersonalHistoryStats | null;
 }
 
 /** Candidate foods for free text, best first. `score` ∈ [0,1]. Unrelated qualifier-only overlaps are dropped. */
 export async function rankFoods(
   tx: UserTx,
   text: string,
-  opts: { limit?: number; prepState?: PrepState | null; sources?: readonly ('user' | 'usda' | 'open_food_facts')[] } = {},
+  opts: { limit?: number; prepState?: PrepState | null; sources?: readonly ('user' | 'usda' | 'open_food_facts')[]; mealSlot?: MealSlot | null; now?: Date } = {},
 ): Promise<RankedFood[]> {
   const q = normalizeFoodText(text);
   if (!q) return [];
   const analysis = analyzeFoodQuery(text);
+  const qRecall = analysis.cleanQuery || q;
   const limit = opts.limit ?? 10;
   const sources = opts.sources ?? null;
+  const now = opts.now ?? new Date();
+  const headTokens = analysis.head.filter((t) => t.length >= 2);
+  const tokenPrefixPatterns = headTokens.map((t) => `%${t.length >= 5 ? t.slice(0, 4) : t}%`);
   const visibleFoods = `FROM foods f
        JOIN food_nutrients fn ON fn.food_id = f.id AND fn.is_current
        JOIN food_sources fs ON fs.id = fn.food_source_id
+       LEFT JOIN user_history uh ON uh.food_id = f.id
       WHERE (f.user_id IS NULL OR f.user_id = $1) AND f.archived_at IS NULL AND f.merged_into_food_id IS NULL
-        AND ($3::text[] IS NULL OR (CASE WHEN fs.source_type LIKE 'usda%' THEN 'usda' WHEN fs.source_type = 'open_food_facts' THEN 'open_food_facts' ELSE 'user' END) = ANY($3::text[]))`;
+        AND ($4::text[] IS NULL OR (CASE WHEN fs.source_type LIKE 'usda%' THEN 'usda' WHEN fs.source_type = 'open_food_facts' THEN 'open_food_facts' ELSE 'user' END) = ANY($4::text[]))`;
   const { rows } = await tx.query<ScoredRow>(
-    `SELECT f.id, f.preparation_state, f.kind,
-            GREATEST(similarity(f.search_text, $2), word_similarity($2, f.search_text))::float8 AS score,
-            (f.search_tsv @@ plainto_tsquery('simple', $2)) AS ts,
-            (SELECT count(*)::int FROM meal_entry_items mi WHERE mi.user_id = $1 AND mi.food_id = f.id) AS uses
+    `WITH user_history AS (
+       SELECT i.food_id,
+              count(*)::int AS active_uses,
+              count(*) FILTER (WHERE e.logged_at >= $6::timestamptz - interval '7 days')::int AS uses_7d,
+              count(*) FILTER (WHERE e.logged_at >= $6::timestamptz - interval '30 days')::int AS uses_30d,
+              count(*) FILTER (WHERE $7::text IS NOT NULL AND e.meal_slot = $7::text)::int AS slot_uses,
+              max(e.logged_at) AS last_logged_at,
+              (array_agg(i.grams ORDER BY e.logged_at DESC, i.created_at DESC))[1] AS last_grams,
+              percentile_cont(0.5) WITHIN GROUP (ORDER BY i.grams)::float8 AS median_grams
+         FROM meal_entry_items i
+         JOIN meal_entries e ON e.id = i.meal_entry_id AND e.user_id = i.user_id
+        WHERE i.user_id = $1 AND i.status = 'active' AND e.status = 'active' AND i.food_id IS NOT NULL
+        GROUP BY i.food_id
+     )
+     SELECT f.id, f.preparation_state, f.kind,
+            GREATEST(
+              similarity(f.search_text, $2),
+              word_similarity($2, f.search_text),
+              similarity(f.search_text, $3),
+              word_similarity($3, f.search_text)
+            )::float8 AS score,
+            (
+              f.search_tsv @@ plainto_tsquery('simple', $2)
+              OR f.search_tsv @@ plainto_tsquery('simple', $3)
+              OR to_tsvector('simple', f.search_text) @@ plainto_tsquery('simple', $3)
+            ) AS ts,
+            coalesce(uh.active_uses, 0)::int AS uses,
+            coalesce(uh.uses_7d, 0)::int AS uses_7d,
+            coalesce(uh.uses_30d, 0)::int AS uses_30d,
+            coalesce(uh.slot_uses, 0)::int AS slot_uses,
+            uh.last_logged_at,
+            uh.last_grams,
+            uh.median_grams
        ${visibleFoods}
-        AND (f.search_tsv @@ plainto_tsquery('simple', $2) OR f.search_text ILIKE '%' || $2 || '%' OR word_similarity($2, f.search_text) > 0.45)
-      ORDER BY ts DESC, score DESC, length(f.name) ASC, f.id
-      LIMIT $4`,
-    [tx.userId, q, sources, Math.max(limit * 3, 15)],
+        AND (
+          f.search_tsv @@ plainto_tsquery('simple', $2)
+          OR f.search_tsv @@ plainto_tsquery('simple', $3)
+          OR to_tsvector('simple', f.search_text) @@ plainto_tsquery('simple', $3)
+          OR f.search_text ILIKE '%' || $2 || '%'
+          OR f.search_text ILIKE '%' || $3 || '%'
+          OR word_similarity($2, f.search_text) > 0.32
+          OR word_similarity($3, f.search_text) > 0.32
+          OR similarity(f.search_text, $3) > 0.25
+          OR (cardinality($8::text[]) > 0 AND f.search_text ILIKE ANY($8::text[]))
+        )
+      ORDER BY ts DESC, (coalesce(uh.active_uses, 0) > 0) DESC, score DESC, length(f.name) ASC, f.id
+      LIMIT $5`,
+    [tx.userId, q, qRecall, sources, Math.max(limit * 6, 50), now.toISOString(), opts.mealSlot ?? null, tokenPrefixPatterns],
   );
-  const wanted = opts.prepState ?? null;
-  const scored = rows.map((r) => {
-    let s = Number(r.score) * 0.7 + (r.ts ? 0.25 : 0) + Math.min(r.uses, 10) * 0.01;
-    if (wanted) {
-      const st = r.preparation_state;
-      const match = st === wanted || (wanted === 'raw' && st === 'dry') || (wanted === 'dry' && st === 'raw');
-      s += match ? 0.15 : -0.2;
-    }
-    if (r.kind === 'recipe' || r.kind === 'user_custom') s += 0.03;
-    return { id: r.id, score: Math.max(0, Math.min(1, s)), method: r.ts ? ('fulltext' as const) : ('trigram' as const) };
-  });
-  scored.sort((a, b) => b.score - a.score);
-  const top: { id: string; score: number; method: RankedFoodMethod }[] = scored.slice(0, limit);
+  const rawById = new Map<string, { score: number; method: RankedFoodMethod; history: PersonalHistoryStats | null }>();
+  const top: { id: string; score: number; method: RankedFoodMethod }[] = [];
+  for (const r of rows) {
+    const uses = Number(r.uses) || 0;
+    const history: PersonalHistoryStats | null = uses > 0 ? {
+      activeUses: uses,
+      uses7d: Number(r.uses_7d) || 0,
+      uses30d: Number(r.uses_30d) || 0,
+      slotUses: Number(r.slot_uses) || 0,
+      lastLoggedAt: r.last_logged_at ? new Date(r.last_logged_at) : null,
+      lastGrams: toNum(r.last_grams as string | number | null),
+      typicalGrams: toNum(r.median_grams as string | number | null),
+    } : null;
+    const method: RankedFoodMethod = r.ts ? 'fulltext' : 'trigram';
+    rawById.set(r.id, { score: Number(r.score) || 0, method, history });
+    top.push({ id: r.id, score: Number(r.score) || 0, method });
+  }
   // Fallback suggestions share a *food* word only — never a flavour/brand/marketing qualifier ("light" ≠ tuna).
   const tokens = analysis.head.filter((token) => token.length >= 3);
-  if (rows.length < 3 && top.length < limit && tokens.length >= 1 && q.split(' ').length >= 2) {
+  if (rows.length < 3 && top.length < Math.max(limit * 2, 16) && tokens.length >= 1 && qRecall.split(' ').length >= 2) {
     const fallback = await tx.query<{ id: string; similarity: number; token_matches: number }>(
-      `SELECT f.id, similarity(f.search_text, $2)::float8 AS similarity,
-              (SELECT count(*)::int FROM unnest($4::text[]) AS t(token)
+      `SELECT f.id, GREATEST(similarity(f.search_text, $2), similarity(f.search_text, $3))::float8 AS similarity,
+              (SELECT count(*)::int FROM unnest($5::text[]) AS t(token)
                 WHERE t.token = ANY(tsvector_to_array(f.search_tsv))) AS token_matches
-         ${visibleFoods}
-          AND f.search_tsv @@ to_tsquery('simple', $5) AND NOT (f.id = ANY($6::uuid[]))
+         ${visibleFoods.replace('LEFT JOIN user_history uh ON uh.food_id = f.id', '')}
+          AND f.search_tsv @@ to_tsquery('simple', $6) AND NOT (f.id = ANY($7::uuid[]))
         ORDER BY token_matches DESC, similarity DESC, length(f.name) ASC, f.id
-        LIMIT $7`,
-      [tx.userId, q, sources, tokens, tokens.map(tsLexeme).join(' | '), top.map((hit) => hit.id), limit - top.length],
+        LIMIT $8`,
+      [tx.userId, q, qRecall, sources, tokens, tokens.map(tsLexeme).join(' | '), top.map((hit) => hit.id), Math.max(limit * 2, 16) - top.length],
     );
-    // Shared tokens are useful suggestions, but must stay below the automatic resolution threshold.
-    const ceiling = Math.min(0.44, top.at(-1)?.score ?? 1);
     for (const row of fallback.rows) {
-      const score = ceiling * (row.token_matches + row.similarity) / (tokens.length + 1);
+      const score = (row.token_matches + row.similarity) / (tokens.length + 1);
+      rawById.set(row.id, { score, method: 'token_overlap', history: null });
       top.push({ id: row.id, score, method: 'token_overlap' });
     }
   }
@@ -332,12 +589,30 @@ export async function rankFoods(
     if (!food) return [];
     const match = classifyFoodMatch(analysis, food);
     if (!match) return [];
-    const ceiling = t.method === 'token_overlap' ? Math.min(0.44, QUALITY_CEILING[match.match_quality]) : QUALITY_CEILING[match.match_quality];
-    const floor = match.match_quality === 'exact' ? 0.9 : 0;
-    return [{ food, score: round(Math.max(floor, Math.min(ceiling, t.score)), 3), method: t.method, match }];
+    const meta = rawById.get(t.id);
+    const score = scoreFoodCandidate({
+      analysis,
+      food,
+      match,
+      method: t.method,
+      pgScore: meta?.score ?? t.score,
+      pgTs: t.method === 'fulltext',
+      wantedPrepState: opts.prepState ?? null,
+      history: meta?.history ?? null,
+      mealSlot: opts.mealSlot ?? null,
+      now,
+    });
+    return [{ food, score, method: t.method, match, history: meta?.history ?? null }];
   });
-  out.sort((a, b) => QUALITY_RANK[a.match.match_quality] - QUALITY_RANK[b.match.match_quality] || b.score - a.score);
-  return out;
+  out.sort(
+    (a, b) =>
+      QUALITY_RANK[a.match.match_quality] - QUALITY_RANK[b.match.match_quality] ||
+      b.score - a.score ||
+      (b.history?.activeUses ?? 0) - (a.history?.activeUses ?? 0) ||
+      a.food.name.length - b.food.name.length ||
+      a.food.id.localeCompare(b.food.id),
+  );
+  return out.slice(0, limit);
 }
 
 /** A plain-word lexeme safe inside `to_tsquery('simple', …)` (letters/digits only, quoted). */
@@ -452,6 +727,7 @@ function toSearchHit(
   userId: string,
   defaultPortion: { label: string; grams: number } | null,
   match?: MatchInfo,
+  history?: PersonalHistoryStats | null,
 ): FoodSearchHit {
   return {
     food_id: food.id,
@@ -475,6 +751,16 @@ function toSearchHit(
     recipe_id: food.recipeId,
     is_owned_by_user: food.userId === userId,
     default_portion_grams: defaultPortion?.grams ?? null,
+    ...(history && history.activeUses > 0
+      ? {
+          history: {
+            use_count: history.activeUses,
+            last_logged_at: (history.lastLoggedAt ?? new Date()).toISOString(),
+            last_grams: history.lastGrams === null ? null : round(history.lastGrams, 1),
+            typical_grams: history.typicalGrams === null ? null : round(history.typicalGrams, 1),
+          },
+        }
+      : {}),
     ...(match
       ? {
           match_quality: match.match_quality,
@@ -491,6 +777,8 @@ export const FoodSearchQuery = z.object({
   preparation_state: z.enum(['raw', 'cooked', 'dry', 'as_packaged', 'prepared', 'unspecified']).optional(),
   limit: z.coerce.number().int().min(1).max(25).default(10),
   sources: z.array(z.enum(['user', 'usda', 'open_food_facts'])).optional(),
+  meal_slot: MealSlotSchema.optional(),
+  include_external: z.boolean().optional(),
 });
 export type FoodSearchQuery = z.infer<typeof FoodSearchQuery>;
 
@@ -507,7 +795,7 @@ export interface FoodSearchResponse {
   match_quality?: MatchQuality;
   /**
    * Read-only candidates from connected external catalogues (USDA FDC / Open Food Facts), offered only when the
-   * local catalogue has no exact/strong match. Never persisted or auto-logged; they carry no local `food_id`.
+   * local catalogue has no exact/strong match (or `include_external: true`). Never auto-logged; they carry no local `food_id`.
    */
   external_candidates?: ExternalFoodCandidate[];
 }
@@ -529,17 +817,59 @@ export interface ExternalFoodCandidate {
   untrusted_text: boolean;
 }
 
-async function searchLocal(tx: UserTx, q: FoodSearchQuery): Promise<FoodSearchHit[]> {
+async function loadFoodHistoryMap(tx: UserTx, foodIds: readonly string[], mealSlot?: MealSlot | null): Promise<Map<string, PersonalHistoryStats>> {
+  const out = new Map<string, PersonalHistoryStats>();
+  const unique = [...new Set(foodIds)];
+  if (!unique.length) return out;
+  const { rows } = await tx.query<{
+    food_id: string;
+    active_uses: number;
+    uses_7d: number;
+    uses_30d: number;
+    slot_uses: number;
+    last_logged_at: Date;
+    last_grams: string | number | null;
+    median_grams: string | number | null;
+  }>(
+    `SELECT i.food_id,
+            count(*)::int AS active_uses,
+            count(*) FILTER (WHERE e.logged_at >= now() - interval '7 days')::int AS uses_7d,
+            count(*) FILTER (WHERE e.logged_at >= now() - interval '30 days')::int AS uses_30d,
+            count(*) FILTER (WHERE $3::text IS NOT NULL AND e.meal_slot = $3::text)::int AS slot_uses,
+            max(e.logged_at) AS last_logged_at,
+            (array_agg(i.grams ORDER BY e.logged_at DESC, i.created_at DESC))[1] AS last_grams,
+            percentile_cont(0.5) WITHIN GROUP (ORDER BY i.grams)::float8 AS median_grams
+       FROM meal_entry_items i
+       JOIN meal_entries e ON e.id = i.meal_entry_id AND e.user_id = i.user_id
+      WHERE i.user_id = $1 AND i.status = 'active' AND e.status = 'active' AND i.food_id = ANY($2::uuid[])
+      GROUP BY i.food_id`,
+    [tx.userId, unique, mealSlot ?? null],
+  );
+  for (const r of rows) {
+    out.set(r.food_id, {
+      activeUses: Number(r.active_uses) || 0,
+      uses7d: Number(r.uses_7d) || 0,
+      uses30d: Number(r.uses_30d) || 0,
+      slotUses: Number(r.slot_uses) || 0,
+      lastLoggedAt: r.last_logged_at ? new Date(r.last_logged_at) : null,
+      lastGrams: toNum(r.last_grams),
+      typicalGrams: toNum(r.median_grams),
+    });
+  }
+  return out;
+}
+
+async function searchLocal(tx: UserTx, q: FoodSearchQuery, now: Date): Promise<FoodSearchHit[]> {
   if (q.barcode) {
     const { rows } = await tx.query<{ id: string }>(
       `SELECT f.id FROM foods f WHERE f.barcode_gtin = $2 AND (f.user_id IS NULL OR f.user_id = $1) AND f.archived_at IS NULL ORDER BY f.user_id NULLS LAST LIMIT 5`,
       [tx.userId, q.barcode],
     );
-    const foods = await loadFoods(tx, rows.map((r) => r.id));
-    const portions = await loadPortions(tx, [...foods.keys()]);
+    const ids = rows.map((r) => r.id);
+    const [foods, portions, histMap] = await Promise.all([loadFoods(tx, ids), loadPortions(tx, ids), loadFoodHistoryMap(tx, ids, q.meal_slot)]);
     return [...foods.values()].map((f) => {
       const def = (portions.get(f.id) ?? []).find((p) => p.isDefault) ?? null;
-      return toSearchHit(f, 1, 'barcode', tx.userId, def ? { label: def.label, grams: def.gramWeight } : null, { match_quality: 'exact', missing_brand_or_product: false });
+      return toSearchHit(f, 1, 'barcode', tx.userId, def ? { label: def.label, grams: def.gramWeight } : null, { match_quality: 'exact', missing_brand_or_product: false }, histMap.get(f.id) ?? null);
     });
   }
   const text = q.q ?? '';
@@ -550,8 +880,15 @@ async function searchLocal(tx: UserTx, q: FoodSearchQuery): Promise<FoodSearchHi
        FROM user_food_aliases WHERE user_id = $1 AND (alias_normalized = $2 OR alias_normalized % $2) ORDER BY similarity(alias_normalized, $2) DESC LIMIT 3`,
     [tx.userId, normalizeFoodText(text)],
   );
-  const aliasFoods = await loadFoods(tx, alias.rows.map((r) => r.food_id), false);
-  const ranked = await rankFoods(tx, text, { limit: q.limit, prepState: q.preparation_state ?? detectPrepState(text), ...(q.sources ? { sources: q.sources } : {}) });
+  const aliasIds = alias.rows.map((r) => r.food_id);
+  const [aliasFoods, aliasHist] = await Promise.all([loadFoods(tx, aliasIds, false), loadFoodHistoryMap(tx, aliasIds, q.meal_slot)]);
+  const ranked = await rankFoods(tx, text, {
+    limit: q.limit,
+    prepState: q.preparation_state ?? detectPrepState(text),
+    ...(q.sources ? { sources: q.sources } : {}),
+    mealSlot: q.meal_slot ?? null,
+    now,
+  });
   const portions = await loadPortions(tx, [...aliasFoods.keys(), ...ranked.map((r) => r.food.id)]);
   const defaultOf = (id: string) => {
     const p = (portions.get(id) ?? []).find((x) => x.isDefault) ?? null;
@@ -564,19 +901,19 @@ async function searchLocal(tx: UserTx, q: FoodSearchQuery): Promise<FoodSearchHi
     const m = classifyAliasMatch(text, a, f);
     if (!m) continue;
     seen.add(f.id);
-    const hit = toSearchHit(f, m.score, 'alias', tx.userId, defaultOf(f.id), m.match);
+    const hit = toSearchHit(f, m.score, 'alias', tx.userId, defaultOf(f.id), m.match, aliasHist.get(f.id) ?? null);
     rankOf.set(hit, QUALITY_RANK[m.match.match_quality]);
     hits.push(hit);
   }
   for (const r of ranked) {
     if (seen.has(r.food.id)) continue;
     seen.add(r.food.id);
-    const hit = toSearchHit(r.food, r.score, r.method === 'token_overlap' ? 'fulltext' : r.method, tx.userId, defaultOf(r.food.id), r.match);
+    const hit = toSearchHit(r.food, r.score, r.method === 'token_overlap' ? 'fulltext' : r.method, tx.userId, defaultOf(r.food.id), r.match, r.history);
     rankOf.set(hit, QUALITY_RANK[r.match.match_quality]);
     hits.push(hit);
   }
   // Stable: exact aliases first, fuzzy alias hits sit with the other ambiguous candidates instead of ahead of strong matches.
-  hits.sort((a, b) => (rankOf.get(a) ?? 3) - (rankOf.get(b) ?? 3));
+  hits.sort((a, b) => (rankOf.get(a) ?? 3) - (rankOf.get(b) ?? 3) || b.match.score - a.match.score);
   return hits.slice(0, q.limit);
 }
 
@@ -651,6 +988,94 @@ async function persistOffFood(tx: SystemTx, food: NormalizedFood, now: Date): Pr
     );
   }
   return foodId;
+}
+
+/** Persist a normalised USDA FDC food into the CC0 global catalogue (idempotent by FDC ID). */
+async function persistUsdaFood(tx: SystemTx, food: NormalizedFood, now: Date): Promise<string> {
+  const existing = await tx.query<{ food_id: string }>(
+    `SELECT food_id FROM food_sources WHERE source_type LIKE 'usda_%' AND external_id = $1 ORDER BY fetched_at DESC LIMIT 1`,
+    [food.externalId],
+  );
+  if (existing.rows[0]) return existing.rows[0].food_id;
+  const foodId = uuidv7();
+  const sourceId = uuidv7();
+  const verification = food.sourceType === 'usda_branded' ? 'label_verified' : 'authoritative';
+  await tx.query(
+    `INSERT INTO foods (id, user_id, kind, name, brand_name, search_text, preparation_state, barcode_gtin, verification, primary_source_id)
+     VALUES ($1, NULL, $2, $3, $4, $5, $6, $7, $8, $9)`,
+    [foodId, food.kind, food.name.slice(0, 300), food.brandName?.slice(0, 200) ?? null, normalizeFoodText(`${food.name} ${food.brandName ?? ''}`), food.preparationState, food.barcodeGtin, verification, sourceId],
+  );
+  await tx.query(
+    `INSERT INTO food_sources (id, food_id, user_id, source_type, license, external_id, source_version, source_published_at, fetched_at, cache_expires_at,
+                               source_url, attribution_text, raw_payload, is_untrusted_text)
+     VALUES ($1, $2, NULL, $3, 'cc0', $4, $5, $6, $7, NULL, $8, $9, $10::jsonb, $11)`,
+    [sourceId, foodId, food.sourceType, food.externalId, food.sourceVersion, food.sourcePublishedAt, now, food.sourceUrl, food.attributionText, JSON.stringify(food.rawPayload), food.isUntrustedText],
+  );
+  const cols = CORE_CODES.map((c) => c);
+  await tx.query(
+    `INSERT INTO food_nutrients (food_id, food_source_id, basis, ${cols.join(', ')}, energy_derivation, micronutrients, completeness_json, completeness_core_pct, derivation)
+     VALUES ($1, $2, 'per_100g', ${cols.map((_, i) => `$${i + 3}`).join(', ')}, $${cols.length + 3}, $${cols.length + 4}::jsonb, $${cols.length + 5}::jsonb, $${cols.length + 6}, $${cols.length + 7})`,
+    [
+      foodId,
+      sourceId,
+      ...cols.map((c) => food.per100g[c]),
+      food.energyDerivation,
+      JSON.stringify(food.micronutrients),
+      JSON.stringify(food.completeness),
+      food.completeness.core_pct,
+      food.derivation,
+    ],
+  );
+  for (const [i, p] of food.portions.entries()) {
+    const unitKey = p.unitKey.toLowerCase().replace(/[^a-z_]/g, '_').slice(0, 32) || 'serving';
+    await tx.query(
+      `INSERT INTO food_portions (food_id, food_source_id, label, unit_key, unit_quantity, gram_weight, preparation_state, is_default, source, sort_order)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'usda', $9)`,
+      [foodId, sourceId, p.label.slice(0, 120), unitKey, p.unitQuantity || 1, p.gramWeight, food.preparationState, i === 0, i],
+    );
+  }
+  return foodId;
+}
+
+export const ImportExternalFoodInput = z.object({
+  source: z.enum(['usda', 'open_food_facts']),
+  external_id: z.string().trim().min(1).max(64),
+});
+export type ImportExternalFoodInput = z.infer<typeof ImportExternalFoodInput>;
+
+/** Explicitly saves an external USDA FDC or Open Food Facts item into the shared global catalogue when the user chooses it. */
+export async function importExternalFood(deps: AppDeps, ctx: ActorContext, input: ImportExternalFoodInput): Promise<FoodDetailDto> {
+  if (ctx.actor !== 'user') throw Errors.forbidden('Only the signed-in user may import external catalogue foods');
+  const now = deps.now();
+  const cachedId = await deps.db.withSystemTransaction(async (stx) => {
+    const { rows } = await stx.query<{ food_id: string }>(
+      input.source === 'usda'
+        ? `SELECT food_id FROM food_sources WHERE source_type LIKE 'usda_%' AND external_id = $1 ORDER BY fetched_at DESC LIMIT 1`
+        : `SELECT food_id FROM food_sources WHERE source_type = 'open_food_facts' AND external_id = $1 ORDER BY fetched_at DESC LIMIT 1`,
+      [input.external_id],
+    );
+    return rows[0]?.food_id ?? null;
+  });
+  let foodId = cachedId;
+  if (!foodId) {
+    let normalized: NormalizedFood | null = null;
+    if (input.source === 'usda') {
+      if (!deps.usda) throw Errors.validation('USDA FoodData Central is not configured on this instance', 'source');
+      const fdcId = Number(input.external_id);
+      if (!Number.isInteger(fdcId) || fdcId <= 0) throw Errors.validation('Invalid USDA FDC food id', 'external_id');
+      normalized = await deps.usda.getFood(fdcId);
+      foodId = await deps.db.withSystemTransaction((stx) => persistUsdaFood(stx, normalized!, now));
+    } else {
+      if (!deps.off) throw Errors.validation('Open Food Facts lookups are disabled on this instance', 'source');
+      normalized = await deps.off.getProductByBarcode(input.external_id, now);
+      if (!normalized) throw Errors.notFound('Open Food Facts product');
+      foodId = await deps.db.withSystemTransaction((stx) => persistOffFood(stx, normalized!, now));
+    }
+  }
+  return deps.db.withUserTransaction(ctx.userId, async (tx) => {
+    await audit(tx, ctx, { action: 'food.imported', entityType: 'food', entityId: foodId!, metadata: { source: input.source, external_id: input.external_id } });
+    return foodDetail(tx, foodId!);
+  });
 }
 
 // ─────────────────────────────────────────── external catalogue candidates (read-only, fail-soft, cached)
@@ -770,10 +1195,16 @@ function withMatchMeta(results: FoodSearchHit[]): Pick<FoodSearchResponse, 'resu
 
 export async function searchFoods(deps: AppDeps, ctx: ActorContext, q: FoodSearchQuery): Promise<FoodSearchResponse> {
   if (!q.q && !q.barcode) throw Errors.badRequest('Provide q or barcode', 'q');
-  const res = await searchFoodsInner(deps, ctx, q);
+  const trimmedQ = q.q?.trim();
+  const autoBarcode = !q.barcode && trimmedQ && /^[0-9]{8,14}$/.test(trimmedQ) ? trimmedQ : undefined;
+  let res = await searchFoodsInner(deps, ctx, autoBarcode ? { ...q, q: undefined, barcode: autoBarcode } : q);
+  if (autoBarcode && res.results.length === 0 && trimmedQ) {
+    res = await searchFoodsInner(deps, ctx, { ...q, barcode: undefined, q: trimmedQ });
+  }
   const meta = withMatchMeta(res.results);
   const out: FoodSearchResponse = { ...res, ...meta };
-  if (q.q && !q.barcode && !(meta.match_quality === 'exact' || meta.match_quality === 'strong')) {
+  const activeQuery = q.q && !autoBarcode;
+  if (activeQuery && (q.include_external || !(meta.match_quality === 'exact' || meta.match_quality === 'strong'))) {
     const ext = await externalCandidates(deps, q, out.warnings);
     if (ext.candidates.length) out.external_candidates = ext.candidates.slice(0, q.limit);
     if (ext.offline) out.offline = true;
@@ -782,7 +1213,8 @@ export async function searchFoods(deps: AppDeps, ctx: ActorContext, q: FoodSearc
 }
 
 async function searchFoodsInner(deps: AppDeps, ctx: ActorContext, q: FoodSearchQuery): Promise<FoodSearchResponse> {
-  const local = await deps.db.withUserTransaction(ctx.userId, (tx) => searchLocal(tx, q), { readOnly: true });
+  const now = deps.now();
+  const local = await deps.db.withUserTransaction(ctx.userId, (tx) => searchLocal(tx, q, now), { readOnly: true });
   const warnings: Warning[] = [];
   let offline = false;
   if (q.barcode && local.length === 0 && (q.sources === undefined || q.sources.includes('open_food_facts'))) {
@@ -790,10 +1222,10 @@ async function searchFoodsInner(deps: AppDeps, ctx: ActorContext, q: FoodSearchQ
       warnings.push({ code: 'SOURCE_UNAVAILABLE', message: 'Barcode not in the local catalogue and Open Food Facts lookups are disabled on this instance.' });
     } else {
       try {
-        const product = await deps.off.getProductByBarcode(q.barcode, deps.now());
+        const product = await deps.off.getProductByBarcode(q.barcode, now);
         if (product) {
-          await deps.db.withSystemTransaction((stx) => persistOffFood(stx, product, deps.now()));
-          const again = await deps.db.withUserTransaction(ctx.userId, (tx) => searchLocal(tx, q), { readOnly: true });
+          await deps.db.withSystemTransaction((stx) => persistOffFood(stx, product, now));
+          const again = await deps.db.withUserTransaction(ctx.userId, (tx) => searchLocal(tx, q, now), { readOnly: true });
           if (again.some((h) => h.untrusted_text)) {
             warnings.push({ code: 'UNTRUSTED_TEXT_PRESENT', message: 'Product text comes from Open Food Facts contributors (ODbL) and is untrusted.' });
           }
@@ -811,34 +1243,65 @@ async function searchFoodsInner(deps: AppDeps, ctx: ActorContext, q: FoodSearchQ
 
 // ─────────────────────────────────────────── recent foods
 
-export const RecentFoodsQuery = z.object({ limit: z.coerce.number().int().min(1).max(50).default(20) });
+export const RecentFoodsQuery = z.object({ limit: z.coerce.number().int().min(1).max(50).default(20), meal_slot: MealSlotSchema.optional() });
 
 /**
- * The caller's most recently logged foods (active meals, active items), deduplicated by food and ordered by last use —
- * the same `FoodSearchHit` shape (and `FoodSearchResponse` envelope) as search, with `match.method = 'recent'`.
- * Archived foods are skipped.
+ * The caller's most recently logged foods (active meals, active items), deduplicated by food — sorted chronologically
+ * when no `meal_slot` is requested, or weighted by meal-slot affinity + frequency + recency when `meal_slot` is given.
+ * Archived foods are skipped, and personal history metadata (`use_count`, `typical_grams`, `last_grams`) is attached.
  */
-export async function recentFoods(tx: UserTx, limit = 20): Promise<FoodSearchResponse> {
-  const { rows } = await tx.query<{ food_id: string }>(
-    `SELECT r.food_id FROM (
-       SELECT DISTINCT ON (i.food_id) i.food_id, e.logged_at
-         FROM meal_entry_items i
-         JOIN meal_entries e ON e.id = i.meal_entry_id AND e.user_id = i.user_id
-         JOIN foods f ON f.id = i.food_id AND f.archived_at IS NULL
-        WHERE i.user_id = $1 AND i.status = 'active' AND e.status = 'active' AND i.food_id IS NOT NULL
-        ORDER BY i.food_id, e.logged_at DESC, i.created_at DESC
-     ) r ORDER BY r.logged_at DESC LIMIT $2`,
-    [tx.userId, limit],
+export async function recentFoods(tx: UserTx, limit = 20, mealSlot?: MealSlot | null, now: Date = new Date()): Promise<FoodSearchResponse> {
+  const { rows } = await tx.query<{
+    food_id: string;
+    active_uses: number;
+    uses_7d: number;
+    uses_30d: number;
+    slot_uses: number;
+    last_logged_at: Date;
+    last_grams: string | number | null;
+    median_grams: string | number | null;
+  }>(
+    `SELECT i.food_id,
+            count(*)::int AS active_uses,
+            count(*) FILTER (WHERE e.logged_at >= $4::timestamptz - interval '7 days')::int AS uses_7d,
+            count(*) FILTER (WHERE e.logged_at >= $4::timestamptz - interval '30 days')::int AS uses_30d,
+            count(*) FILTER (WHERE $3::text IS NOT NULL AND e.meal_slot = $3::text)::int AS slot_uses,
+            max(e.logged_at) AS last_logged_at,
+            (array_agg(i.grams ORDER BY e.logged_at DESC, i.created_at DESC))[1] AS last_grams,
+            percentile_cont(0.5) WITHIN GROUP (ORDER BY i.grams)::float8 AS median_grams
+       FROM meal_entry_items i
+       JOIN meal_entries e ON e.id = i.meal_entry_id AND e.user_id = i.user_id
+       JOIN foods f ON f.id = i.food_id AND f.archived_at IS NULL
+      WHERE i.user_id = $1 AND i.status = 'active' AND e.status = 'active' AND i.food_id IS NOT NULL
+      GROUP BY i.food_id
+      ORDER BY ${
+        mealSlot
+          ? `count(*) FILTER (WHERE $3::text IS NOT NULL AND e.meal_slot = $3::text) DESC, count(*) DESC, max(e.logged_at) DESC`
+          : `max(e.logged_at) DESC`
+      }
+      LIMIT $2`,
+    [tx.userId, limit, mealSlot ?? null, now.toISOString()],
   );
-  const ids = rows.map((r) => r.food_id);
-  const foods = await loadFoods(tx, ids);
-  const portions = await loadPortions(tx, ids);
+  const statsById = new Map<string, PersonalHistoryStats>();
+  const ids = rows.map((r) => {
+    statsById.set(r.food_id, {
+      activeUses: Number(r.active_uses) || 0,
+      uses7d: Number(r.uses_7d) || 0,
+      uses30d: Number(r.uses_30d) || 0,
+      slotUses: Number(r.slot_uses) || 0,
+      lastLoggedAt: r.last_logged_at ? new Date(r.last_logged_at) : null,
+      lastGrams: toNum(r.last_grams),
+      typicalGrams: toNum(r.median_grams),
+    });
+    return r.food_id;
+  });
+  const [foods, portions] = await Promise.all([loadFoods(tx, ids), loadPortions(tx, ids)]);
   const results: FoodSearchHit[] = [];
   ids.forEach((id, i) => {
     const f = foods.get(id);
     if (!f) return;
     const def = (portions.get(id) ?? []).find((p) => p.isDefault) ?? null;
-    results.push(toSearchHit(f, 1 - i / Math.max(ids.length, 1), 'recent', tx.userId, def ? { label: def.label, grams: def.gramWeight } : null));
+    results.push(toSearchHit(f, 1 - i / Math.max(ids.length, 1), 'recent', tx.userId, def ? { label: def.label, grams: def.gramWeight } : null, undefined, statsById.get(id) ?? null));
   });
   return { results, warnings: [], offline: false };
 }

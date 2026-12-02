@@ -90,6 +90,7 @@ export { hasGrantedConsent, listConsents, updateConsent, USER_MANAGED_CONSENTS }
 export { calendarMonth } from './services/calendar';
 export { getHydrationDay, logHydration, HydrationInput, type HydrationDay, type HydrationEntry } from './services/hydration';
 export { getStreaks } from './services/streaks';
+export { getGamificationSummary, type GamificationPrefetch } from './services/gamification';
 export {
   analyzeVision,
   extractJsonObject,

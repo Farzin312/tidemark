@@ -318,7 +318,7 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
           disabled={busy || reading || (!typing && !photo)}
           aria-label={photo ? 'Read photo' : 'Log now'}
           title={photo ? 'Read photo (Enter)' : 'Log now (Enter)'}
-          className="ml-0.5 grid h-11 w-11 shrink-0 place-items-center rounded-full bg-accent text-on-accent transition-[background-color,color,transform] duration-150 active:scale-95 disabled:bg-line/80 disabled:text-ink-3 sm:h-9 sm:w-9"
+          className="ml-0.5 grid h-11 w-11 shrink-0 place-items-center rounded-full bg-accent text-on-accent shadow-[0_2px_0_var(--accent-lip)] transition-[background-color,color,transform,box-shadow] duration-150 active:translate-y-px active:shadow-none disabled:bg-line/80 disabled:text-ink-3 disabled:shadow-none sm:h-9 sm:w-9"
         >
           {busy || reading ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <ArrowUp size={16} strokeWidth={2.6} aria-hidden />}
         </button>
@@ -327,7 +327,7 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
       {/* one quiet row: examples while empty; the read-back + Review once there is text */}
       {view.kind === 'idle' ? (
         <div
-          className={cx('no-scrollbar -mx-1 mt-2 flex min-h-8 items-center gap-1.5 overflow-x-auto px-1', !typing && !photo && (focused || busy) && 'max-sm:hidden')}
+          className={cx('no-scrollbar -mx-4 mt-2 flex min-h-8 items-center gap-1.5 overflow-x-auto px-4 sm:-mx-1 sm:px-1', !typing && !photo && (focused || busy) && 'max-sm:hidden')}
           aria-live={typing ? 'polite' : undefined}
         >
           {photo ? (
@@ -551,7 +551,7 @@ function Receipt({ outcome, date, busy, onReplace, onChoose }: { date: string; o
   const tone = reviewing ? 'attn' : outcome.state === 'ok' ? 'ok' : outcome.state === 'failed' ? 'err' : 'attn';
   return (
     <div className={cx('flex items-start gap-2.5 rounded-xl border bg-surface/40 py-2 pl-3 pr-1.5', tone === 'err' ? 'border-err/35' : 'border-line/80')}>
-      <span className={cx('mt-[3px] grid h-4 w-4 shrink-0 place-items-center rounded-full', tone === 'ok' ? 'bg-ok text-bg' : tone === 'err' ? 'bg-err text-bg' : 'bg-sunken text-ink-2')}>
+      <span className={cx('mt-[3px] grid h-4 w-4 shrink-0 place-items-center rounded-[5px]', tone === 'ok' ? 'bg-ok text-bg' : tone === 'err' ? 'bg-err text-bg' : 'bg-sunken text-ink-2')}>
         {reviewing ? <IconSpark size={12} /> : outcome.state === 'ok' ? <Check size={10} strokeWidth={3} /> : outcome.state === 'queued' ? <CloudOff size={9} /> : <X size={10} strokeWidth={3} />}
       </span>
       <div className="min-w-0 flex-1">

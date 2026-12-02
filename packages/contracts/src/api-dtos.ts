@@ -215,10 +215,133 @@ export const HydrationDayDto = z.object({
 });
 export type HydrationDayDto = z.infer<typeof HydrationDayDto>;
 
+// ─────────────────────────────────────────────────────────────── Gamification (mirrors @cadence/domain gamification types)
+
+const NonNegInt = z.number().int().nonnegative();
+const Fraction = z.number().min(0).max(1);
+const YearMonth = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Expected YYYY-MM');
+
+export const MascotStageDto = z.enum(['rookie', 'steady', 'forged', 'vanguard', 'titan', 'apex']);
+export const MascotMoodDto = z.enum(['idle', 'celebrating', 'training', 'fueling', 'encouraging', 'strong_bulk']);
+export const TrainingStanceDto = z.enum(['balanced', 'lean_mass', 'endurance', 'consistency']);
+export const MedalTierDto = z.enum(['locked', 'bronze', 'silver', 'gold', 'obsidian']);
+export const MedalCategoryDto = z.enum(['strength', 'nutrition', 'consistency', 'mastery']);
+export const MonthlyChallengeTierDto = z.enum(['locked', 'bronze', 'silver', 'gold', 'platinum']);
+export const MonthlyChallengeIdDto = z.enum([
+  'monthly_consistency', 'monthly_iron', 'monthly_protein', 'monthly_pr_hunter', 'monthly_perfect_weeks',
+]);
+export const MonthlyChallengeUnitDto = z.enum(['active_days', 'workouts', 'training_target_weeks', 'protein_days', 'prs', 'perfect_weeks']);
+export const MedalIdDto = z.enum([
+  'first_iron', 'pr_breaker', 'tonnage_titan', 'split_devotee', 'heavy_volume_day',
+  'fuel_architect', 'protein_anchor', 'hydration_wave', 'macro_maestro',
+  'tide_rising', 'scale_clarity', 'cardio_engine', 'perfect_week', 'consistent_month',
+  'course_set', 'goal_crusher', 'monthly_champion', 'all_rounder',
+]);
+
+export const TideRingProgressDto = z.strictObject({
+  value: NullableNumber,
+  target: NullableNumber,
+  progress: NullableNumber,
+  closed: z.boolean(),
+});
+export type TideRingProgressDto = z.infer<typeof TideRingProgressDto>;
+
+export const TideRingsSummaryDto = z.strictObject({
+  fuel: TideRingProgressDto,
+  protein: TideRingProgressDto,
+  move: TideRingProgressDto,
+  hydrate: TideRingProgressDto,
+  rings_closed: z.number().int().min(0).max(4),
+  perfect_day: z.boolean(),
+  perfect_weeks_count: NonNegInt,
+});
+export type TideRingsSummaryDto = z.infer<typeof TideRingsSummaryDto>;
+
+export const MonthlyChallengeDto = z.strictObject({
+  id: MonthlyChallengeIdDto,
+  month: YearMonth,
+  tier: MonthlyChallengeTierDto,
+  value: z.number().nonnegative(),
+  unit: MonthlyChallengeUnitDto,
+  threshold: z.number().nonnegative(),
+  progress_fraction: Fraction,
+  times_earned: NonNegInt,
+  months_earned: z.array(YearMonth),
+});
+export type MonthlyChallengeDto = z.infer<typeof MonthlyChallengeDto>;
+
+export const MedalProgressDto = z.strictObject({
+  id: MedalIdDto,
+  category: MedalCategoryDto,
+  tier: MedalTierDto,
+  value: z.number().nonnegative(),
+  next_threshold: NullableNumber,
+  progress_fraction: Fraction,
+  repeatable: z.boolean(),
+  repeat_count: NonNegInt,
+  hint: z.string(),
+});
+export type MedalProgressDto = z.infer<typeof MedalProgressDto>;
+
+export const MascotStateDto = z.strictObject({
+  stage: MascotStageDto,
+  strength_score: z.number(),
+  vitality_score: z.number(),
+  goal_momentum: z.number(),
+  mood: MascotMoodDto,
+  training_stance: TrainingStanceDto,
+  caption: z.string(),
+  next_stage: MascotStageDto.nullable(),
+  levels_to_next_stage: NonNegInt.nullable(),
+});
+export type MascotStateDto = z.infer<typeof MascotStateDto>;
+
+export const GamificationLevelDto = z.strictObject({
+  level: z.number().int().min(1),
+  xp: z.number().nonnegative(),
+  xp_in_level: z.number().nonnegative(),
+  xp_for_next_level: z.number().positive(),
+  rank_title: z.string(),
+});
+export type GamificationLevelDto = z.infer<typeof GamificationLevelDto>;
+
+export const GamificationStreakSummaryDto = z.strictObject({
+  current_days: NonNegInt,
+  longest_days: NonNegInt,
+  last_active_date: LocalDate.nullable(),
+  at_risk: z.boolean(),
+});
+export type GamificationStreakSummaryDto = z.infer<typeof GamificationStreakSummaryDto>;
+
+export const GamificationXpBreakdownDto = z.strictObject({
+  meals_logged: z.number().nonnegative(),
+  completed_workouts: z.number().nonnegative(),
+  prs: z.number().nonnegative(),
+  cardio_sessions: z.number().nonnegative(),
+  weigh_ins: z.number().nonnegative(),
+  streak_days: z.number().nonnegative(),
+  hydration_target_days: z.number().nonnegative(),
+  medal_tiers: z.number().nonnegative(),
+});
+export type GamificationXpBreakdownDto = z.infer<typeof GamificationXpBreakdownDto>;
+
+export const GamificationSummaryDto = z.strictObject({
+  as_of_date: LocalDate,
+  level: GamificationLevelDto,
+  xp_breakdown: GamificationXpBreakdownDto,
+  mascot: MascotStateDto,
+  rings: TideRingsSummaryDto,
+  streak: GamificationStreakSummaryDto,
+  monthly_challenges: z.array(MonthlyChallengeDto),
+  medals: z.array(MedalProgressDto),
+});
+export type GamificationSummaryDto = z.infer<typeof GamificationSummaryDto>;
+
 // ─────────────────────────────────────────────────────────────── Today dashboard
 
 export const TodayDashboardDto = z.strictObject({
   streaks: StreaksSummaryDto.optional(),
+  gamification: GamificationSummaryDto.optional(),
   date: LocalDate,
   timezone: z.string(),
   display_name: z.string().nullable(),

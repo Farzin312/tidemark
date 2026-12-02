@@ -65,7 +65,7 @@ export function TodayActions({
           <Play size={14} className="shrink-0" aria-hidden /> <span className="truncate">{active ? 'Resume workout' : next ? `Start ${next.day_name}` : 'Open Training'}</span>
         </Link>
       ) : loading ? (
-        <Skeleton className={cx('col-span-2 h-11 !rounded-full sm:h-10 sm:w-36', startClassName)} />
+        <Skeleton className={cx('col-span-2 h-11 sm:h-10 sm:w-36 !rounded-full', startClassName)} />
       ) : null}
     </div>
   );

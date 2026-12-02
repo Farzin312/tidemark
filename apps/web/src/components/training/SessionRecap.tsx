@@ -9,6 +9,7 @@ import { useApi } from '../../lib/client/hooks';
 import { groupsForExercise, MUSCLE_LABEL, type Muscle } from '../../lib/client/muscles';
 import { formatVolume, useUnits } from '../../lib/client/units';
 import { useSession } from '../shell/ShellFrame';
+import { TideMascot } from '../mascot/TideMascot';
 import { PR_LABEL, PrMedal } from '../ui/CadenceIcons';
 import { Num } from '../ui/Num';
 import { useToast } from '../ui/Toast';
@@ -241,12 +242,15 @@ export function SessionRecapSheet({ result, onClose }: { result: WorkoutFinished
     >
       {session && stats ? (
         <div className="space-y-6">
-          <dl className="grid grid-cols-2 gap-x-4 gap-y-4 border-y border-line py-4 sm:grid-cols-4">
-            <RecapStat label="Volume" value={formatVolume(session.summary.volume_kg, units, { unit: false })} unit={units.load_unit} />
-            <RecapStat label="Working sets" value={String(stats.workingSets)} />
-            <RecapStat label="Duration" value={session.summary.duration_s ? fmtDuration(session.summary.duration_s) : null} />
-            <RecapStat label="PRs" value={String(session.summary.pr_count)} gold={session.summary.pr_count > 0} />
-          </dl>
+          <div className="card flex flex-wrap items-center justify-center gap-4 p-4 sm:p-5">
+            <TideMascot stage="rookie" mood="celebrating" size={124} ariaLabel="Tide celebrating the workout" />
+            <dl className="grid min-w-[11rem] flex-1 grid-cols-2 gap-x-3 gap-y-4">
+              <RecapStat label="Tonnage" value={formatVolume(session.summary.volume_kg, units, { unit: false })} unit={units.load_unit} />
+              <RecapStat label="Sets logged" value={String(session.summary.set_count)} />
+              <RecapStat label="Duration" value={session.summary.duration_s ? fmtDuration(session.summary.duration_s) : null} />
+              <RecapStat label="PRs" value={String(session.summary.pr_count)} gold={session.summary.pr_count > 0} />
+            </dl>
+          </div>
 
           <section>
             <p className="eyebrow">Muscles hit</p>
@@ -267,7 +271,7 @@ export function SessionRecapSheet({ result, onClose }: { result: WorkoutFinished
 
           {stats.prs.length > 0 ? (
             <section>
-              <p className="eyebrow !text-gold">Personal records</p>
+              <p className="eyebrow !text-gold-ink">Personal records</p>
               <ul className="mt-2 divide-y divide-line border-y border-line">
                 {stats.prs.map(({ exercise, set }) => (
                   <li key={set.id} className="flex items-center gap-2.5 py-2.5">
@@ -322,7 +326,7 @@ function RecapStat({ label, value, unit, gold }: { label: string; value: string 
   return (
     <div className="min-w-0">
       <dt className="eyebrow !text-[10px]">{label}</dt>
-      <dd className={cx('kin mt-1 truncate text-[34px] leading-none', gold && 'text-gold')} style={{ fontVariantNumeric: 'tabular-nums' }}>
+      <dd className={cx('kin mt-1 break-words text-[30px] leading-none sm:text-[34px]', gold && 'text-gold-ink')} style={{ fontVariantNumeric: 'tabular-nums' }}>
         {value === null ? <Num value={null} unknownTip="No duration recorded" /> : value}
         {unit && value !== null ? <span className="text-[13px] text-ink-3"> {unit}</span> : null}
       </dd>

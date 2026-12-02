@@ -6,6 +6,7 @@ import type { CommandResultDto, ModelConnectionDto } from '@cadence/contracts';
 import { api, ApiError, errorMessage, notifyDataChanged, type CommandResponse, type ServerCoachMode, type UndoAction, type VisionAnalysisDto } from '../../lib/client/api';
 import { localDate, slotForHour, uuid } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
+import { playSound } from '../../lib/client/sound';
 import { stageFromText, type StagedRow } from '../../lib/client/staging';
 import { parseRoutine, type RoutineLine } from '../../lib/client/training-math';
 import { analyzePhoto, classifyVisionError, grantConsent, type VisionFailure } from '../../lib/client/vision';
@@ -218,7 +219,11 @@ export function CoachProvider({ children, enabled }: { children: ReactNode; enab
           coach_mode: SERVER_MODE[activeMode],
         });
         replace(pendingId, { id: pendingId, kind: 'result', text, result, preview });
-        if (wroteSomething(result)) notifyDataChanged();
+        if (wroteSomething(result)) {
+          // One quiet acknowledgement for a saved write; a change still awaiting approval chimes when approved.
+          if (result.status === 'completed' && result.tool_calls.some((c) => c.status === 'executed' || c.status === 'committed')) playSound('log');
+          notifyDataChanged();
+        }
       } catch (error) {
         const api404 = error instanceof ApiError && error.unavailable;
         const offline = error instanceof ApiError && error.offline;

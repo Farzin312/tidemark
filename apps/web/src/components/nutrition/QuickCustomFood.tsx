@@ -5,7 +5,9 @@ import { useId, useState } from 'react';
 import type { PrepState } from '@cadence/contracts';
 import { api, notifyDataChanged, type CustomFoodInput, type FoodSearchResult } from '../../lib/client/api';
 import { foodDetailToResult } from '../../lib/client/foods';
-import { toNumber } from '../../lib/client/format';
+import { fmt, toNumber } from '../../lib/client/format';
+import { playSound } from '../../lib/client/sound';
+import { kcalToDisplay, useUnits } from '../../lib/client/units';
 import { cx, InlineError, Segmented } from '../ui/kit';
 import { useToast } from '../ui/Toast';
 
@@ -67,6 +69,7 @@ export function QuickCustomFood({
   className?: string;
 }) {
   const toast = useToast();
+  const units = useUnits();
   const uid = useId();
   const [mode, setMode] = useState<Mode>(initialMode);
   const [basis, setBasis] = useState<Basis>('per_serving');
@@ -102,6 +105,8 @@ export function QuickCustomFood({
             ? 'Enter at least calories or one macro'
             : null;
 
+  const enteredKcal = amounts.energy_kcal?.value ?? null;
+
   const save = async () => {
     if (problem || busy) return;
     setBusy(true);
@@ -133,10 +138,11 @@ export function QuickCustomFood({
     try {
       const detail = await api.foods.create(input);
       const food = foodDetailToResult(detail, { method: 'alias', fallback, portion: servingGrams !== null ? { label, gram_weight: servingGrams } : null });
+      playSound('log');
       notifyDataChanged();
       toast.push({
         title: `“${detail.name}” ${estimate ? 'saved as an estimate' : 'saved'}`,
-        detail: alias.trim() ? `Shortcut “${alias.trim()}” matches it next time` : estimate ? 'Shown with ~ until you replace the values' : 'Find it under Search',
+        detail: alias.trim() ? `Shortcut “${alias.trim()}” matches it next time` : estimate ? 'Shown with ~ until you replace the values' : 'Find it under Custom',
         tone: 'ok',
       });
       onCreated(food, servingGrams ?? food.default_portion?.gram_weight ?? null);
@@ -151,7 +157,7 @@ export function QuickCustomFood({
 
   return (
     <form
-      className={cx('animate-enter border-l-2 border-accent/60 pl-3 sm:pl-4', className)}
+      className={cx('animate-enter rounded-2xl border border-line border-l-[3px] border-l-accent bg-surface/65 p-3.5 sm:p-4', className)}
       aria-label={estimate ? 'Quick estimate' : 'Custom food from label'}
       onSubmit={(e) => {
         e.preventDefault();
@@ -165,6 +171,7 @@ export function QuickCustomFood({
           label="How you know the values"
           value={mode}
           onChange={setMode}
+          tone="accent"
           options={[
             { value: 'estimate', label: 'Quick estimate' },
             { value: 'label', label: 'Label / Exact' },
@@ -176,7 +183,7 @@ export function QuickCustomFood({
           </button>
         ) : null}
       </div>
-      <p className="mt-1.5 text-[11.5px] leading-snug text-ink-3">
+      <p className="mt-1.5 text-[12px] leading-snug text-ink-3">
         {estimate ? 'Your best guess for one portion. Leave anything you don’t know blank — it stays unknown, not 0.' : 'Copy from the Nutrition Facts panel. Blank fields stay unknown.'}
       </p>
 
@@ -195,7 +202,7 @@ export function QuickCustomFood({
 
       {!estimate ? (
         <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-          <span className="text-[11.5px] font-semibold uppercase tracking-[0.06em] text-ink-3">Values are</span>
+          <span className="eyebrow">Values are</span>
           <Segmented
             size="sm"
             label="Nutrient basis"
@@ -221,7 +228,7 @@ export function QuickCustomFood({
           <span className="flex items-center gap-1.5">
             <input
               id={id('grams')}
-              className={cx('input input-num min-h-[44px] !w-[92px] sm:min-h-0', ((gramsNeeded && !gramsOk) || grams.invalid) && '!border-attn')}
+              className={cx('input input-num min-h-[44px] !w-[92px] sm:min-h-0', ((gramsNeeded && !gramsOk) || grams.invalid) && '!border-gold')}
               inputMode="decimal"
               value={gramsText}
               onChange={(e) => setGramsText(e.target.value)}
@@ -235,18 +242,29 @@ export function QuickCustomFood({
       <fieldset className="mt-3">
         <legend className="label">
           {estimate ? 'Estimated for that portion' : basis === 'per_serving' ? 'Per serving' : 'Per 100 g'}
+          {units.energy_unit === 'kJ' && enteredKcal !== null ? (
+            <span className="num ml-2 font-normal text-ink-3">≈ {fmt(kcalToDisplay(enteredKcal, 'kJ'))} kJ</span>
+          ) : null}
         </legend>
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           {fields.map((f) => {
             const invalid = amounts[f.code]?.invalid ?? false;
+            const labelTone =
+              f.code === 'protein_g'
+                ? 'text-accent-ink'
+                : f.code === 'carbohydrate_g'
+                  ? 'text-coral-ink'
+                  : f.code === 'fat_g'
+                    ? 'text-gold-ink'
+                    : 'text-ink-2';
             return (
               <label key={f.code} className="block" htmlFor={id(f.code)}>
-                <span className="mb-1 block text-[11.5px] text-ink-3">
-                  {f.label} <span className="font-normal">{f.unit}</span>
+                <span className={cx('mb-1 block text-[11.5px] font-semibold', labelTone)}>
+                  {f.label} <span className="font-normal text-ink-3">{f.unit}</span>
                 </span>
                 <input
                   id={id(f.code)}
-                  className={cx('input input-num min-h-[44px] sm:min-h-0', invalid && '!border-attn')}
+                  className={cx('input input-num min-h-[44px] sm:min-h-0', invalid && '!border-gold')}
                   inputMode="decimal"
                   placeholder="—"
                   value={values[f.code] ?? ''}
@@ -260,7 +278,7 @@ export function QuickCustomFood({
       </fieldset>
 
       <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-        <span className="text-[11.5px] font-semibold uppercase tracking-[0.06em] text-ink-3">Basis</span>
+        <span className="eyebrow">Basis</span>
         <Segmented
           size="sm"
           label="Preparation basis"
@@ -297,7 +315,7 @@ export function QuickCustomFood({
       ) : null}
 
       <div className="mt-3.5 flex flex-wrap items-center gap-2">
-        <button type="submit" className="btn btn-primary tactile min-h-[44px] sm:min-h-0" disabled={problem !== null || busy}>
+        <button type="submit" className="btn btn-primary min-h-[44px] sm:min-h-0" disabled={problem !== null || busy}>
           {busy ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Check size={14} aria-hidden />}
           {estimate ? 'Save estimate' : 'Save food'} &amp; {submitVerb}
         </button>
@@ -306,7 +324,7 @@ export function QuickCustomFood({
             Cancel
           </button>
         ) : null}
-        {problem && name.trim() ? <span className="text-[11.5px] text-attn">{problem}</span> : null}
+        {problem && name.trim() ? <span className="text-[12px] font-medium text-gold-ink">{problem}</span> : null}
       </div>
     </form>
   );

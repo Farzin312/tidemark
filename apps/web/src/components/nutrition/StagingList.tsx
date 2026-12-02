@@ -6,6 +6,7 @@ import type { MealSlot, PrepState } from '@cadence/contracts';
 import { api, errorMessage, notifyDataChanged, type FoodSearchResult, type UndoAction } from '../../lib/client/api';
 import { ESTIMATED_TIP, isEstimatedFood } from '../../lib/client/foods';
 import { fmt, SLOT_LABEL, toNumber } from '../../lib/client/format';
+import { playSound } from '../../lib/client/sound';
 import { estimateFor, gramsFor, macrosFor, rowsToMeals, selectedFood, sumMacros, type MacroLine, type StagedRow } from '../../lib/client/staging';
 import { energyValue, kcalToDisplay, useUnits } from '../../lib/client/units';
 import { CONFIDENCE_CHIP, CONFIDENCE_LABEL } from '../../lib/client/vision';
@@ -68,10 +69,15 @@ export function StagingList({
   }, []);
 
   const match = useCallback(
-    async (target: Pick<StagedRow, 'id' | 'name' | 'prep'>) => {
+    async (target: Pick<StagedRow, 'id' | 'name' | 'prep' | 'slot'>) => {
       patch(target.id, { matching: true, match_error: null });
       try {
-        const results = await api.foods.search({ query: target.name, limit: 6, ...(target.prep ? { preparation_state: target.prep } : {}) });
+        const results = await api.foods.search({
+          query: target.name,
+          limit: 6,
+          ...(target.slot ? { meal_slot: target.slot } : {}),
+          ...(target.prep ? { preparation_state: target.prep } : {}),
+        });
         patch(target.id, { matching: false, candidates: results, food_id: results[0]?.food_id ?? null });
       } catch (cause) {
         patch(target.id, { matching: false, candidates: [], food_id: null, match_error: errorMessage(cause) });
@@ -117,6 +123,7 @@ export function StagingList({
       const unresolved = (res?.unresolved ?? []).map((u) => u.text ?? 'an item').slice(0, 8);
       const summary: Committed = { items: Math.max(0, meals.reduce((n, m) => n + m.items.length, 0) - unresolved.length), meals: meals.length, undo: res?.undo ?? null, unresolved };
       setDone(summary);
+      playSound('log');
       notifyDataChanged();
       onCommitted?.(summary);
     } catch (cause) {
@@ -129,9 +136,9 @@ export function StagingList({
   if (done) {
     return (
       <div className="animate-enter rounded-2xl border border-line bg-surface px-4 py-3.5">
-        <div className="flex items-center gap-2.5">
-          <span className="grid h-7 w-7 place-items-center rounded-full bg-ok text-bg">
-            <Check size={15} strokeWidth={3} />
+        <div className="flex items-center gap-3">
+          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-ok/35 bg-ok-soft text-ok">
+            <Check size={16} strokeWidth={2.75} aria-hidden />
           </span>
           <div className="min-w-0 flex-1">
             <p className="text-[14px] font-semibold text-ink">
@@ -140,7 +147,7 @@ export function StagingList({
             </p>
             <p className="num text-[12px] text-ink-3">{date}</p>
             {done.unresolved.length > 0 && !undone ? (
-              <p className="mt-1 text-[12px] leading-snug text-attn">
+              <p className="mt-1 text-[12px] leading-snug text-gold-ink">
                 Not logged — no food match for {done.unresolved.join(', ')}. Search for {done.unresolved.length === 1 ? 'it' : 'them'} by name.
               </p>
             ) : null}
@@ -148,13 +155,13 @@ export function StagingList({
           {done.undo && onUndo && !undone ? (
             <button
               type="button"
-              className="btn btn-sm"
+              className="btn btn-sm min-h-[44px] sm:min-h-[32px]"
               onClick={() => {
                 const ref = done.undo;
                 if (ref) void onUndo(ref).then(() => setUndone(true));
               }}
             >
-              <Undo2 size={13} /> Undo
+              <Undo2 size={13} aria-hidden /> Undo
             </button>
           ) : null}
         </div>
@@ -173,12 +180,12 @@ export function StagingList({
                 checked={r.checked}
                 onChange={(e) => patch(r.id, { checked: e.target.checked })}
                 aria-label={`Include ${r.name}`}
-                className="mt-1.5 h-5 w-5 shrink-0 accent-[var(--accent)]"
+                className="mt-2 h-5 w-5 shrink-0 accent-[var(--accent)]"
               />
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1">
                   <input
-                    className="min-h-9 min-w-0 flex-1 truncate bg-transparent text-[14px] font-semibold text-ink outline-none placeholder:text-ink-3"
+                    className="min-h-[44px] min-w-0 flex-1 truncate bg-transparent text-[14.5px] font-semibold text-ink outline-none placeholder:text-ink-3 focus-visible:rounded-md focus-visible:outline-2 focus-visible:outline-accent sm:min-h-9"
                     value={r.name}
                     aria-label="Food phrase"
                     onChange={(e) => patch(r.id, { name: e.target.value })}
@@ -190,7 +197,7 @@ export function StagingList({
                     }}
                   />
                   <button type="button" className="btn btn-quiet btn-icon btn-sm" aria-label="Re-match food" title="Re-match" onClick={() => void match(r)}>
-                    {r.matching ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={13} />}
+                    {r.matching ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <RefreshCw size={13} aria-hidden />}
                   </button>
                   <button
                     type="button"
@@ -198,7 +205,7 @@ export function StagingList({
                     aria-label={`Remove ${r.name}`}
                     onClick={() => setRows((list) => list.filter((x) => x.id !== r.id))}
                   >
-                    <Trash2 size={13} />
+                    <Trash2 size={13} aria-hidden />
                   </button>
                 </div>
 
@@ -207,7 +214,7 @@ export function StagingList({
                   {r.matching ? (
                     <span>Matching…</span>
                   ) : r.match_error ? (
-                    <span className="text-attn">Match unavailable — resolved on commit.</span>
+                    <span className="text-gold-ink">Match unavailable — resolved on commit.</span>
                   ) : r.candidates && r.candidates.length > 0 ? (
                     <select
                       className="input input-sm !w-auto max-w-full !py-0 !text-[12px]"
@@ -249,7 +256,7 @@ export function StagingList({
 
                 {creating === r.id ? (
                   <QuickCustomFood
-                    className="mt-2.5"
+                    className="mt-3"
                     initialName={r.name}
                     initialServingLabel={portionLabel(r)}
                     initialGrams={r.quantity !== null && r.unit in MASS_TO_G ? Math.round(r.quantity * (MASS_TO_G[r.unit] ?? 1)) : null}
@@ -271,9 +278,9 @@ export function StagingList({
                 ) : null}
 
                 {/* controls */}
-                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                   <input
-                    className={cx('input input-sm input-num !w-[76px]', r.quantity === null && '!border-attn')}
+                    className={cx('input input-sm input-num !w-[76px]', r.quantity === null && '!border-gold')}
                     inputMode="decimal"
                     aria-label="Quantity"
                     placeholder="qty"
@@ -291,7 +298,7 @@ export function StagingList({
                     value={r.prep}
                     onChange={(prep) => {
                       patch(r.id, { prep });
-                      void match({ id: r.id, name: r.name, prep });
+                      void match({ id: r.id, name: r.name, prep, slot: r.slot });
                     }}
                   />
                   <select className="input input-sm !w-auto" value={r.slot} aria-label="Meal slot" onChange={(e) => patch(r.id, { slot: e.target.value as MealSlot })}>
@@ -304,7 +311,7 @@ export function StagingList({
                 </div>
 
                 {/* live line macros */}
-                <div className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-[12.5px]">
+                <div className="mt-2 flex flex-wrap items-baseline gap-x-3.5 gap-y-1 text-[12.5px]">
                   <span className="text-ink-3">
                     <Num value={grams.grams} decimals={0} unit="g" estimated={grams.estimated} why={grams.note ?? undefined} unknownTip={grams.note ?? undefined} />
                   </span>
@@ -314,13 +321,13 @@ export function StagingList({
                   {!compact ? (
                     <>
                       <span className="text-ink-2">
-                        P <Num value={macros.protein_g} decimals={1} estimated={fromPhoto} />
+                        <span className="font-semibold text-accent-ink">P</span> <Num value={macros.protein_g} decimals={1} estimated={fromPhoto} />
                       </span>
                       <span className="text-ink-2">
-                        C <Num value={macros.carbohydrate_g} decimals={1} estimated={fromPhoto} />
+                        <span className="font-semibold text-coral-ink">C</span> <Num value={macros.carbohydrate_g} decimals={1} estimated={fromPhoto} />
                       </span>
                       <span className="text-ink-2">
-                        F <Num value={macros.fat_g} decimals={1} estimated={fromPhoto} />
+                        <span className="font-semibold text-gold-ink">F</span> <Num value={macros.fat_g} decimals={1} estimated={fromPhoto} />
                       </span>
                     </>
                   ) : null}
@@ -358,28 +365,31 @@ export function StagingList({
           ])
         }
       >
-        <Plus size={13} /> Add row
+        <Plus size={13} aria-hidden /> Add row
       </button>
 
       {/* live subtotal */}
-      <div className="panel-sunk mt-3 px-4 py-3">
+      <div className="panel-sunk mt-3 px-4 py-3.5">
         <div className="flex items-baseline justify-between gap-3">
           <span className="eyebrow">Subtotal · {checked.length} selected</span>
-          <span className="text-[22px] font-semibold text-ink">
+          <span className="text-[22px] font-semibold tracking-[-0.02em] text-ink">
             <Num value={energyValue(sum.totals.energy_kcal, units)} unit={units.energy_unit} partial={{ known: sum.known.energy_kcal, total: sum.count }} />
           </span>
         </div>
-        <div className="mt-1.5 grid grid-cols-3 gap-3 text-[13px] text-ink-2">
-          <span>
-            <span className="eyebrow mr-1.5 !tracking-[0.08em]">P</span>
+        <div className="mt-2 grid grid-cols-3 gap-3 text-[13px] text-ink-2">
+          <span className="flex items-center gap-1.5">
+            <span className="h-2 w-2 shrink-0 rounded-[2px] bg-accent" aria-hidden />
+            <span className="text-[11px] font-bold uppercase tracking-[0.08em] text-accent-ink">P</span>
             <Num value={sum.totals.protein_g} decimals={1} unit="g" partial={{ known: sum.known.protein_g, total: sum.count }} />
           </span>
-          <span>
-            <span className="eyebrow mr-1.5 !tracking-[0.08em]">C</span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-2 w-2 shrink-0 rounded-[2px] bg-coral" aria-hidden />
+            <span className="text-[11px] font-bold uppercase tracking-[0.08em] text-coral-ink">C</span>
             <Num value={sum.totals.carbohydrate_g} decimals={1} unit="g" partial={{ known: sum.known.carbohydrate_g, total: sum.count }} />
           </span>
-          <span>
-            <span className="eyebrow mr-1.5 !tracking-[0.08em]">F</span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-2 w-2 shrink-0 rounded-[2px] bg-gold" aria-hidden />
+            <span className="text-[11px] font-bold uppercase tracking-[0.08em] text-gold-ink">F</span>
             <Num value={sum.totals.fat_g} decimals={1} unit="g" partial={{ known: sum.known.fat_g, total: sum.count }} />
           </span>
         </div>
@@ -393,11 +403,11 @@ export function StagingList({
       ) : null}
 
       <button type="button" className="btn btn-primary btn-lg mt-3 w-full" disabled={busy || committable.length === 0} onClick={() => void commit()}>
-        {busy ? <Loader2 size={16} className="animate-spin" /> : <ChefHat size={16} />}
+        {busy ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <ChefHat size={16} aria-hidden />}
         Log <span className="num">{committable.length}</span> item{committable.length === 1 ? '' : 's'}
       </button>
       {checked.length > committable.length ? (
-        <p className="mt-1.5 text-center text-[11.5px] text-attn">
+        <p className="mt-1.5 text-center text-[11.5px] text-gold-ink">
           {checked.length - committable.length} row{checked.length - committable.length === 1 ? ' needs' : 's need'} a quantity.
         </p>
       ) : null}
@@ -427,8 +437,8 @@ const VERIFICATION_LABEL: Record<FoodSearchResult['verification'], string> = {
 };
 
 /**
- * Where a food's numbers come from: `USDA`, `Label`, `Open Food Facts`, `Recipe`, `Custom` (yours), or
- * `~ Est.` for an estimate / unverified entry — tinted `attn` so a guess never passes for a measured value.
+ * Where a food's numbers come from: `USDA`, `OFF` (Open Food Facts), `Label`, `Recipe`, `My Food` (yours), or
+ * `~ Est.` for an estimate / unverified entry — tinted with crisp flat semantic chips, never bare dots.
  */
 export function SourceChip({ food }: { food: Pick<FoodSearchResult, 'source' | 'verification' | 'completeness_core_pct'> }) {
   const pct = Math.round(food.completeness_core_pct);
@@ -441,19 +451,19 @@ export function SourceChip({ food }: { food: Pick<FoodSearchResult, 'source' | '
     );
   }
   const type = food.source.source_type;
-  const label =
+  const meta =
     type === 'open_food_facts'
-      ? 'Open Food Facts'
+      ? { label: 'OFF', full: 'Open Food Facts', tone: 'chip-cobalt' }
       : type.startsWith('usda')
-        ? 'USDA'
+        ? { label: 'USDA', full: 'USDA FoodData Central', tone: 'chip-accent' }
         : type === 'recipe_calculation'
-          ? 'Recipe'
+          ? { label: 'Recipe', full: 'Saved recipe', tone: 'chip-gold' }
           : type === 'label_ocr' || food.verification === 'label_verified'
-            ? 'Label'
-            : 'Custom';
+            ? { label: 'Label', full: 'Nutrition label', tone: '' }
+            : { label: 'My Food', full: 'Custom food', tone: 'chip-coral' };
   return (
-    <span className="chip" data-tip={`${VERIFICATION_LABEL[food.verification]} · ${coverage}`}>
-      {label}
+    <span className={cx('chip', meta.tone)} data-tip={`${meta.full} · ${VERIFICATION_LABEL[food.verification]} · ${coverage}`}>
+      {meta.label}
       <span className="num">{pct}%</span>
     </span>
   );

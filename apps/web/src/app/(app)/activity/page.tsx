@@ -6,23 +6,22 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../../../lib/client/api';
 import { addDays, fmtDate, localDate } from '../../../lib/client/format';
 import { useApi, useMounted, useNow } from '../../../lib/client/hooks';
-import { InboxRow, matchesScope, ReceiptRow, ReceiptScopeFilter, type ReceiptScope } from '../../../components/activity/Receipts';
+import { CHANNEL_META, InboxRow, matchesScope, ReceiptRow, ReceiptScopeFilter, type ReceiptScope } from '../../../components/activity/Receipts';
 import { DateStepper } from '../../../components/today/DateStepper';
+import { IconReceipts } from '../../../components/ui/CadenceIcons';
 import { useToast } from '../../../components/ui/Toast';
-import { EmptyState, LoadError, PageHeader, SectionHead, Segmented, SkeletonRows, ViewTabs } from '../../../components/ui/kit';
+import { Card, cx, EmptyState, LoadError, PageHeader, SectionHead, Segmented, SkeletonRows, ViewTabs } from '../../../components/ui/kit';
 
 type Channel = 'all' | 'manual' | 'agent' | 'mcp' | 'system';
 type InboxFilter = 'open' | 'all';
 type ActivityTab = 'receipts' | 'inbox';
 
+type SourceChannel = Exclude<Channel, 'all'>;
+const SOURCES: SourceChannel[] = ['manual', 'agent', 'mcp', 'system'];
 const CHANNELS: { value: Channel; label: string; tip: string }[] = [
   { value: 'all', label: 'All', tip: 'Every channel' },
-  { value: 'manual', label: 'Manual', tip: 'Logged directly in the app' },
-  { value: 'agent', label: 'AI Coach', tip: 'Written by Coach' },
-  { value: 'mcp', label: 'MCP', tip: 'Written by a connected app' },
-  { value: 'system', label: 'System', tip: 'Scheduled or automatic' },
+  ...SOURCES.map((value) => ({ value, label: CHANNEL_META[value].label, tip: CHANNEL_META[value].tip })),
 ];
-const TONE: Record<Exclude<Channel, 'all'>, string> = { manual: 'var(--ink-2)', agent: 'var(--accent)', mcp: 'var(--gold)', system: 'var(--line-strong)' };
 const PAGE = 60;
 const DAY_LIMIT = 200;
 const CLOSED = new Set(['acted', 'dismissed', 'expired']);
@@ -108,7 +107,7 @@ export default function ActivityPage() {
   }, [items]);
 
   const mix = useMemo(() => {
-    const counts: Record<Exclude<Channel, 'all'>, number> = { manual: 0, agent: 0, mcp: 0, system: 0 };
+    const counts: Record<SourceChannel, number> = { manual: 0, agent: 0, mcp: 0, system: 0 };
     for (const item of items) counts[item.source_channel] += 1;
     return counts;
   }, [items]);
@@ -145,6 +144,18 @@ export default function ActivityPage() {
   }, [targetId, tab, inboxFilter]);
 
   const inboxItems = (inbox.data ?? []).filter((i) => inboxFilter === 'all' || !CLOSED.has(i.status));
+  // Goal proposals carry their before/after comparison on the goals overview: read it once, only when needed.
+  const wantsGoals = tab === 'inbox' && inboxItems.some((i) => (i.action as { type?: unknown } | null)?.type === 'review_goal_proposal');
+  const goals = useApi(wantsGoals ? 'activity:goal-proposals' : null, (signal) => api.goals.overview(signal));
+  const goalDiff = useMemo(() => {
+    const map = new Map<string, Record<string, unknown>>();
+    for (const p of goals.data?.proposals ?? []) if (p.comparison) map.set(p.id, p.comparison);
+    return map;
+  }, [goals.data]);
+  const diffFor = (item: InboxItemDto) => {
+    const goalId = (item.action as { goal_id?: unknown } | null)?.goal_id;
+    return typeof goalId === 'string' ? (goalDiff.get(goalId) ?? null) : null;
+  };
   const openCount = (inbox.data ?? []).filter((i) => !CLOSED.has(i.status)).length;
   const todayStr = today ?? localDate();
 
@@ -192,28 +203,58 @@ export default function ActivityPage() {
             }
           />
           <ReceiptScopeFilter scope={scope} onChange={setScope} />
-          <label className="mb-4 flex items-center gap-2 text-[12px] text-ink-2 md:hidden">
-            Source
-            <select className="input input-sm !w-auto" value={channel} onChange={(e) => setChannel(e.target.value as Channel)}>
-              {CHANNELS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-            </select>
-          </label>
+          {/* Phones: channel pills with each channel's glyph, one row that scrolls sideways to the screen edge. */}
+          <div role="group" aria-label="Filter by channel" className="no-scrollbar -mx-4 mb-4 flex flex-nowrap gap-1.5 overflow-x-auto px-4 md:hidden">
+            {CHANNELS.map((option) => {
+              const on = channel === option.value;
+              const Icon = option.value === 'all' ? IconReceipts : CHANNEL_META[option.value].icon;
+              const tone = option.value === 'all' ? 'ink' : CHANNEL_META[option.value].tone;
+              return (
+                <button key={option.value} type="button" className="pill shrink-0 whitespace-nowrap" data-tone="quiet" data-on={on} aria-pressed={on} title={option.tip} onClick={() => setChannel(option.value)}>
+                  <Icon size={14} tone={tone} className="shrink-0" />
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
 
           {items.length > 0 && channel === 'all' ? (
-            <div className="mb-5">
-              <div className="flex h-2 w-full overflow-hidden rounded-full" role="img" aria-label={`Of the ${items.length} receipts loaded: ${mix.manual} manual, ${mix.agent} AI Coach, ${mix.mcp} MCP, ${mix.system} system`}>
-                {(Object.keys(mix) as Exclude<Channel, 'all'>[]).map((k) => (mix[k] > 0 ? <span key={k} style={{ width: `${(mix[k] / items.length) * 100}%`, background: TONE[k] }} className="h-full border-r-2 border-bg last:border-r-0" /> : null))}
+            <Card className="mb-6" padded={false}>
+              <div className="flex items-baseline justify-between gap-3 px-4 pt-3.5 sm:px-5">
+                <p className="eyebrow">Channel mix</p>
+                <p className="num text-[11.5px] text-ink-3">{items.length} {selectedDate ? 'on this day' : 'loaded'}</p>
               </div>
-              <p className="mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 text-[11.5px] text-ink-3">
-                {CHANNELS.filter((c) => c.value !== 'all').map((c) => (
-                  <span key={c.value} className="flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-full" style={{ background: TONE[c.value as Exclude<Channel, 'all'>] }} />
-                    {c.label} <span className="num text-ink-2">{mix[c.value as Exclude<Channel, 'all'>]}</span>
-                  </span>
-                ))}
-                <span className="num ml-auto">{items.length} {selectedDate ? 'on day' : 'loaded'}</span>
-              </p>
-            </div>
+              <div
+                className="mx-4 mt-2.5 flex h-2.5 overflow-hidden rounded-[4px] bg-sunken sm:mx-5"
+                role="img"
+                aria-label={`Of the ${items.length} receipts loaded: ${mix.manual} manual, ${mix.agent} AI Coach, ${mix.mcp} MCP, ${mix.system} system`}
+              >
+                {SOURCES.map((k) => (mix[k] > 0 ? <span key={k} style={{ width: `${(mix[k] / items.length) * 100}%`, background: CHANNEL_META[k].bar }} className="h-full border-r-2 border-elevated last:border-r-0" /> : null))}
+              </div>
+              <ul className="mt-3 grid grid-cols-2 border-t border-line sm:grid-cols-4">
+                {SOURCES.map((k, i) => {
+                  const meta = CHANNEL_META[k];
+                  return (
+                    <li key={k} className={cx('border-line', i % 2 === 1 && 'border-l', i >= 2 && 'border-t sm:border-t-0', i >= 1 && 'sm:border-l')}>
+                      <button
+                        type="button"
+                        className="group flex min-h-11 w-full items-center gap-2.5 px-4 py-3 text-left transition-colors duration-150 hover:bg-surface sm:px-5"
+                        onClick={() => setChannel(k)}
+                        title={`Show only ${meta.label} receipts`}
+                      >
+                        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-surface group-hover:bg-elevated">
+                          <meta.icon size={17} tone={meta.tone} />
+                        </span>
+                        <span className="min-w-0">
+                          <span className="block truncate text-[12px] font-medium text-ink-3">{meta.label}</span>
+                          <span className="num num-display block text-[17px] font-semibold leading-tight text-ink">{mix[k]}</span>
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </Card>
           ) : null}
 
           {receipts.initial || (receipts.data?.key !== listKey && !receipts.error) ? (
@@ -221,30 +262,30 @@ export default function ActivityPage() {
           ) : receipts.data?.key !== listKey ? (
             <LoadError error={receipts.error} what="your receipts" onRetry={receipts.reload} />
           ) : items.length === 0 ? (
-            <EmptyState
-              title="No matching receipts"
-            >
+            <EmptyState title="No matching receipts">
               {exhausted ? 'Try another scope, channel, or date.' : 'Load older receipts to continue searching this scope.'}
             </EmptyState>
           ) : (
-            <div className={receipts.loading ? ' transition-opacity' : 'transition-opacity'}>
+            <div className="space-y-4">
               {groups.map(([day, list]) => (
-                <div key={day} className="mb-6">
-                  <h3 className="sticky top-[56px] z-[1] -mx-1 flex items-baseline justify-between bg-bg/92 px-1 py-1.5 backdrop-blur">
+                <Card key={day} padded={false} className="overflow-hidden">
+                  <h3 className="flex items-baseline justify-between gap-3 border-b border-line bg-surface px-4 py-2.5 sm:px-5">
                     <span className="text-[13px] font-semibold text-ink">{day === todayStr ? 'Today' : fmtDate(day, { year: day.slice(0, 4) !== todayStr.slice(0, 4) })}</span>
-                    <span className="num text-[11px] text-ink-3">{list.length}</span>
+                    <span className="num text-[11px] text-ink-3">
+                      {list.length} receipt{list.length === 1 ? '' : 's'}
+                    </span>
                   </h3>
-                  <ul>
+                  <ul className="px-4 sm:px-5 [&>li:first-child]:border-t-0">
                     {list.map((item) => (
                       <ReceiptRow key={item.id} item={item} now={now} />
                     ))}
                   </ul>
-                </div>
+                </Card>
               ))}
             </div>
           )}
           {receipts.data?.key === listKey && !exhausted ? (
-            <div className="flex justify-center py-2">
+            <div className="flex justify-center pt-5">
               <button type="button" className="btn tactile" disabled={loadingMore} onClick={() => void loadMore()}>
                 {loadingMore ? <Loader2 size={14} className="animate-spin" /> : null} Load older
               </button>
@@ -279,9 +320,9 @@ export default function ActivityPage() {
               Proposals and digests appear here.
             </EmptyState>
           ) : (
-            <ul>
+            <ul className="space-y-3">
               {inboxItems.map((item) => (
-                <InboxRow key={item.id} item={item} highlighted={item.id === targetId} />
+                <InboxRow key={item.id} item={item} card highlighted={item.id === targetId} diff={diffFor(item)} />
               ))}
             </ul>
           )}

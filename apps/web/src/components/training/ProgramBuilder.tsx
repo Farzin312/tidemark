@@ -1295,7 +1295,7 @@ function SpanMap({ days, span }: { days: EditDay[]; span: number }) {
           return (
             <li
               key={i}
-              className={cx('num flex h-6 min-w-6 items-center justify-center rounded-md border px-1 text-[10.5px] font-semibold', name ? 'border-line-strong bg-surface text-ink' : 'border-line text-ink-3')}
+              className={cx('num flex h-6 min-w-6 items-center justify-center rounded-md border px-1 text-[10.5px] font-semibold', name ? 'border-accent/45 bg-accent-soft text-accent-ink' : 'border-dashed border-line-strong text-ink-3')}
               title={name ? `Day ${i + 1}: ${name}` : `Day ${i + 1}: rest`}
             >
               {i + 1}

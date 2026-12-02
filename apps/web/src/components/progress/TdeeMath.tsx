@@ -62,13 +62,13 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
   const method = METHOD[tdee.method];
 
   return (
-    <div className="grid gap-8 lg:grid-cols-12">
-      <div className="min-w-0 lg:col-span-8">
+    <div className="grid items-start gap-4 @3xl/progress:grid-cols-[minmax(0,1.8fr)_minmax(0,1fr)]">
+      <div className="card min-w-0 p-4 sm:p-5">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="min-w-0">
             <p className="eyebrow">Estimated daily expenditure</p>
             <p className="mt-1 text-[38px] font-semibold leading-none text-ink sm:text-[44px]">
-              <Num value={energy(updated)} className="num-display" unit={`${units.energy_unit}/day`} estimated why="Adaptive estimate from intake and weight trend" />
+              <Num value={energy(updated)} className="kin" unit={`${units.energy_unit}/day`} estimated why="Adaptive estimate from intake and weight trend" />
             </p>
             {tdee.ci95_low !== undefined && tdee.ci95_high !== undefined ? (
               <p className="num mt-2 text-[12px] text-ink-3">
@@ -95,7 +95,7 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
             </div>
             <ol className="space-y-2 sm:space-y-0.5">
               <Row label="Mean intake" sub={windowDays !== null ? `${usable ?? '—'} of ${windowDays} usable days` : undefined} value={energy(intake)}>
-                <Dot at={pct(intake)} />
+                <Tick at={pct(intake)} />
               </Row>
               <Row
                 label="Weight trend adjustment"
@@ -106,10 +106,10 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
                 <Segment from={pct(intake)} to={pct(candidate)} tone="cobalt" />
               </Row>
               <Row label="Candidate" sub="This window alone" value={energy(candidate)}>
-                <Dot at={pct(candidate)} tone="cobalt" />
+                <Tick at={pct(candidate)} tone="cobalt" />
               </Row>
               <Row label={windows.length > 1 ? 'Previous' : 'Prior'} sub={windows.length > 1 ? 'Before this window' : 'Mifflin-St Jeor prior'} value={energy(before)}>
-                <Dot at={pct(before)} />
+                <Tick at={pct(before)} />
               </Row>
               <Row
                 label="Damping"
@@ -121,7 +121,7 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
               </Row>
               <Row label="Updated estimate" sub={latest ? `Ending ${fmtDate(latest.end_date, { weekday: false })}` : undefined} value={energy(updated)} strong>
                 {tdee.ci95_low !== undefined && tdee.ci95_high !== undefined ? <Whisker from={pct(tdee.ci95_low)} to={pct(tdee.ci95_high)} /> : null}
-                <Dot at={pct(updated)} tone="accent" big />
+                <Tick at={pct(updated)} tone="accent" big />
               </Row>
             </ol>
           </div>
@@ -133,7 +133,7 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
 
         {tdee.math && tdee.math.length > 0 ? (
           <details className="mt-6 border-t border-line pt-3.5">
-            <summary className="cursor-pointer text-[12.5px] font-semibold text-ink-2">Calculation steps (kg, cm, kcal) · {tdee.math.length}</summary>
+            <summary className="min-h-11 cursor-pointer text-[12.5px] font-semibold text-ink-2">Calculation steps (kg, cm, kcal) · {tdee.math.length}</summary>
             <ol className="mt-3 space-y-2">
               {tdee.math.map((line, i) => (
                 <li key={i} className="flex gap-2.5 text-[12px] leading-snug text-ink-2">
@@ -146,7 +146,7 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
         ) : null}
       </div>
 
-      <aside className="min-w-0 space-y-5 border-t border-line pt-6 lg:col-span-4 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
+      <aside data-tone="cobalt" className="card min-w-0 space-y-5 p-4 sm:p-5">
         <div>
           <p className="eyebrow">Data sufficiency</p>
           <div className="mt-4 space-y-4">
@@ -180,7 +180,7 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
 
         {excluded.length > 0 ? (
           <details className="border-t border-line pt-4">
-            <summary className="eyebrow flex cursor-pointer list-none items-center justify-between">
+            <summary className="eyebrow flex min-h-11 cursor-pointer list-none items-center justify-between">
               <span>
                 Excluded days · <span className="num">{excluded.length}</span>
               </span>
@@ -203,7 +203,7 @@ export function TdeeMath({ tdee, weight, warnings }: { tdee: ProgressOverviewDto
 
         {windows.length > 1 ? (
           <details className="border-t border-line pt-4">
-            <summary className="eyebrow flex cursor-pointer list-none items-center justify-between">
+            <summary className="eyebrow flex min-h-11 cursor-pointer list-none items-center justify-between">
               <span>
                 Window history · <span className="num">{windows.length}</span>
               </span>
@@ -247,13 +247,13 @@ function Row({ label, sub, value, delta = false, strong = false, children }: { l
   );
 }
 
-function Dot({ at, tone = 'ink', big = false }: { at: number; tone?: 'ink' | 'cobalt' | 'accent'; big?: boolean }) {
+function Tick({ at, tone = 'ink', big = false }: { at: number; tone?: 'ink' | 'cobalt' | 'accent'; big?: boolean }) {
   const color = tone === 'accent' ? 'var(--accent)' : tone === 'cobalt' ? 'var(--cobalt)' : 'var(--ink)';
-  const size = big ? 15 : 10;
+  const height = big ? 20 : 14;
   return (
     <span
-      className="fade-in absolute top-1/2 rounded-full border-2 border-bg"
-      style={{ left: `${at}%`, width: size, height: size, marginLeft: -size / 2, marginTop: -size / 2, background: color }}
+      className="fade-in absolute top-1/2 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-[2px]"
+      style={{ left: `${at}%`, height, background: color }}
       aria-hidden
     />
   );

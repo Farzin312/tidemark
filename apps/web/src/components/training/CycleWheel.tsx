@@ -11,7 +11,7 @@ export interface WheelDay {
 
 /**
  * Training Cycle Wheel: one arc per session in the rotation.
- * Sequence-based with luminous focus, smooth `.arc-draw` reveal, and full keyboard navigation.
+ * Sequence-based with a marked next session, smooth `.arc-draw` reveal, and full keyboard navigation.
  */
 export function CycleWheel({
   days,
@@ -45,13 +45,13 @@ export function CycleWheel({
 
   return (
     <div
-      className="surface-luminous relative mx-auto"
-      style={{ width: size, maxWidth: '100%', ['--glow-inset' as string]: '-4%' } as CSSProperties}
+      className="relative mx-auto"
+      style={{ width: size, maxWidth: '100%' }}
     >
       <svg
         viewBox="0 0 220 220"
         className="block w-full overflow-visible"
-        role="img"
+        role={onPick ? 'group' : 'img'}
         aria-label={n === 0 ? 'No rotation set up' : `Rotation of ${n} sessions${next ? `, session ${next} is next` : ''}`}
       >
         {n === 0 ? <circle cx={c} cy={c} r={r} fill="none" stroke="var(--line-strong)" strokeWidth={14} strokeDasharray="2 8" /> : null}
@@ -78,24 +78,25 @@ export function CycleWheel({
               tabIndex={interactive ? 0 : undefined}
               aria-pressed={interactive ? isPicked : undefined}
               aria-label={interactive ? `Session ${d.position}: ${d.name}, ${status}` : undefined}
-              className={interactive ? 'cursor-pointer outline-none transition-opacity duration-150 hover:opacity-85 focus-visible:opacity-100' : undefined}
+              className={interactive ? 'cursor-pointer outline-none transition-opacity duration-150 hover:opacity-85 focus-visible:outline-2 focus-visible:outline-cobalt' : undefined}
             >
               <title>{`${d.position}. ${d.name}${d.focus ? ` — ${d.focus}` : ''} (${status})`}</title>
+              {interactive && <path d={dPath} fill="none" stroke="transparent" strokeWidth={44} />}
               <path
                 d={dPath}
                 fill="none"
                 stroke="var(--line)"
                 strokeWidth={isPicked ? 19 : 14}
-                strokeLinecap="round"
+                strokeLinecap="butt"
               />
               {done ? (
                 <path
                   className="arc-draw"
                   d={dPath}
                   fill="none"
-                  stroke="var(--ink)"
+                  stroke="var(--cobalt)"
                   strokeWidth={isPicked ? 19 : 14}
-                  strokeLinecap="round"
+                  strokeLinecap="butt"
                   strokeDasharray={`${len} ${len}`}
                   strokeDashoffset={0}
                   opacity={0.82}
@@ -110,13 +111,13 @@ export function CycleWheel({
                     fill="none"
                     stroke="var(--accent)"
                     strokeWidth={isPicked ? 19 : 14}
-                    strokeLinecap="round"
+                    strokeLinecap="butt"
                     strokeDasharray={`${len} ${len}`}
                     strokeDashoffset={0}
                     style={{ ['--len' as string]: len, animationDelay: `${i * 55}ms` } as CSSProperties}
                   />
-                  <circle cx={mid.x} cy={mid.y} r={9} fill="var(--accent)" opacity={0.22} />
-                  <circle cx={mid.x} cy={mid.y} r={3.5} fill="var(--on-accent)" />
+                  <path d="m-4 -4 5 4 -5 4" transform={`translate(${mid.x} ${mid.y}) rotate(${midAngle})`}
+                    fill="none" stroke="var(--on-accent)" strokeWidth={2.5} strokeLinejoin="round" />
                 </>
               ) : null}
               <text

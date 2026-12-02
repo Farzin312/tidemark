@@ -6,9 +6,10 @@ import type { RecipeDto } from '@cadence/contracts';
 import { api, notifyDataChanged, type FoodAliasDto, type FoodSearchResult } from '../../lib/client/api';
 import { fmt, toNumber } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
+import { playSound } from '../../lib/client/sound';
 import { cx, EmptyState, InlineError, LoadError, Segmented, Sheet, SkeletonRows } from '../ui/kit';
 import { useToast } from '../ui/Toast';
-import { FoodSearch } from './FoodSearch';
+import { FoodSearch, preferredGrams } from './FoodSearch';
 
 /** What a shortcut points at, as chosen in the editor. */
 interface Target {
@@ -69,9 +70,9 @@ export function AliasManager() {
 
   return (
     <div>
-      <div className="flex items-center justify-between gap-3 py-4">
+      <div className="flex items-center justify-between gap-3 pb-3">
         <p className="min-w-0 text-[12.5px] leading-snug text-ink-3">Type or say a phrase — “my coffee” — and it logs the same food at the same weight.</p>
-        <button type="button" className="btn btn-ink btn-sm min-h-[44px] shrink-0 sm:min-h-[32px]" onClick={() => setDraft({ id: null, phrase: '', target: null, grams: '' })}>
+        <button type="button" className="btn btn-sm min-h-[44px] shrink-0 sm:min-h-[32px]" onClick={() => setDraft({ id: null, phrase: '', target: null, grams: '' })}>
           <Plus size={14} aria-hidden /> New shortcut
         </button>
       </div>
@@ -87,17 +88,19 @@ export function AliasManager() {
       ) : (
         <ul className="divide-y divide-line border-y border-line">
           {list.map((a) => (
-            <li key={a.id} className="flex items-center gap-3 py-2.5">
-              <Zap size={14} className="shrink-0 text-accent" aria-hidden />
+            <li key={a.id} className="flex items-center gap-3 py-3">
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent-ink">
+                <Zap size={14} aria-hidden />
+              </span>
               <div className="min-w-0 flex-1">
                 <p className="truncate text-[14px] font-semibold tracking-[-0.01em] text-ink">“{a.alias_text}”</p>
-                <p className="mt-0.5 flex flex-wrap items-center gap-x-2.5 text-[12px] text-ink-3">
+                <p className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-ink-3">
                   <span className="min-w-0 truncate text-ink-2">
                     {a.food_name}
-                    {a.food_kind === 'recipe' ? <span className="text-ink-3"> · recipe</span> : null}
+                    {a.food_kind === 'recipe' ? ' · recipe' : ''}
                   </span>
-                  <span className="num">{a.default_grams !== null ? `${fmt(a.default_grams)} g` : 'default portion'}</span>
-                  <span className="num" data-tip={a.last_used_at ? `Last used ${new Date(a.last_used_at).toLocaleDateString()}` : 'Not used yet'}>
+                  <span className="chip num">{a.default_grams !== null ? `${fmt(a.default_grams)} g` : 'portion'}</span>
+                  <span className="chip chip-accent num" data-tip={a.last_used_at ? `Last used ${new Date(a.last_used_at).toLocaleDateString()}` : 'Not used yet'}>
                     used {fmt(a.use_count)}×
                   </span>
                 </p>
@@ -166,8 +169,11 @@ function ShortcutEditor({ draft, onClose, onSaved }: { draft: Draft; onClose: ()
   const gramsInvalid = gramsText.trim() !== '' && (grams === null || !(grams > 0));
   const problem = !phrase.trim() ? 'Enter a phrase' : !target ? 'Choose a food or recipe' : gramsInvalid ? 'Default weight must be more than 0 g' : null;
 
-  const chooseFood = (food: FoodSearchResult) =>
-    setTarget({ food_id: food.food_id, name: food.brand ? `${food.name} · ${food.brand}` : food.name, kind: food.kind, suggestedGrams: food.default_portion?.gram_weight ?? null });
+  const chooseFood = (food: FoodSearchResult, pickedGrams?: number | null) => {
+    const suggested = pickedGrams && pickedGrams > 0 ? pickedGrams : preferredGrams(food);
+    setTarget({ food_id: food.food_id, name: food.brand ? `${food.name} · ${food.brand}` : food.name, kind: food.kind, suggestedGrams: suggested });
+    if (gramsText.trim() === '' && suggested) setGramsText(String(Math.round(suggested)));
+  };
   const chooseRecipe = (recipe: RecipeDto) => {
     if (!recipe.food_id) return;
     setTarget({ food_id: recipe.food_id, name: recipe.name, kind: 'recipe', suggestedGrams: recipe.serving_grams });
@@ -182,6 +188,7 @@ function ShortcutEditor({ draft, onClose, onSaved }: { draft: Draft; onClose: ()
       const res = await api.foods.aliases.upsert({ alias: phrase.trim(), food_id: target.food_id, default_grams: grams });
       // Renaming creates the new phrase first, then retires the old one so there is never a gap.
       if (draft.id && res.alias.id !== draft.id) await api.foods.aliases.remove(draft.id).catch(() => undefined);
+      playSound('log');
       notifyDataChanged();
       toast.push({ title: `Shortcut “${res.alias.alias_text}” saved`, detail: `→ ${res.alias.food_name}${grams ? ` · ${fmt(grams)} g` : ''}`, tone: 'ok' });
       onSaved(res.alias);
@@ -203,11 +210,11 @@ function ShortcutEditor({ draft, onClose, onSaved }: { draft: Draft; onClose: ()
       width={560}
       footer={
         <div className="flex flex-wrap items-center gap-3 pb-[env(safe-area-inset-bottom)] sm:pb-0">
-          <p className="min-w-0 flex-1 text-[12px] text-attn">{problem && (phrase.trim() || target) ? problem : ''}</p>
+          <p className="min-w-0 flex-1 text-[12px] text-gold-ink">{problem && (phrase.trim() || target) ? problem : ''}</p>
           <button type="button" className="btn btn-quiet min-h-[44px] sm:min-h-0" onClick={onClose} disabled={busy}>
             Cancel
           </button>
-          <button type="button" className="btn btn-primary tactile min-h-[44px] sm:min-h-0" disabled={problem !== null || busy} onClick={() => void save()}>
+          <button type="button" className="btn btn-primary min-h-[44px] sm:min-h-0" disabled={problem !== null || busy} onClick={() => void save()}>
             {busy ? <Loader2 size={14} className="animate-spin" aria-hidden /> : null} Save shortcut
           </button>
         </div>
@@ -236,6 +243,7 @@ function ShortcutEditor({ draft, onClose, onSaved }: { draft: Draft; onClose: ()
             label="Shortcut target type"
             value={source}
             onChange={setSource}
+            tone="accent"
             options={[
               { value: 'food', label: 'Food' },
               { value: 'recipe', label: 'Recipe' },
@@ -244,7 +252,7 @@ function ShortcutEditor({ draft, onClose, onSaved }: { draft: Draft; onClose: ()
         </div>
 
         {target ? (
-          <div className="mt-3 flex items-center gap-3 border-l-2 border-accent/60 pl-3">
+          <div className="mt-3 flex items-center gap-3 rounded-2xl border border-line border-l-[3px] border-l-accent bg-surface/65 p-3">
             <div className="min-w-0 flex-1">
               <p className="truncate text-[14px] font-semibold text-ink">{target.name}</p>
               <p className="text-[11.5px] text-ink-3">{target.kind === 'recipe' ? 'Recipe' : target.kind === 'user_custom' ? 'Your food' : target.kind === 'branded' ? 'Branded food' : 'Generic food'}</p>
@@ -287,7 +295,7 @@ function ShortcutEditor({ draft, onClose, onSaved }: { draft: Draft; onClose: ()
           <span className="flex items-center gap-1.5">
             <input
               id={`${uid}-grams`}
-              className={cx('input input-num min-h-[44px] !w-[110px] sm:min-h-0', gramsInvalid && '!border-attn')}
+              className={cx('input input-num min-h-[44px] !w-[110px] sm:min-h-0', gramsInvalid && '!border-gold')}
               inputMode="decimal"
               value={gramsText}
               onChange={(e) => setGramsText(e.target.value)}

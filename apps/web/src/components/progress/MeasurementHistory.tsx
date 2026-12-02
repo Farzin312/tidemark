@@ -103,7 +103,7 @@ function parseMeasurementActivity(
   };
 }
 
-/** Hairline-divided history of recorded weights, body fat %, and body measurements with 1-click delete. */
+/** Chronological history of recorded weights, body fat %, and body measurements with 1-click delete. */
 export function MeasurementHistory({
   data,
   onRemoved,
@@ -289,18 +289,18 @@ export function MeasurementHistory({
         </div>
       ) : null}
 
-      <ul className="divide-y divide-line border-y border-line">
+      <ul className="grid gap-2 @3xl/progress:grid-cols-2">
         {visible.map((row) => {
           const label = METRIC_LABEL[row.metric] ?? titleCase(row.metric);
           const display = measurementDisplay(row.value, row.unit, units);
           const decimals = row.unit === 'bpm' ? 0 : 1;
           const isDeleting = deletingKey === row.key;
           return (
-            <li key={row.key} className="flex items-center gap-3 py-2.5 sm:gap-4">
-              <span className="num w-[82px] shrink-0 text-[12px] text-ink-3 sm:w-[92px]">
+            <li key={row.key} className="card grid min-w-0 grid-cols-[minmax(0,1fr)_auto_44px] items-center gap-x-2 px-3 py-2.5 sm:px-4">
+              <span className="num col-start-1 row-start-1 text-xs text-ink-3">
                 {fmtDate(row.local_date, { year: row.local_date.slice(0, 4) !== currentYear })}
               </span>
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
+              <div className="col-start-1 row-start-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
                 <span className="truncate text-[13.5px] font-semibold text-ink">{label}</span>
                 {row.excluded_from_trend ? (
                   <span className="chip chip-dashed" title="Excluded from Kalman trend">
@@ -313,13 +313,13 @@ export function MeasurementHistory({
                   <span className="chip">{titleCase(row.source)}</span>
                 ) : null}
               </div>
-              <span className="num shrink-0 text-right text-[14.5px] font-semibold text-ink">
+              <span className="num col-start-2 row-span-2 row-start-1 text-right text-lg font-semibold text-ink">
                 <Num value={display.value} decimals={decimals} unit={display.unit} />
               </span>
               {row.id ? (
                 <button
                   type="button"
-                  className="btn btn-quiet btn-icon btn-sm min-h-11 min-w-11 sm:min-h-[34px] sm:min-w-11 sm:w-[34px] shrink-0 text-ink-3 hover:text-err"
+                  className="btn btn-quiet btn-icon tactile col-start-3 row-span-2 row-start-1 min-h-11 min-w-11 text-ink-3 hover:text-err"
                   aria-label={`Remove ${label.toLowerCase()} measurement from ${fmtDate(row.local_date)}`}
                   disabled={isDeleting || deletingKey !== null}
                   onClick={() => void handleRemove(row)}
@@ -327,7 +327,7 @@ export function MeasurementHistory({
                   {isDeleting ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
                 </button>
               ) : (
-                <span className="w-11 sm:w-[34px] shrink-0" aria-hidden />
+                <span className="col-start-3 row-span-2 row-start-1 w-11" aria-hidden />
               )}
             </li>
           );

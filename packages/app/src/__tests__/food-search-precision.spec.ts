@@ -6,7 +6,19 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { OpenFoodFactsClient, UsdaFdcClient, type HttpFetcher } from '@cadence/food-sources';
 import type { AppDeps } from '../core';
 import { aggregateTotals, markUnresolved, normalizeFoodText } from '../services/food-core';
-import { analyzeFoodQuery, classifyAliasMatch, classifyFoodMatch, clearExternalFoodCache, searchFoods } from '../services/foods';
+import {
+  analyzeFoodQuery,
+  classifyAliasMatch,
+  classifyFoodMatch,
+  clearExternalFoodCache,
+  computePersonalHistoryBoost,
+  damerauLevenshtein,
+  scoreFoodCandidate,
+  searchFoods,
+  stem,
+  tokenMatchStrength,
+  type PersonalHistoryStats,
+} from '../services/foods';
 
 const food = (name: string, brand: string | null = null) => ({ name, brand });
 const classify = (query: string, name: string, brand: string | null = null) => classifyFoodMatch(analyzeFoodQuery(query), food(name, brand));
@@ -267,5 +279,226 @@ describe('OpenFoodFactsClient.searchFoods', () => {
       throw new Error('should not be called');
     });
     await expect(off.searchFoods('   ')).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+  });
+});
+
+describe('damerauLevenshtein (optimal string alignment)', () => {
+  it.each([
+    ['', '', 0],
+    ['', 'abc', 3],
+    ['abc', '', 3],
+    ['abc', 'abc', 0],
+    ['egsg', 'eggs', 1], // one adjacent transposition
+    ['yogrt', 'yogurt', 1], // one insertion
+    ['chiken', 'chicken', 1],
+    ['bananna', 'banana', 1], // one deletion
+    ['kitten', 'sitting', 3],
+    ['ca', 'abc', 3], // OSA (not unrestricted DL): no edits inside a transposed pair
+  ] as const)('%s ↔ %s = %i', (a, b, d) => {
+    expect(damerauLevenshtein(a, b)).toBe(d);
+  });
+
+  it('is symmetric', () => {
+    for (const [a, b] of [['oats', 'oast'], ['protein', 'protien'], ['rice', 'ricotta']] as const) {
+      expect(damerauLevenshtein(a, b)).toBe(damerauLevenshtein(b, a));
+    }
+  });
+});
+
+describe('stemming, irregular plurals and spelling synonyms', () => {
+  it.each([
+    ['eggs', 'egg'],
+    ['berries', 'berry'],
+    ['tomatoes', 'tomato'],
+    ['dishes', 'dish'],
+    ['glass', 'glass'], // -ss is not a plural
+    ['bus', 'bus'], // too short to strip
+    ['loaves', 'loaf'],
+    ['leaves', 'leaf'],
+    ['halves', 'half'],
+    ['yoghurt', 'yogurt'],
+    ['yoghurts', 'yogurt'], // plural first, then the spelling synonym
+    ['prawns', 'shrimp'],
+    ['courgette', 'zucchini'],
+    ['oatmeal', 'oat'],
+    ['doughnut', 'donut'],
+  ] as const)('%s → %s', (token, expected) => {
+    expect(stem(token)).toBe(expected);
+  });
+
+  it('treats spelling variants as exact token matches', () => {
+    expect(tokenMatchStrength('yoghurt', 'yogurt')).toBe(1);
+    expect(tokenMatchStrength('aubergine', 'eggplant')).toBe(1);
+    // Exactness is literal-token based; a spelling variant is a strong (auto-resolvable) match, never a substitute.
+    expect(classifyFoodMatch(analyzeFoodQuery('greek yoghurt'), { name: 'Greek yogurt', brand: null })).toMatchObject({ match_quality: 'strong', missing_brand_or_product: false });
+  });
+});
+
+describe('tokenMatchStrength (typo tolerance with guard rails)', () => {
+  it('scores live-typing prefixes below exact matches', () => {
+    const s = tokenMatchStrength('chi', 'chicken');
+    expect(s).toBeGreaterThan(0.72);
+    expect(s).toBeLessThan(1);
+    expect(tokenMatchStrength('croissant', 'croissants')).toBe(1);
+  });
+
+  it('accepts single-edit typos on 5+ letter words', () => {
+    expect(tokenMatchStrength('yogrt', 'yogurt')).toBeCloseTo(0.74, 5);
+    expect(tokenMatchStrength('chiken', 'chicken')).toBeCloseTo(0.74, 5);
+    expect(tokenMatchStrength('bananna', 'banana')).toBeCloseTo(0.74, 5);
+  });
+
+  it('never swaps distinct 4-letter foods (rice ≠ race, tuna ≠ tofu, oats ≠ oils)', () => {
+    expect(tokenMatchStrength('rice', 'race')).toBe(0);
+    expect(tokenMatchStrength('tuna', 'tofu')).toBe(0);
+    expect(tokenMatchStrength('oats', 'oils')).toBe(0);
+    expect(tokenMatchStrength('pear', 'peas')).toBe(0);
+  });
+
+  it('allows a 4-letter anagram only for a single adjacent transposition', () => {
+    expect(tokenMatchStrength('egsg', 'eggs')).toBe(0); // stems differ in length after plural stripping (egsg vs egg)
+    expect(tokenMatchStrength('ocrn', 'corn')).toBe(0.72);
+    expect(tokenMatchStrength('lmie', 'lime')).toBe(0.72);
+  });
+
+  it('returns 0 for empty tokens', () => {
+    expect(tokenMatchStrength('', 'egg')).toBe(0);
+  });
+});
+
+describe('analyzeFoodQuery: quantities, units and shorthand', () => {
+  it.each([
+    ['2 cups oats', 'oats', ['oats']],
+    ['150g chicken breast', 'chicken breast', ['chicken', 'breast']],
+    ['150 grams chicken breast', 'chicken breast', ['chicken', 'breast']],
+    ['3 slices of bread', 'bread', ['bread']],
+    ['1.5 lbs ground beef', 'ground beef', ['ground', 'beef']],
+    ['2 eggs', 'eggs', ['eggs']],
+    ['oj 250 ml', 'orange juice', ['juice']],
+    ['evoo', 'olive oil', ['olive', 'oil']],
+    ['pb sandwich', 'peanut butter sandwich', ['butter', 'sandwich']],
+  ] as const)('%s → clean %j', (query, clean, head) => {
+    const a = analyzeFoodQuery(query);
+    expect(a.cleanQuery).toBe(clean);
+    expect(a.head).toEqual(head);
+  });
+
+  it('preserves fat-percentage specs (2%, 0%) while stripping plain quantities', () => {
+    expect(analyzeFoodQuery('2% milk')).toMatchObject({ normalized: '2 pct milk', cleanQuery: '2 pct milk', head: ['milk'] });
+    expect(analyzeFoodQuery('0% greek yogurt')).toMatchObject({ cleanQuery: '0 pct greek yogurt', head: ['greek', 'yogurt'], headNoun: 'yogurt' });
+    expect(analyzeFoodQuery('milk 2%').cleanQuery).toBe('milk 2 pct');
+    expect(analyzeFoodQuery('2 cups 2% milk').cleanQuery).toBe('2 pct milk');
+  });
+
+  it('keeps a unit word that is not preceded by a quantity (bar, can, cup are foods/products too)', () => {
+    expect(analyzeFoodQuery('protein bar').cleanQuery).toBe('protein bar');
+    expect(analyzeFoodQuery('cup noodles').head).toContain('cup');
+  });
+
+  it('matches the percentage spec exactly when the catalogue name carries it', () => {
+    expect(classifyFoodMatch(analyzeFoodQuery('2% milk'), { name: 'Milk 2%', brand: null })).toMatchObject({ match_quality: 'exact' });
+    expect(classifyFoodMatch(analyzeFoodQuery('2% milk'), { name: 'Milk, whole', brand: null })?.match_quality).not.toBe('exact');
+    expect(classifyFoodMatch(analyzeFoodQuery('2 cups oats'), { name: 'Oats', brand: null })).toMatchObject({ match_quality: 'exact' });
+  });
+});
+
+describe('computePersonalHistoryBoost', () => {
+  const now = new Date('2026-12-01T12:00:00Z');
+  const daysAgo = (d: number) => new Date(now.getTime() - d * 86_400_000);
+  const hist = (o: Partial<PersonalHistoryStats> = {}): PersonalHistoryStats => ({
+    activeUses: 5, uses7d: 2, uses30d: 5, slotUses: 0, lastLoggedAt: now, lastGrams: 150, typicalGrams: 140, ...o,
+  });
+
+  it('is zero without active history', () => {
+    expect(computePersonalHistoryBoost(null, { now })).toBe(0);
+    expect(computePersonalHistoryBoost(undefined, { now })).toBe(0);
+    expect(computePersonalHistoryBoost(hist({ activeUses: 0 }), { now })).toBe(0);
+  });
+
+  it('decays with recency (14-day half-life on the recency component)', () => {
+    const fresh = computePersonalHistoryBoost(hist(), { now });
+    const twoWeeks = computePersonalHistoryBoost(hist({ lastLoggedAt: daysAgo(14) }), { now });
+    const twoMonths = computePersonalHistoryBoost(hist({ lastLoggedAt: daysAgo(60) }), { now });
+    expect(fresh).toBeGreaterThan(twoWeeks);
+    expect(twoWeeks).toBeGreaterThan(twoMonths);
+    expect(fresh - twoWeeks).toBeCloseTo(0.05, 3); // 0.1 × (1 − ½)
+  });
+
+  it('clamps future timestamps to "now" instead of over-boosting', () => {
+    expect(computePersonalHistoryBoost(hist({ lastLoggedAt: new Date(now.getTime() + 5 * 86_400_000) }), { now })).toBe(
+      computePersonalHistoryBoost(hist(), { now }),
+    );
+  });
+
+  it('grows logarithmically with frequency and habit, and is capped at 0.26', () => {
+    const once = computePersonalHistoryBoost(hist({ activeUses: 1, uses7d: 1, uses30d: 1 }), { now });
+    const often = computePersonalHistoryBoost(hist({ activeUses: 25, uses7d: 7, uses30d: 25 }), { now });
+    const always = computePersonalHistoryBoost(hist({ activeUses: 1000, uses7d: 1000, uses30d: 1000, slotUses: 1000 }), { now, mealSlot: 'breakfast' });
+    expect(often).toBeGreaterThan(once);
+    expect(often - once).toBeLessThan(0.2);
+    expect(always).toBe(0.26);
+  });
+
+  it('adds meal-slot affinity only when a slot is requested', () => {
+    const slotted = hist({ slotUses: 5 });
+    expect(computePersonalHistoryBoost(slotted, { now, mealSlot: 'breakfast' })).toBeGreaterThan(computePersonalHistoryBoost(slotted, { now }));
+    expect(computePersonalHistoryBoost(hist({ slotUses: 0 }), { now, mealSlot: 'breakfast' })).toBe(computePersonalHistoryBoost(hist(), { now }));
+  });
+});
+
+describe('scoreFoodCandidate ranking (typos, prep state, history)', () => {
+  type ScoredFood = Parameters<typeof scoreFoodCandidate>[0]['food'];
+  const now = new Date('2026-12-01T12:00:00Z');
+  const F = (name: string, o: Partial<ScoredFood> = {}): ScoredFood => ({
+    name, brand: null, kind: 'generic', preparationState: 'unspecified', verification: 'authoritative', completenessPct: 90, ...o,
+  });
+  const rank = (query: string, foods: ScoredFood[], opts: { prep?: 'cooked' | 'raw' | null; history?: Record<string, PersonalHistoryStats> } = {}) => {
+    const analysis = analyzeFoodQuery(query);
+    return foods
+      .flatMap((food) => {
+        const match = classifyFoodMatch(analysis, food);
+        if (!match) return [];
+        const score = scoreFoodCandidate({ analysis, food, match, wantedPrepState: opts.prep ?? null, history: opts.history?.[food.name] ?? null, now });
+        return [{ name: food.name, quality: match.match_quality, score }];
+      })
+      .sort((a, b) => b.score - a.score);
+  };
+
+  it('ranks the typo-corrected food first and keeps unrelated words out', () => {
+    const r = rank('chiken breast', [F('Chickpeas'), F('Chicken thigh'), F('Chicken breast, roasted', { preparationState: 'cooked' })]);
+    expect(r[0]).toMatchObject({ name: 'Chicken breast, roasted', quality: 'strong' });
+    expect(r.find((x) => x.name === 'Chickpeas')?.quality ?? 'rejected').not.toMatch(/exact|strong/);
+  });
+
+  it('prefers the cooked/roasted form when the query says cooked or roasted', () => {
+    const foods = [F('Rice, white, raw', { preparationState: 'raw' }), F('Rice, white, cooked', { preparationState: 'cooked' })];
+    expect(rank('cooked rice', foods, { prep: 'cooked' })[0]!.name).toBe('Rice, white, cooked');
+    const chicken = [F('Chicken breast, raw', { preparationState: 'raw' }), F('Chicken breast, roasted', { preparationState: 'cooked' })];
+    expect(rank('roasted chicken breast', chicken, { prep: 'cooked' })[0]!.name).toBe('Chicken breast, roasted');
+    expect(rank('raw chicken breast', chicken, { prep: 'raw' })[0]!.name).toBe('Chicken breast, raw');
+  });
+
+  it('lets personal history break ties between equally good matches', () => {
+    const foods = [F('Yogurt, plain'), F('Yoghurt, greek')];
+    const history = { 'Yoghurt, greek': { activeUses: 12, uses7d: 4, uses30d: 10, slotUses: 6, lastLoggedAt: now, lastGrams: 170, typicalGrams: 170 } };
+    expect(rank('yogrt', foods)[0]!.score).toBe(rank('yogrt', foods)[1]!.score);
+    expect(rank('yogrt', foods, { history })[0]!.name).toBe('Yoghurt, greek');
+  });
+
+  it('never lifts a non-strong match over the auto-resolution threshold, even with heavy history', () => {
+    const analysis = analyzeFoodQuery('chocolate mini croissants');
+    const food = F('Croissant, butter');
+    const match = classifyFoodMatch(analysis, food)!;
+    expect(match.match_quality).toBe('generic_fallback');
+    const heavy = { activeUses: 500, uses7d: 50, uses30d: 200, slotUses: 500, lastLoggedAt: now, lastGrams: 60, typicalGrams: 60 };
+    expect(scoreFoodCandidate({ analysis, food, match, history: heavy, mealSlot: 'breakfast', now })).toBeLessThanOrEqual(0.44);
+  });
+
+  it('floors exact matches at 0.9 and caps token-overlap fallbacks at 0.44', () => {
+    const analysis = analyzeFoodQuery('oats');
+    const food = F('Oats');
+    const match = classifyFoodMatch(analysis, food)!;
+    expect(scoreFoodCandidate({ analysis, food, match, now })).toBeGreaterThanOrEqual(0.9);
+    expect(scoreFoodCandidate({ analysis, food, match: { match_quality: 'strong', missing_brand_or_product: false }, method: 'token_overlap', pgScore: 1, pgTs: true, now })).toBeLessThanOrEqual(0.44);
   });
 });

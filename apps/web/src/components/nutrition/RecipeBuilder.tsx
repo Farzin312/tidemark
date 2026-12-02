@@ -7,11 +7,12 @@ import type { MealSlot, PrepState, RecipeDto } from '@cadence/contracts';
 import { api, isQueued, notifyDataChanged, type FoodSearchResult, type RecipeInput } from '../../lib/client/api';
 import { clamp, fmt, fmtDate, SLOT_LABEL, slotForHour, toNumber, uuid } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
+import { playSound } from '../../lib/client/sound';
 import { energyValue, kcalToDisplay, useUnits } from '../../lib/client/units';
 import { Num, TotalNum, totalsState } from '../ui/Num';
 import { cx, EmptyState, Field, InlineError, LoadError, SectionHead, Sheet, SkeletonRows } from '../ui/kit';
 import { useToast } from '../ui/Toast';
-import { FoodSearch } from './FoodSearch';
+import { FoodSearch, preferredGrams } from './FoodSearch';
 
 interface Ingredient {
   id: string;
@@ -28,8 +29,15 @@ interface Ingredient {
 const KEYS = ['energy_kcal', 'protein_g', 'carbohydrate_g', 'fat_g'] as const;
 const LOG_SLOTS: MealSlot[] = ['breakfast', 'lunch', 'dinner', 'snack', 'pre_workout', 'post_workout'];
 
-function fromFood(food: FoodSearchResult): Ingredient {
-  return { id: uuid(), food_id: food.food_id, name: food.name, prep: food.preparation_state, per100g: { ...food.per_100g }, grams: food.default_portion ? Math.round(food.default_portion.gram_weight) : 100 };
+function fromFood(food: FoodSearchResult, grams?: number | null): Ingredient {
+  return {
+    id: uuid(),
+    food_id: food.food_id,
+    name: food.name,
+    prep: food.preparation_state,
+    per100g: { ...food.per_100g },
+    grams: grams !== undefined && grams !== null && grams > 0 ? Math.round(grams) : preferredGrams(food),
+  };
 }
 
 /**
@@ -155,6 +163,7 @@ function RecipeForm({ recipe, onClose }: { recipe: RecipeDto | null; onClose: ()
           }
         }
       } else await api.recipes.create(input);
+      playSound('log');
       notifyDataChanged();
       toast.push({ title: `Recipe “${input.name}” ${recipe ? 'updated' : 'saved'}`, detail: aliasNote ?? (servingG ? `${fmt(servingG)} g per serving` : undefined), tone: 'ok' });
       onClose();
@@ -199,7 +208,7 @@ function RecipeForm({ recipe, onClose }: { recipe: RecipeDto | null; onClose: ()
 
         <section>
           <SectionHead title="Raw ingredients" />
-          <FoodSearch onPick={(food) => setItems((list) => [...list, fromFood(food)])} actionLabel="Add" placeholder="Add ingredient…" />
+          <FoodSearch onPick={(food, grams) => setItems((list) => [...list, fromFood(food, grams)])} actionLabel="Add" placeholder="Add ingredient…" allowCreate />
           {pickable.length > 0 && !usedInside ? (
             <div className="mt-2">
               <button
@@ -211,7 +220,7 @@ function RecipeForm({ recipe, onClose }: { recipe: RecipeDto | null; onClose: ()
                 <BookOpen size={13} aria-hidden /> Add saved recipe
               </button>
               {pickRecipe ? (
-                <div className="animate-enter no-scrollbar -mx-1 mt-1 flex gap-1.5 overflow-x-auto border-l-2 border-accent/60 px-1 pl-3" role="group" aria-label="Saved recipes">
+                <div className="animate-enter no-scrollbar -mx-1 mt-1 flex gap-1.5 overflow-x-auto border-l-2 border-accent pl-3 pr-1" role="group" aria-label="Saved recipes">
                   {pickable.map((r) => (
                     <button
                       key={r.id}
@@ -242,7 +251,7 @@ function RecipeForm({ recipe, onClose }: { recipe: RecipeDto | null; onClose: ()
                   <p className="min-w-0 flex-1 truncate text-[13.5px] text-ink">
                     {i.name}
                     {i.prep !== 'unspecified' ? <span className="ml-2 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-ink-3">{i.prep.replace('_', ' ')}</span> : null}
-                    {i.recipe || recipeFoodIds.has(i.food_id) ? <span className="ml-2 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-ink-3">recipe</span> : null}
+                    {i.recipe || recipeFoodIds.has(i.food_id) ? <span className="chip chip-gold ml-2 !h-[18px] !px-1.5 !text-[10px]">Recipe</span> : null}
                   </p>
                   <input
                     className="input input-sm input-num !w-[78px]"
@@ -307,9 +316,9 @@ function RecipeForm({ recipe, onClose }: { recipe: RecipeDto | null; onClose: ()
           </div>
           <p className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-ink-2">
             <span className="flex items-center gap-1.5">
-              <Flame size={14} className="text-accent-ink" aria-hidden />
+              <Flame size={14} className="text-coral-ink" aria-hidden />
               {gained ? 'Water absorbed' : 'Moisture loss'}{' '}
-              <span className="text-[17px] font-medium text-ink">
+              <span className="text-[17px] font-semibold text-ink">
                 <Num value={loss === null ? null : Math.abs(loss)} decimals={1} unit="%" unknownTip="Needs a cooked weight" />
               </span>
             </span>
@@ -320,15 +329,15 @@ function RecipeForm({ recipe, onClose }: { recipe: RecipeDto | null; onClose: ()
             ) : null}
           </p>
           {cookedWeight === null && raw > 0 ? (
-            <p className="mt-1.5 text-[11.5px] leading-snug text-attn">No cooked weight entered — assuming 1:1 yield.</p>
+            <p className="mt-1.5 text-[11.5px] leading-snug text-gold-ink">No cooked weight entered — assuming 1:1 yield.</p>
           ) : null}
         </section>
 
         <section>
           <SectionHead title="Nutrition" />
-          <div className="grid grid-cols-1 gap-x-8 gap-y-5 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <YieldCard title="Per 100 g cooked" values={per100} />
-            <YieldCard title={servingG ? `Per serving · ${fmt(servingG)} g` : 'Per serving'} values={perServing} />
+            <YieldCard title={servingG ? `Per serving · ${fmt(servingG)} g` : 'Per serving'} values={perServing} highlight />
           </div>
         </section>
         {error ? <InlineError error={error} /> : null}
@@ -367,9 +376,9 @@ export function RecipeLibrary({ date, slot }: { date: string; slot?: MealSlot })
 
   return (
     <div>
-      <div className="flex items-center justify-between gap-3 py-4">
+      <div className="flex items-center justify-between gap-3 pb-3">
         <p className="min-w-0 text-[12.5px] leading-snug text-ink-3">Batch-cook once, log a serving in one tap.</p>
-        <button type="button" className="btn btn-ink btn-sm shrink-0" onClick={() => setBuilder({ recipe: null })}>
+        <button type="button" className="btn btn-primary btn-sm shrink-0" onClick={() => setBuilder({ recipe: null })}>
           <Plus size={14} aria-hidden /> New recipe
         </button>
       </div>
@@ -396,17 +405,17 @@ export function RecipeLibrary({ date, slot }: { date: string; slot?: MealSlot })
                     <span>
                       <Num value={recipe.serving_grams} unit="g" unknownTip="No serving weight" /> each
                     </span>
-                    <span className="text-ink-2">
+                    <span className="font-semibold text-ink">
                       <TotalNum totals={recipe.per_serving} code="energy_kcal" unit="kcal" />
                     </span>
                     <span>
-                      P <TotalNum totals={recipe.per_serving} code="protein_g" decimals={0} />
+                      <span className="font-semibold text-accent-ink">P</span> <TotalNum totals={recipe.per_serving} code="protein_g" decimals={0} />
                     </span>
                     <span>
-                      C <TotalNum totals={recipe.per_serving} code="carbohydrate_g" decimals={0} />
+                      <span className="font-semibold text-coral-ink">C</span> <TotalNum totals={recipe.per_serving} code="carbohydrate_g" decimals={0} />
                     </span>
                     <span>
-                      F <TotalNum totals={recipe.per_serving} code="fat_g" decimals={0} />
+                      <span className="font-semibold text-gold-ink">F</span> <TotalNum totals={recipe.per_serving} code="fat_g" decimals={0} />
                     </span>
                   </p>
                 </div>
@@ -467,6 +476,7 @@ function LogRecipe({ recipe, date, slot: defaultSlot, onDone }: { recipe: Recipe
         title: recipe.name,
         items: [grams !== null ? { recipe_id: recipe.id, quantity: Math.round(grams * 10) / 10, unit: 'g' } : { recipe_id: recipe.id, quantity: servings, unit: 'serving' }],
       });
+      playSound('log');
       if (isQueued(res)) toast.push({ title: 'Queued', detail: 'Syncs when online', tone: 'attn' });
       else {
         notifyDataChanged();
@@ -511,7 +521,7 @@ function LogRecipe({ recipe, date, slot: defaultSlot, onDone }: { recipe: Recipe
           </span>
         ) : null}
       </p>
-      <button type="submit" className="btn btn-primary btn-sm tactile" disabled={busy || !ok}>
+      <button type="submit" className="btn btn-primary btn-sm" disabled={busy || !ok}>
         {busy ? <Loader2 size={13} className="animate-spin" aria-hidden /> : null} Log to {fmtDate(date, { weekday: false })}
       </button>
     </form>
@@ -524,29 +534,34 @@ function WeightBar({ label, grams, max, lost = 0, assumed = false }: { label: st
   return (
     <div className="grid grid-cols-[52px_1fr_64px] items-center gap-2.5 sm:grid-cols-[58px_1fr_78px] sm:gap-3">
       <span className="eyebrow !text-[10px]">{label}</span>
-      <div className="relative h-4 overflow-hidden rounded-md bg-line">
+      <div className="relative h-4 overflow-hidden rounded-md bg-sunken">
         <div
           className="absolute inset-0 origin-left transition-transform duration-500 ease-out"
-          style={{ transform: `scaleX(${(Math.min(100, Math.max(0, pct)) / 100).toFixed(4)})`, background: assumed ? 'var(--ink-3)' : 'var(--ink)' }}
+          style={{ transform: `scaleX(${(Math.min(100, Math.max(0, pct)) / 100).toFixed(4)})`, background: assumed ? 'var(--ink-3)' : 'var(--accent)' }}
         />
-        {lostPct > 0 ? <div className="hatch absolute inset-y-0" style={{ left: `${pct}%`, width: `${lostPct}%` }} title={`${fmt(lost)} g lost`} /> : null}
+        {lostPct > 0 ? <div className="hatch absolute inset-y-0 border-l border-bg" style={{ left: `${pct}%`, width: `${lostPct}%` }} title={`${fmt(lost)} g lost`} /> : null}
       </div>
-      <span className="num text-right text-[12.5px] text-ink">{grams > 0 ? `${fmt(grams)} g` : '—'}</span>
+      <span className="num text-right text-[12.5px] font-medium text-ink">{grams > 0 ? `${fmt(grams)} g` : '—'}</span>
     </div>
   );
 }
 
-function YieldCard({ title, values }: { title: string; values: Record<string, number | null> | null }) {
+function YieldCard({ title, values, highlight = false }: { title: string; values: Record<string, number | null> | null; highlight?: boolean }) {
   const units = useUnits();
-  const label: Record<(typeof KEYS)[number], string> = { energy_kcal: units.energy_unit, protein_g: 'Protein', carbohydrate_g: 'Carbs', fat_g: 'Fat' };
+  const label: Record<(typeof KEYS)[number], { name: string; tone: string }> = {
+    energy_kcal: { name: units.energy_unit, tone: 'text-ink-2' },
+    protein_g: { name: 'Protein', tone: 'text-accent-ink font-semibold' },
+    carbohydrate_g: { name: 'Carbs', tone: 'text-coral-ink font-semibold' },
+    fat_g: { name: 'Fat', tone: 'text-gold-ink font-semibold' },
+  };
   return (
-    <div className="min-w-0">
+    <div className={cx('min-w-0 rounded-2xl border p-3.5', highlight ? 'border-accent/30 bg-accent-soft/70' : 'border-line bg-surface/65')}>
       <p className="eyebrow !text-[10px]">{title}</p>
       <dl className="mt-2 space-y-1.5">
         {KEYS.map((k) => (
           <div key={k} className="flex items-baseline justify-between gap-2 text-[13px]">
-            <dt className="text-ink-2">{label[k]}</dt>
-            <dd className={k === 'energy_kcal' ? 'text-[18px] font-medium text-ink' : 'text-ink'}>
+            <dt className={label[k].tone}>{label[k].name}</dt>
+            <dd className={k === 'energy_kcal' ? 'text-[18px] font-semibold text-ink' : 'font-medium text-ink'}>
               <Num value={values ? (k === 'energy_kcal' ? energyValue(values[k] ?? null, units) : (values[k] ?? null)) : null} decimals={k === 'energy_kcal' ? 0 : 1} unit={k === 'energy_kcal' ? undefined : 'g'} unknownTip={values ? undefined : 'Add ingredients first'} />
             </dd>
           </div>

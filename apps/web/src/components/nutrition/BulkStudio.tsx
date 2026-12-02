@@ -7,12 +7,14 @@ import { api, notifyDataChanged, runUndo, type FoodSearchResult, type MealInput 
 import { addDays, fmtDate, SLOT_LABEL, slotForHour, toNumber, uuid } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
 import { copyDay, mealsFromEntries } from '../../lib/client/repeat';
+import { playSound } from '../../lib/client/sound';
 import { countFoodPhrases, gramsFor, macrosFor, stageFromText, sumMacros, type MacroLine, type StagedRow } from '../../lib/client/staging';
+import { energyValue, useUnits } from '../../lib/client/units';
 import { VoiceRecorder } from '../coach/VoiceRecorder';
 import { Num } from '../ui/Num';
 import { cx, InlineError, SectionHead, Segmented, Sheet } from '../ui/kit';
 import { useToast } from '../ui/Toast';
-import { FoodSearch } from './FoodSearch';
+import { FoodSearch, preferredGrams } from './FoodSearch';
 import { PrepSplit } from './PrepSplit';
 import { PrepToggle, StagingList } from './StagingList';
 
@@ -65,7 +67,7 @@ function PasteTab({ date }: { date: string }) {
   return (
     <div className="space-y-4">
       <p className="text-[13px] text-ink-3">
-        One item per line, or prefix with <span className="num text-ink-2">lunch:</span>.
+        One item per line, or prefix with <span className="num font-semibold text-ink-2">lunch:</span>.
       </p>
       <textarea
         className="input num !min-h-[150px] !text-[13px]"
@@ -131,19 +133,20 @@ interface CartRow {
 
 function CartTab({ date }: { date: string }) {
   const toast = useToast();
+  const units = useUnits();
   const [cart, setCart] = useState<CartRow[]>([]);
   const [slot, setSlot] = useState<MealSlot>(() => slotForHour(new Date().getHours()));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
   const patch = (id: string, change: Partial<CartRow>) => setCart((list) => list.map((r) => (r.id === id ? { ...r, ...change } : r)));
-  const add = (food: FoodSearchResult) =>
+  const add = (food: FoodSearchResult, grams?: number | null) =>
     setCart((list) => [
       ...list,
       {
         id: uuid(),
         food,
-        quantity: food.default_portion ? Math.round(food.default_portion.gram_weight) : 100,
+        quantity: grams !== undefined && grams !== null && grams > 0 ? Math.round(grams) : preferredGrams(food),
         unit: 'g',
         prep: food.preparation_state === 'cooked' || food.preparation_state === 'raw' ? food.preparation_state : 'unspecified',
         slot,
@@ -179,6 +182,7 @@ function CartTab({ date }: { date: string }) {
     setError(null);
     try {
       const res = await api.meals.bulk(meals);
+      playSound('log');
       notifyDataChanged();
       toast.push({ title: `Logged ${ready.length} item${ready.length === 1 ? '' : 's'} in ${meals.length} meal${meals.length === 1 ? '' : 's'}`, tone: 'ok', undo: res?.undo ?? null });
       setCart([]);
@@ -193,9 +197,9 @@ function CartTab({ date }: { date: string }) {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center gap-2">
         <span className="label !mb-0">Add to</span>
-        <Segmented size="sm" label="Default slot" value={slot} onChange={setSlot} options={SLOTS.slice(0, 4).map((s) => ({ value: s, label: SLOT_LABEL[s] ?? s }))} />
+        <Segmented size="sm" label="Default slot" value={slot} onChange={setSlot} tone="accent" options={SLOTS.slice(0, 4).map((s) => ({ value: s, label: SLOT_LABEL[s] ?? s }))} />
       </div>
-      <FoodSearch onPick={add} picked={picked} actionLabel="Add" />
+      <FoodSearch onPick={add} picked={picked} actionLabel="Add" mealSlot={slot} allowCreate />
 
       <div className="border-t border-line pt-4">
         <SectionHead
@@ -213,13 +217,13 @@ function CartTab({ date }: { date: string }) {
           }
         />
         {cart.length === 0 ? (
-          <p className="py-2 text-[12.5px] text-ink-3">Search and tap Add.</p>
+          <p className="py-2 text-[12.5px] text-ink-3">Search and tap Add to stage items across slots.</p>
         ) : (
           <ul className="space-y-2.5">
             {computed.map(({ row, grams, macros }) => {
               const basisMismatch = row.prep !== 'unspecified' && row.food.preparation_state !== 'unspecified' && row.prep !== row.food.preparation_state;
               return (
-                <li key={row.id} className="rounded-2xl border border-line bg-elevated px-3 py-3">
+                <li key={row.id} className="rounded-2xl border border-line bg-surface/65 px-3.5 py-3">
                   <div className="flex items-start gap-2">
                     <p className="min-w-0 flex-1 text-[13.5px] font-semibold leading-snug text-ink">
                       {row.food.name}
@@ -254,24 +258,24 @@ function CartTab({ date }: { date: string }) {
                     </select>
                   </div>
                   <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-ink-2">
-                    <span>
+                    <span className="text-ink-3">
                       <Num value={grams.grams} unit="g" estimated={grams.estimated} why={grams.note ?? undefined} unknownTip={grams.note ?? 'Enter a quantity'} />
                     </span>
-                    <span>
-                      <Num value={macros.energy_kcal} unit="kcal" />
+                    <span className="font-semibold text-ink">
+                      <Num value={energyValue(macros.energy_kcal, units)} unit={units.energy_unit} />
                     </span>
                     <span>
-                      P <Num value={macros.protein_g} decimals={1} />
+                      <span className="font-semibold text-accent-ink">P</span> <Num value={macros.protein_g} decimals={1} />
                     </span>
                     <span>
-                      C <Num value={macros.carbohydrate_g} decimals={1} />
+                      <span className="font-semibold text-coral-ink">C</span> <Num value={macros.carbohydrate_g} decimals={1} />
                     </span>
                     <span>
-                      F <Num value={macros.fat_g} decimals={1} />
+                      <span className="font-semibold text-gold-ink">F</span> <Num value={macros.fat_g} decimals={1} />
                     </span>
                   </p>
                   {basisMismatch ? (
-                    <p className="mt-1.5 text-[11.5px] leading-snug text-attn">
+                    <p className="mt-1.5 text-[11.5px] leading-snug text-gold-ink">
                       Marked {row.prep}; database entry is {row.food.preparation_state.replace('_', ' ')} (resolved on commit).
                     </p>
                   ) : null}
@@ -285,17 +289,17 @@ function CartTab({ date }: { date: string }) {
       {cart.length > 0 ? (
         <div className="sticky bottom-0 -mx-5 -mb-5 border-t border-line bg-elevated px-5 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 sm:-mx-7 sm:px-7">
           <p className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-[13px] text-ink-2">
-            <span className="text-[19px] font-medium tracking-[-0.02em] text-ink">
-              <Num value={sum.totals.energy_kcal} unit="kcal" partial={{ known: sum.known.energy_kcal, total: sum.count }} />
+            <span className="text-[19px] font-semibold tracking-[-0.02em] text-ink">
+              <Num value={energyValue(sum.totals.energy_kcal, units)} unit={units.energy_unit} partial={{ known: sum.known.energy_kcal, total: sum.count }} />
             </span>
             <span>
-              P <Num value={sum.totals.protein_g} decimals={0} unit="g" partial={{ known: sum.known.protein_g, total: sum.count }} />
+              <span className="font-semibold text-accent-ink">P</span> <Num value={sum.totals.protein_g} decimals={0} unit="g" partial={{ known: sum.known.protein_g, total: sum.count }} />
             </span>
             <span>
-              C <Num value={sum.totals.carbohydrate_g} decimals={0} unit="g" partial={{ known: sum.known.carbohydrate_g, total: sum.count }} />
+              <span className="font-semibold text-coral-ink">C</span> <Num value={sum.totals.carbohydrate_g} decimals={0} unit="g" partial={{ known: sum.known.carbohydrate_g, total: sum.count }} />
             </span>
             <span>
-              F <Num value={sum.totals.fat_g} decimals={0} unit="g" partial={{ known: sum.known.fat_g, total: sum.count }} />
+              <span className="font-semibold text-gold-ink">F</span> <Num value={sum.totals.fat_g} decimals={0} unit="g" partial={{ known: sum.known.fat_g, total: sum.count }} />
             </span>
           </p>
           {error ? (
@@ -329,6 +333,7 @@ function CopyTab({ date }: { date: string }) {
       const res = await copyDay(from, date, slot === 'all' ? undefined : slot);
       if (res.meals === 0) toast.push({ title: 'Nothing to copy', detail: `No meals on ${fmtDate(from)}`, tone: 'attn' });
       else {
+        playSound('log');
         notifyDataChanged();
         toast.push({ title: `Copied ${res.meals} meal${res.meals === 1 ? '' : 's'}`, detail: `${fmtDate(from)} → ${fmtDate(date)}`, tone: 'ok', undo: res.undo });
       }
@@ -349,10 +354,10 @@ function CopyTab({ date }: { date: string }) {
             <input className="input num !w-auto" type="date" value={from} max={addDays(date, 365)} onChange={(e) => (e.target.value ? setFrom(e.target.value) : undefined)} />
           </label>
           <div className="flex flex-wrap gap-1.5 pb-1">
-            <button type="button" className="pill" data-on={from === addDays(date, -1)} onClick={() => setFrom(addDays(date, -1))}>
+            <button type="button" className="pill" data-on={from === addDays(date, -1)} data-tone="accent" onClick={() => setFrom(addDays(date, -1))}>
               Day before
             </button>
-            <button type="button" className="pill" data-on={from === addDays(date, -7)} onClick={() => setFrom(addDays(date, -7))}>
+            <button type="button" className="pill" data-on={from === addDays(date, -7)} data-tone="accent" onClick={() => setFrom(addDays(date, -7))}>
               Week before
             </button>
           </div>
@@ -363,12 +368,13 @@ function CopyTab({ date }: { date: string }) {
             label="Which meals"
             value={slot}
             onChange={setSlot}
+            tone="accent"
             options={[{ value: 'all' as const, label: 'Whole day' }, ...SLOTS.slice(0, 4).map((s) => ({ value: s, label: SLOT_LABEL[s] ?? s }))]}
           />
         </div>
         <p className="mt-3 text-[12.5px] text-ink-2">
           {source.error && !source.data ? (
-            <span className="text-attn">Couldn&apos;t load {fmtDate(from)}.</span>
+            <span className="text-gold-ink">Couldn&apos;t load {fmtDate(from)}.</span>
           ) : source.initial ? (
             'Loading…'
           ) : (

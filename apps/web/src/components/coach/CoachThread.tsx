@@ -1,18 +1,20 @@
 'use client';
 
-import { ArrowUpRight, RotateCcw } from 'lucide-react';
+import { ChevronRight, RotateCcw } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useRef, type ReactNode } from 'react';
 import type { CommandResultDto } from '@cadence/contracts';
 import { api, notifyDataChanged, runUndo } from '../../lib/client/api';
 import { localDate } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
-import { formatEnergy, useUnits } from '../../lib/client/units';
+import { formatEnergy, useSharedSettings, useUnits } from '../../lib/client/units';
+import { TideMascot } from '../mascot/TideMascot';
 import { SetStaging } from '../training/SetStaging';
-import { IconCoach, IconNutritionist, IconSpark, IconStrength, IconTdee, type CadenceIcon } from '../ui/CadenceIcons';
+import { IconCoach, IconLiveBars, IconNutritionist, IconQuick, IconShield, IconSpark, IconStrength, IconTdee, IconTrophyCrest, type CadenceIcon, type IconTone } from '../ui/CadenceIcons';
 import { cx } from '../ui/kit';
 import { CoachMealPreview, ExerciseChoices, ClarificationCard, ConfirmationCard, diffSpecFrom, ReceiptCard, RevisionDiffCard, UndoButton, type OnMealCommitted } from './Cards';
-import { useCoach, type CoachMode, type InstrumentKind, type ThreadItem } from './CoachProvider';
+import { MODE_ICON } from './CoachComposer';
+import { COACH_MODES, useCoach, type CoachMode, type InstrumentKind, type ThreadItem } from './CoachProvider';
 import { Instrument } from './Instruments';
 import { VisionGateNotice, VisionResultCard } from './VisionAttach';
 
@@ -73,12 +75,8 @@ function Assistant({ children, label = 'Coach' }: { children: ReactNode; label?:
 function Thinking({ label }: { label: string }) {
   return (
     <div className="flex min-h-6 items-center gap-2.5 text-[13px] text-ink-3" role="status">
-      <span className="flex gap-1">
-        {[0, 1, 2].map((i) => (
-          <span key={i} className="thinking-dot h-1.5 w-1.5 rounded-full bg-ink-3" style={{ animationDelay: `${i * 140}ms` }} />
-        ))}
-      </span>
-      {label}
+      <IconLiveBars size={16} tone="accent" className="shrink-0" />
+      <span>{label}</span>
     </div>
   );
 }
@@ -244,49 +242,139 @@ const STARTERS: Starter[] = [
   { label: 'Recap my week', hint: 'Hype reel or gentle roast', mode: 'tdee', tool: 'week_recap', seed: 'hype', icon: IconSpark },
 ];
 
-/** Calm empty state: one question, four hairline-divided starters, and a one-line tip. */
+interface AskChip {
+  label: string;
+  /** Sent to the connected model (it can call the matching tool: preferences, gamification, inbox, logging). */
+  prompt: string;
+  mode: CoachMode;
+  icon: CadenceIcon;
+  tone: IconTone;
+  /** With no model connected, the same request opens the manual screen that answers it. */
+  href?: string;
+  /** With no model connected, place text in the composer instead (the local grammar logs it). */
+  draft?: string;
+}
+
+/** The expanded Coach + MCP engine in four taps. Every chip still has a manual path without a model. */
+const ASK_CHIPS: AskChip[] = [
+  { label: 'Set up my profile & daily targets', prompt: 'Help me set up my profile, units and daily targets.', mode: 'tdee', icon: IconTdee, tone: 'accent', href: '/settings#profile' },
+  { label: 'Check my Tide level, streaks & next medals', prompt: 'What is my Tide level, my current streaks, and which medals am I closest to?', mode: 'tdee', icon: IconTrophyCrest, tone: 'gold', href: '/progress' },
+  { label: 'Review my pending approvals', prompt: 'Show my pending approvals and explain each change.', mode: 'quick', icon: IconShield, tone: 'cobalt', href: '/activity?tab=inbox' },
+  { label: 'Log a meal or workout', prompt: '', mode: 'quick', icon: IconQuick, tone: 'coral', draft: '' },
+];
+
+/**
+ * The calm first screen: Tide beside one question, the mode switcher, four engine chips (profile, Tide level,
+ * approvals, logging) and four local instruments that run at once with no model.
+ */
 export function CoachEmptyState({ onNavigate, compact = false, className }: { onNavigate?: () => void; compact?: boolean; className?: string }) {
-  const { setMode, runInstrument, engine } = useCoach();
+  const { mode, setMode, runInstrument, engine, send, compose } = useCoach();
   const units = useUnits();
+  const settings = useSharedSettings();
   const date = localDate();
   const today = useApi(`coach-today:${date}`, (signal) => api.today(date, signal));
   const remaining = today.data?.nutrition.remaining?.energy_kcal;
   const next = today.data?.training.next_planned?.day_name;
+  const tide = today.data?.gamification;
+  const mascotOn = settings?.data?.preferences['ui.mascot_enabled'] !== false;
   const context = [
     units.ready && remaining != null ? `${formatEnergy(Math.abs(remaining), units)} ${remaining < 0 ? 'over target' : 'left today'}` : null,
     today.data?.training.active_session ? 'Workout in progress' : next ? `${next} next` : null,
+    tide ? `Tide level ${tide.level.level}` : null,
   ].filter(Boolean).join(' · ');
   const linkClass = 'link-target font-medium text-ink-2 underline decoration-line-strong underline-offset-4 transition-colors hover:text-ink';
+  const chipClass = cx(
+    'group flex min-h-11 w-full items-center gap-2.5 rounded-xl border border-line bg-elevated px-3 text-left shadow-[var(--shadow-lip)] transition-[border-color,transform,box-shadow] duration-150',
+    'hover:border-line-strong active:translate-y-px active:shadow-none',
+    compact ? 'py-2' : 'py-2 sm:py-2.5',
+  );
+  const chipBody = (chip: AskChip) => (
+    <>
+      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-surface">
+        <chip.icon size={18} tone={chip.tone} />
+      </span>
+      <span className={cx('min-w-0 flex-1 font-semibold leading-snug tracking-[-0.01em] text-ink', compact ? 'text-[13px]' : 'text-[13.5px]')}>{chip.label}</span>
+      <ChevronRight size={15} className="shrink-0 text-ink-3 transition-transform duration-150 group-hover:translate-x-0.5" aria-hidden />
+    </>
+  );
+
   return (
     <div className={cx('animate-enter', className)}>
-      <h2 className={cx('display text-ink', compact ? 'text-[22px]' : 'text-[30px] sm:text-[34px]')}>What are we working on?</h2>
-      <p className={cx('mt-2 max-w-[46ch] text-ink-3', compact ? 'text-[13px]' : 'text-[14.5px]')}>Log a meal, a set or a weigh-in in plain words — or ask about your numbers.</p>
-      {context && <p className="num mt-2 text-[12px] text-ink-2">{context}</p>}
-      <ul className={cx('grid grid-cols-2 border-y border-line', compact ? 'mt-5' : 'mt-7')}>
+      <div className={cx('flex items-center', compact ? 'gap-3' : 'gap-4 sm:gap-6')}>
+        {mascotOn ? (
+          <TideMascot stage={tide?.mascot.stage ?? 'steady'} mood="idle" size={compact ? 76 : 112} interactive className="shrink-0" />
+        ) : null}
+        <div className="min-w-0">
+          <p className="eyebrow">{mascotOn ? 'Tide · your Coach' : 'Coach'}</p>
+          <h2 className={cx('display mt-1 text-ink', compact ? 'text-[21px]' : 'text-[28px] sm:text-[34px]')}>What are we working on?</h2>
+          <p className={cx('mt-1.5 max-w-[46ch] text-ink-3', compact ? 'text-[12.5px]' : 'text-[14px]')}>Log a meal, a set or a weigh-in in plain words — or ask about your numbers.</p>
+          {context ? <p className="num mt-1.5 text-[12px] text-ink-2">{context}</p> : null}
+        </div>
+      </div>
+
+      {/* The mode strip scrolls out to the screen (or drawer) edge on phones rather than clipping at the gutter. */}
+      <div className={cx('scroll-quiet flex gap-1.5 overflow-x-auto pb-1', compact ? '-mx-5 mt-4 px-5' : '-mx-4 mt-5 px-4 sm:-mx-1 sm:mt-6 sm:px-1')} role="radiogroup" aria-label="Coach mode">
+        {COACH_MODES.map((m) => {
+          const Icon = MODE_ICON[m.id];
+          const on = m.id === mode;
+          return (
+            <button key={m.id} type="button" role="radio" aria-checked={on} data-on={on} data-tone="accent" className="pill shrink-0" title={m.blurb} onClick={() => setMode(m.id)}>
+              <Icon size={14} tone={on ? 'accent' : 'ink'} className="shrink-0" />
+              {m.label}
+            </button>
+          );
+        })}
+      </div>
+
+      <p className={cx('eyebrow', compact ? 'mt-4' : 'mt-5 sm:mt-6')}>{engine.hasModel ? 'Ask your Coach' : 'Jump in'}</p>
+      <ul className={cx('mt-2 grid gap-2', !compact && 'sm:grid-cols-2')}>
+        {ASK_CHIPS.map((chip) => (
+          <li key={chip.label}>
+            {!engine.hasModel && chip.href ? (
+              <Link href={chip.href} onClick={onNavigate} className={chipClass}>
+                {chipBody(chip)}
+              </Link>
+            ) : (
+              <button
+                type="button"
+                className={chipClass}
+                onClick={() => {
+                  setMode(chip.mode);
+                  if (chip.draft !== undefined || !engine.hasModel) compose(chip.draft ?? '', chip.mode);
+                  else void send(chip.prompt, { mode: chip.mode });
+                }}
+              >
+                {chipBody(chip)}
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+
+      <p className={cx('eyebrow', compact ? 'mt-4' : 'mt-5 sm:mt-6')}>Local instruments · $0</p>
+      <ul className={cx('mt-2 grid grid-cols-2 overflow-hidden rounded-xl border border-line bg-elevated', !compact && 'sm:grid-cols-4')}>
         {STARTERS.map((s, i) => (
-          <li key={s.label} className={cx('border-line', i % 2 === 1 && 'border-l', i >= 2 && 'border-t')}>
+          <li key={s.label} className={cx('border-line', i % 2 === 1 && 'border-l', i >= 2 && 'border-t', !compact && i >= 1 && 'sm:border-l', !compact && i >= 2 && 'sm:border-t-0')}>
             <button
               type="button"
-              className={cx('group flex h-full w-full flex-col items-start gap-2 text-left transition-colors duration-150 hover:bg-surface/50', compact ? 'p-3' : 'p-4')}
+              className={cx('group flex h-full min-h-11 w-full flex-col items-start gap-2 text-left transition-colors duration-150 hover:bg-surface', compact ? 'p-3' : 'p-3.5')}
               onClick={() => {
                 setMode(s.mode);
                 runInstrument(s.tool, s.seed, s.label, s.mode);
               }}
             >
-              <span className="flex w-full items-center justify-between">
-                <s.icon size={compact ? 18 : 20} tone="ink" className="text-ink-2 group-hover:text-accent-ink group-focus-visible:text-accent-ink" />
-                <ArrowUpRight size={14} className="text-ink-3 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100" aria-hidden />
-              </span>
+              <s.icon size={compact ? 18 : 20} tone="ink" className="text-ink-2 group-hover:text-accent-ink group-focus-visible:text-accent-ink" />
               <span className="min-w-0">
-                <span className={cx('block font-semibold leading-snug tracking-[-0.01em] text-ink', compact ? 'text-[13.5px]' : 'text-[14.5px]')}>{s.label}</span>
+                <span className={cx('block font-semibold leading-snug tracking-[-0.01em] text-ink', compact ? 'text-[13px]' : 'text-[13.5px]')}>{s.label}</span>
                 <span className="mt-0.5 block text-[12px] leading-snug text-ink-3">{s.hint}</span>
               </span>
             </button>
           </li>
         ))}
       </ul>
+
       <p className="mt-4 text-[12px] leading-relaxed text-ink-3">
-        Quick Log parses offline. The 11 local instruments cost $0 and can calculate with data already loaded.
+        Quick Log parses offline. The 11 local instruments cost $0 and calculate with data already loaded.
         Optionally connect ChatGPT or Claude in{' '}
         <Link href="/settings#apps" onClick={onNavigate} className={linkClass}>
           Settings → Apps

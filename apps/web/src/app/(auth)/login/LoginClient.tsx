@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState, type FormEvent } from 'react';
 import { AuthFrame, AuthNotice, GoogleG, OrDivider, PasswordInput, safeNext, useAuthStatus } from '../../../components/auth/AuthFrame';
+import { TideAvatar } from '../../../components/mascot/TideMascot';
 import { Field, InlineError } from '../../../components/ui/kit';
 import { api, ApiError, type AuthStatusDto } from '../../../lib/client/api';
 
@@ -79,7 +80,13 @@ export function LoginClient({ initialStatus, next: rawNext, oauthError }: { init
 
   return (
     <AuthFrame env={status.env}>
-      <h2 className="display text-[28px] text-ink sm:text-[32px]">Sign in</h2>
+      <div className="flex items-center gap-3">
+        <TideAvatar stage="steady" mood="idle" size={44} className="shrink-0" />
+        <div className="min-w-0">
+          <h2 className="display text-[28px] leading-none text-ink sm:text-[32px]">Sign in</h2>
+          <p className="mt-1.5 text-[13px] text-ink-3">Welcome back. Tide kept your log.</p>
+        </div>
+      </div>
 
       <div className="mt-6 space-y-4">
         {oauthMessage && !error ? <AuthNotice tone="err">{oauthMessage}</AuthNotice> : null}
@@ -132,7 +139,7 @@ export function LoginClient({ initialStatus, next: rawNext, oauthError }: { init
             type="button"
             onClick={() => void demo()}
             disabled={busy !== null}
-            className="tactile group flex w-full items-center gap-3 rounded-xl border border-line/80 px-4 py-3 text-left disabled:opacity-60"
+            className="tactile group flex min-h-14 w-full items-center gap-3 rounded-xl border border-line bg-surface px-4 py-3 text-left disabled:opacity-60"
           >
             <span className="min-w-0 flex-1">
               <span className="block text-[14px] font-semibold text-ink">Explore Demo Athlete</span>

@@ -1,8 +1,9 @@
 ---
 name: tidemark-domain-math
 description: >-
-  Modify or extend deterministic nutrition, recipe yield, body weight trend,
-  adaptive TDEE, strength load, rotating schedule, and cardio math inside Tidemark.
+  Modify or extend deterministic nutrition, recipe yield, body weight trend, adaptive TDEE,
+  strength load, rotating schedule, cardio math, and the pure gamification engine (XP/levels,
+  4 Tide Rings, 5 monthly challenges, 18 medals, 6-stage body-positive Tide mascot) inside Tidemark.
 ---
 
 # Tidemark Deterministic Domain Math
@@ -19,6 +20,13 @@ All calculations in `packages/domain/**` are strictly pure TypeScript and determ
    - Modes match Postgres constraints: `external` / `weighted`, `bodyweight_only`, `weighted_bodyweight`, and `assisted_bodyweight` (strictly checked against user bodyweight reference).
    - Canonical loads store `lb → kg` at 12 decimals (`1 lb = 0.45359237 kg`; e.g., `25 lb = 11.339809250000 kg`) and compute deterministic effective tonnage and e1RM.
 
+5. **Pure Gamification Engine (`packages/domain/src/gamification/`):** `computeGamificationSummary(input)` (`engine.ts`) is a pure function of daily summaries, goals, body, hydration, streak and milestone inputs; the app layer only gathers rows. Same input, same output — no clocks (`today` is an input), no randomness, no I/O. `GET /api/v1/gamification`, Today's optional `gamification` and MCP `progress_summary` section `gamification` all call it.
+   - **XP & levels (`mascot.ts`):** XP only from logged actions and medals — `XP_AWARDS`: meal 10, completed workout 80, PR 50, cardio session 40, weigh-in 10, streak day 15, hydration-target day 15, medal tiers bronze 50 / silver 100 / gold 200 / obsidian 400. Level `n` starts at `50·n·(n−1)` XP (`XP_PER_LEVEL = 100`, so level `n → n+1` costs `100·n`); `computeLevelFromXp` corrects float rounding at exact boundaries.
+   - **4 Tide Rings (`activity.ts`):** Fuel (energy) and Protein close at **≥ 90 %** of target (`NUTRITION_TARGET_FRACTION`), Move (workouts + cardio vs `move_sessions`) and Hydrate (ml vs target) at 100 %. A ring with no target has `target: null` and `progress: null` (unknown, never 0) and does not count against the day. Perfect day = all four closed, or every configured ring closed with at least one meal and some water logged; perfect weeks are counted from the calendar.
+   - **5 repeatable monthly challenges (`medals.ts`):** `monthly_consistency`, `monthly_iron`, `monthly_protein`, `monthly_pr_hunter`, `monthly_perfect_weeks`; tiers `locked → bronze → silver → gold → platinum` by thresholds; each reports `times_earned` and chronological `months_earned` (repeatable every month).
+   - **18 tiered medals (`MEDAL_IDS`):** strength (`first_iron`, `pr_breaker`, `tonnage_titan`, `split_devotee`, `heavy_volume_day`), nutrition (`fuel_architect`, `protein_anchor`, `hydration_wave`, `macro_maestro`), consistency (`tide_rising`, `scale_clarity`, `cardio_engine`, `perfect_week`, `consistent_month`), mastery (`course_set`, `goal_crusher`, `monthly_champion`, `all_rounder`). Tiers `locked → bronze → silver → gold → obsidian`, each with `next_threshold`, `progress_fraction`, `hint`, and `repeat_count` for repeatable medals.
+   - **6-stage body-positive Tide mascot (`MASCOT_STAGES`, `resolveMascotState`):** `rookie` L1 · `steady` L3 · `forged` L8 · `vanguard` L16 · `titan` L32 · `apex` L60, driven by **level only**. Body weight may only colour encouragement (`mood`/`training_stance`, e.g. `strong_bulk` / `lean_mass` when weight rises with strength training or a gain goal); it never changes stage, scores or XP. `strength_score`, `vitality_score` and `goal_momentum` (0–100) come from logged actions and goal milestones. Moods: `idle | celebrating | training | fueling | encouraging | strong_bulk`; stances: `balanced | lean_mass | endurance | consistency`. Captions never shame missed days.
+
 ## Worked Reference Oracles (`fixtures/domain/`)
 - `N1.json` — Meal scaling + Revision #2 (572.5 kcal oracle).
 - `N2.json` — Moisture-loss Turkey Chili yield (327.4390 kcal serving oracle).
@@ -26,8 +34,9 @@ All calculations in `packages/domain/**` are strictly pure TypeScript and determ
 - `T1.json` — Multi-mode training volume (`1476.17484975 kg·rep`) & rotating 6/14 schedule.
 - `B1.json` — 56-day body weight filter & damped adaptive TDEE (`2487.2538748 kcal/day`).
 
-## Verification Command
+## Verification Commands
 ```sh
 npx vitest run packages/domain/src/__tests__/fixtures.spec.ts
+npx vitest run packages/domain/src/gamification/__tests__/gamification.spec.ts
 ```
-Keep any math change covered by both updated fixtures and `fixtures.spec.ts` (30+ deterministic tests).
+Keep any math change covered by both updated fixtures and `fixtures.spec.ts` (30+ deterministic tests). Gamification changes need a spec case for the boundary they touch (level edges, the 90 % ring threshold, null targets, month rollover, medal tier thresholds, stage minimum levels).

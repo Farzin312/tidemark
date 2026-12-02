@@ -15,6 +15,6 @@
 - **Project-Specific Agent Skills (`.agents/skills/`):** Read the matching skill before modifying its subsystem:
   - [`tidemark-architecture-waypost`](.agents/skills/tidemark-architecture-waypost/SKILL.md) — Monorepo boundaries, package entrypoints, Waypost gates, and model routing.
   - [`tidemark-domain-math`](.agents/skills/tidemark-domain-math/SKILL.md) — Pure deterministic nutrition, yield, Kalman/TDEE, load-mode, cardio math & `N1`–`B1` fixtures.
-  - [`tidemark-ai-coach-mcp`](.agents/skills/tidemark-ai-coach-mcp/SKILL.md) — 19 MCP/agent tools, taint-based risk tiering, offline smart coach parity, OAuth 2.1, BYOM egress, and 22-case evals.
+  - [`tidemark-ai-coach-mcp`](.agents/skills/tidemark-ai-coach-mcp/SKILL.md) — 24 MCP/agent tools, taint-based risk tiering, offline smart coach parity, OAuth 2.1, BYOM egress, and 22-case evals.
   - [`tidemark-ui-design-system`](.agents/skills/tidemark-ui-design-system/SKILL.md) — Professional `Geist` + `Geist Mono` + `Barlow Condensed` typography, Atelier/Chronicle/Kinetic modes, bespoke SVGs, honest `—`/`0`/`~`/`≥` grammar, bulk UI, PWA outbox.
   - [`tidemark-security-deploy`](.agents/skills/tidemark-security-deploy/SKILL.md) — Argon2id/JWE/B-01 crypto, Postgres distributed rate limiting, CSRF, multi-user RLS, Vercel + Supabase Postgres, Railway/Fly.io hybrid, and Docker + Ollama self-hosting.

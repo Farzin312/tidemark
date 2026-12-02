@@ -434,7 +434,7 @@ export const CADENCE_TOOL_CATALOG: readonly McpToolDescriptor[] = [
     name: 'progress_summary',
     title: 'Progress summary (grounded)',
     description:
-      'Deterministic summary computed from stored records only. Sections the token lacks scopes for are omitted (warning SCOPE_LIMITED_RESULT). Observations vs estimates are labelled; correlations are not causal claims; not medical advice.',
+      'Deterministic summary computed from stored records only. The gamification section adds level/XP, the Tide mascot stage and mood, daily Tide rings, repeatable monthly challenges and tiered medals. Sections the token lacks scopes for are omitted (warning SCOPE_LIMITED_RESULT). Observations vs estimates are labelled; correlations are not causal claims; not medical advice.',
     inputSchema: obj({
       period: { enum: ['today', 'week', 'month', 'custom'], default: 'week' },
       date_from: LocalDate,
@@ -442,8 +442,8 @@ export const CADENCE_TOOL_CATALOG: readonly McpToolDescriptor[] = [
       sections: {
         type: 'array',
         uniqueItems: true,
-        items: { enum: ['nutrition', 'body', 'training', 'goals', 'profile', 'streaks'] },
-        default: ['nutrition', 'body', 'training', 'goals', 'profile', 'streaks'],
+        items: { enum: ['nutrition', 'body', 'training', 'goals', 'profile', 'streaks', 'gamification'] },
+        default: ['nutrition', 'body', 'training', 'goals', 'profile', 'streaks', 'gamification'],
       },
     }),
     annotations: ann(true, false, true, false),
@@ -463,94 +463,8 @@ export const CADENCE_TOOL_CATALOG: readonly McpToolDescriptor[] = [
     requiredScopes: all('goals:read'),
     baseTier: tier(0),
   },
-  {
-    name: 'goals_propose_update',
-    title: 'Propose a goal change (requires approval in Cadence)',
-    description: 'Creates a PROPOSAL. It never changes active goals. The user must approve it inside Cadence. Return approve_url to the user.',
-    inputSchema: obj(
-      {
-        kind: { enum: ['body_weight', 'nutrition_targets', 'training_frequency', 'body_measurement'] },
-        effective_from: LocalDate,
-        changes: obj(
-          {
-            target_weight_kg: { type: 'number', minimum: 20, maximum: 400 },
-            target_rate_kg_per_week: { type: 'number', minimum: -1.5, maximum: 1.5 },
-            energy_kcal: { type: 'number', exclusiveMinimum: 800, maximum: 10000 },
-            protein_g: { type: 'number', minimum: 0 },
-            carbohydrate_g: { type: 'number', minimum: 0 },
-            fat_g: { type: 'number', minimum: 0 },
-            fiber_g: { type: 'number', minimum: 0 },
-            sessions_per_week: { type: 'integer', minimum: 0, maximum: 21 },
-            measurement_metric: { enum: ['waist', 'hips', 'chest', 'neck', 'upper_arm', 'forearm', 'thigh', 'calf', 'body_fat_pct'] },
-            target_value: { type: 'number', exclusiveMinimum: 0, maximum: 500 },
-            unit: { enum: ['cm', 'in', 'pct'] },
-          },
-          [],
-          { minProperties: 1 },
-        ),
-        rationale: { type: 'string', minLength: 10, maxLength: 500 },
-        idempotency_key: IdempotencyKey,
-      },
-      ['kind', 'changes', 'rationale', 'idempotency_key'],
-    ),
-    annotations: ann(false, false, true, false),
-    requiredScopes: all('goals:write'),
-    baseTier: tier(3),
-  },
-  {
-    name: 'preferences_manage',
-    title: 'Read preferences / manage food aliases',
-    description:
-      'get / list_aliases (profile:read); set allow-listed nutrition display keys (nutrition:write, Tier 1), hydration.target_ml (nutrition:write, Tier 2 confirm), or training.rest_timer_default_s (training:write, Tier 2 confirm); propose_alias creates an Inbox proposal (nutrition:write, Tier 3).',
-    inputSchema: obj(
-      {
-        action: { enum: ['get', 'list_aliases', 'set', 'propose_alias'] },
-        keys: { type: 'array', items: { type: 'string' }, maxItems: 50 },
-        key: {
-          enum: [
-            'nutrition.default_meal_slot_by_hour',
-            'nutrition.show_micronutrients',
-            'nutrition.preferred_sources',
-            'hydration.target_ml',
-            'training.rest_timer_default_s',
-          ],
-          description:
-            'Allow-listed keys only: nutrition display keys (Tier 1), hydration.target_ml (whole ml 500–10000) and training.rest_timer_default_s (whole seconds 15–600), both Tier 2 with a before/after confirmation. agent.*, notifications.*, security and unit keys are UI-only.',
-        },
-        value: {},
-        alias: { type: 'string', minLength: 1, maxLength: 120 },
-        food_id: Uuid,
-        default_grams: { type: 'number', exclusiveMinimum: 0, maximum: 5000 },
-        default_preparation_state: PrepState,
-        idempotency_key: IdempotencyKey,
-        confirm_token: ConfirmToken,
-      },
-      ['action'],
-      {
-        oneOf: [
-          { properties: { action: { const: 'get' } } },
-          { properties: { action: { const: 'list_aliases' } } },
-          { properties: { action: { const: 'set' } }, required: ['key', 'value', 'idempotency_key'] },
-          { properties: { action: { const: 'propose_alias' } }, required: ['alias', 'food_id', 'idempotency_key'] },
-        ],
-      },
-    ),
-    annotations: ann(false, false, true, false),
-    requiredScopes: (a) => {
-      const args = rec(a);
-      if (args.action === 'set') {
-        return args.key === 'training.rest_timer_default_s' ? { allOf: ['training:write'] } : { allOf: ['nutrition:write'] };
-      }
-      return args.action === 'propose_alias' ? { allOf: ['nutrition:write'] } : { allOf: ['profile:read'] };
-    },
-    baseTier: (a) => {
-      const args = rec(a);
-      if (args.action === 'set') {
-        return args.key === 'hydration.target_ml' || args.key === 'training.rest_timer_default_s' ? 2 : 1;
-      }
-      return args.action === 'propose_alias' ? 3 : 0;
-    },
-  },
+  contractTool('goals_propose_update'),
+  contractTool('preferences_manage'),
   {
     name: 'cardio_log',
     title: 'Log, update or delete a cardio activity',

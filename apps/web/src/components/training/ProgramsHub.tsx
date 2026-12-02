@@ -267,11 +267,11 @@ export function ProgramsHub({ overview, onStarted }: { overview: TrainingOvervie
         ) : shownPresets.length === 0 ? (
           <p className="text-[13px] text-ink-3">{presets.length === 0 ? 'The starter library is not available on this server yet.' : 'No starter programs in this category.'}</p>
         ) : (
-          <ul className="grid gap-x-8 sm:grid-cols-2">
+          <ul className="grid gap-4 sm:grid-cols-2">
             {shownPresets.map((p) => {
               const mins = avgMinutes(p.days);
               return (
-                <li key={p.id} className="flex flex-col border-t border-line py-4">
+                <li key={p.id} className="card flex min-w-0 flex-col p-4">
                   <p className="eyebrow !text-[10px]">
                     {CATEGORY_LABEL[p.category] ?? titleCase(p.category)} · {LEVEL_LABEL[p.level] ?? titleCase(p.level)}
                   </p>

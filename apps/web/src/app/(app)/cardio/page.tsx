@@ -1,9 +1,10 @@
 'use client';
 
 import { CopyPlus, HelpCircle, Layers, Loader2, Plus, Trash2, X } from 'lucide-react';
-import { useId, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import { useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import type { CardioActivityType } from '@cadence/contracts';
 import { api, notifyDataChanged, runUndo, type CardioInput, type CardioOverviewDto, type UndoAction } from '../../../lib/client/api';
+import { playSound } from '../../../lib/client/sound';
 import { useSharedSettings, useUnits, distanceValue, metersToDisplay, formatDistance, formatPace, kmToDisplay, speedUnit, energyValue, type DistanceUnit } from '../../../lib/client/units';
 import { ACTIVITY_LABEL, pacePreview, ZONES, zoneSummary, type SegmentDraft } from '../../../lib/client/cardio-math';
 import { addDays, fmtClock, fmtDate, fmtDuration, fmtTrim, localDate, toNumber, uuid } from '../../../lib/client/format';
@@ -19,7 +20,7 @@ import { AnimatedNumber } from '../../../components/ui/AnimatedNumber';
 import { IconSpark, CardioIcon } from '../../../components/ui/CadenceIcons';
 import { Num } from '../../../components/ui/Num';
 import { useToast } from '../../../components/ui/Toast';
-import { cx, EmptyState, InlineError, LoadError, PageHeader, SectionHead, Segmented, Sheet, Skeleton, SkeletonRows, ViewTabs } from '../../../components/ui/kit';
+import { Card, cx, EmptyState, InlineError, LoadError, PageHeader, SectionHead, Segmented, Sheet, Skeleton, SkeletonRows, ViewTabs } from '../../../components/ui/kit';
 
 const TYPES: CardioActivityType[] = ['run', 'walk', 'hike', 'cycle', 'indoor_cycle', 'row', 'swim', 'elliptical', 'stair'];
 type RangeKey = '4' | '12' | '26';
@@ -72,8 +73,12 @@ export default function CardioPage() {
   const [range, setRange] = useState<RangeKey>('12');
   const [tab, setTab] = useState<CardioTab>('overview');
   const [logOpen, setLogOpen] = useState(false);
+  const [preset, setPreset] = useState<QuickPreset | null>(null);
   const coach = useCoach();
-  const openLog = () => setLogOpen(true);
+  const openLog = (quickPreset: QuickPreset | null = null) => {
+    setPreset(quickPreset);
+    setLogOpen(true);
+  };
   const from = today ? addDays(today, -(Number(range) * 7 - 1)) : null;
   const overview = useApi(today && from ? `cardio:${from}:${today}` : null, (signal) => api.cardio.overview({ from: from ?? '', to: today ?? '', limit: 200 }, signal));
   const settings = useSharedSettings();
@@ -84,7 +89,8 @@ export default function CardioPage() {
     <div>
       <PageHeader
         title="Cardio"
-        lede="Zones, weekly volume, and interval logging."
+        eyebrow="Endurance"
+        art={<CardioIcon type="run" size={50} tone="cobalt" />}
         actions={
           <>
             <Segmented
@@ -106,7 +112,7 @@ export default function CardioPage() {
         }
       />
 
-      {overview.initial || !today ? (
+      {overview.initial || !today || !units.ready ? (
         <div className="space-y-6">
           <Skeleton className="h-[220px] w-full rounded-3xl" />
           <SkeletonRows rows={5} />
@@ -126,16 +132,18 @@ export default function CardioPage() {
           />
 
           {tab === 'overview' ? (
-            <div role="tabpanel" aria-label="Overview" className="animate-enter space-y-8 pt-6">
-              <section aria-label="Heart-rate zones">
-                <SectionHead title="Heart-rate zones" />
-                <ZonePanel data={data} birthYear={settings?.data?.profile.birth_year ?? null} />
-              </section>
-
-              <section aria-label="Weekly volume and pace" className="border-t border-line pt-8">
-                <SectionHead title="Weekly volume & pace" />
-                <WeeklyChart data={data} onOpenLog={() => openLog()} />
-              </section>
+            <div role="tabpanel" aria-label="Overview" className="@container/cardio animate-enter pt-5">
+              <QuickPresets onPick={openLog} />
+              <div className="mt-5 grid items-stretch gap-4 @3xl/cardio:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+                <Card className="flex h-full min-w-0 flex-col sm:p-5" role="region" aria-label="Weekly volume and pace">
+                  <SectionHead title="Weekly volume & pace" aside={<span className="num text-xs text-ink-3">{range} weeks</span>} />
+                  <WeeklyChart data={data} onOpenLog={() => openLog()} />
+                </Card>
+                <Card className="flex h-full min-w-0 flex-col sm:p-5" role="region" aria-label="Heart-rate zones">
+                  <SectionHead title="Heart-rate zones" />
+                  <ZonePanel data={data} birthYear={settings?.data?.profile.birth_year ?? null} />
+                </Card>
+              </div>
             </div>
           ) : null}
 
@@ -149,7 +157,7 @@ export default function CardioPage() {
       )}
 
       <Sheet open={logOpen} onClose={() => setLogOpen(false)} eyebrow="Interval builder" title="Log cardio" width={760}>
-        {logOpen && units.ready ? <Builder onLogged={() => setLogOpen(false)} /> : <SkeletonRows rows={3} />}
+        {logOpen && units.ready ? <Builder initialPreset={preset} onLogged={() => setLogOpen(false)} /> : <SkeletonRows rows={3} />}
       </Sheet>
     </div>
   );
@@ -264,30 +272,23 @@ function ZonePanel({ data, birthYear }: { data: CardioOverviewDto; birthYear: nu
         )}
       </div>
 
-      <ul className="mt-4 grid grid-cols-2 gap-x-4 gap-y-2.5 sm:grid-cols-5">
+      <ul className="mt-4 divide-y divide-line">
         {ZONES.map((z, i) => {
           const m = minutes[i] ?? 0;
           const pct = covered > 0 ? Math.min(1, m / covered) : 0;
           return (
-            <li key={z.zone} className="min-w-0">
-              <div className="flex items-start gap-2">
-                <span className="mt-1 h-2.5 w-2.5 shrink-0 rounded-[3px]" style={{ background: z.color }} aria-hidden />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[12.5px] font-semibold text-ink">
-                    Z{z.zone} · {z.name}
-                  </span>
-                  <span className="block truncate text-[11px] text-ink-3">
-                    {z.range}
-                    {maxHr ? ` · ${Math.round(maxHr * [0, 0.6, 0.7, 0.8, 0.9][i]!)}${i < 4 ? `–${Math.round(maxHr * [0.6, 0.7, 0.8, 0.9, 1][i]!)}` : '+'}` : ''}
-                  </span>
-                  <span className="num mt-0.5 block text-[14px] font-semibold text-ink">
-                    {haveSource ? fmtTrim(m, 0) : '—'} <span className="text-[10.5px] font-medium text-ink-3">min{covered > 0 ? ` · ${Math.round(pct * 100)}%` : ''}</span>
-                  </span>
-                  <span className="mt-1 block h-1 w-full overflow-hidden rounded-full bg-sunken" aria-hidden>
-                    <span className="block h-full w-full origin-left rounded-full transition-transform duration-500 ease-out" style={{ background: z.color, transform: `scaleX(${pct})` }} />
-                  </span>
+            <li key={z.zone} className="grid grid-cols-[2.25rem_minmax(0,1fr)_auto] items-center gap-2.5 py-2">
+              <span className="num grid h-7 place-items-center rounded-md text-xs font-bold" style={{ background: z.color, color: z.ink }}>Z{z.zone}</span>
+              <span className="min-w-0">
+                <span className="block text-[13px] font-semibold">{z.name}</span>
+                <span className="num block text-xs text-ink-3">
+                  {z.range}{maxHr ? ` · ${Math.round(maxHr * [0, 0.6, 0.7, 0.8, 0.9][i]!)}${i < 4 ? `–${Math.round(maxHr * [0.6, 0.7, 0.8, 0.9, 1][i]!)}` : '+'} bpm` : ''}
                 </span>
-              </div>
+              </span>
+              <span className="num text-right text-sm font-semibold">
+                {haveSource ? fmtTrim(m, 0) : '—'} min
+                {covered > 0 && <span className="block text-xs font-normal text-ink-3">{Math.round(pct * 100)}%</span>}
+              </span>
             </li>
           );
         })}
@@ -300,7 +301,6 @@ function ZonePanel({ data, birthYear }: { data: CardioOverviewDto; birthYear: nu
 
 function WeeklyChart({ data, onOpenLog }: { data: CardioOverviewDto; onOpenLog: () => void }) {
   const units = useUnits();
-  const gradId = useId();
   const [wrapRef, measuredW] = useContainerWidth<HTMLDivElement>(720);
   const weeks = useMemo(() => {
     const paceBy = new Map((data.weekly_series ?? []).map((w) => [w.week_start, w.avg_pace_s_per_km]));
@@ -413,12 +413,6 @@ function WeeklyChart({ data, onOpenLog }: { data: CardioOverviewDto; onOpenLog: 
         >
           {(active) => (
             <>
-              <defs>
-                <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.95" />
-                  <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.58" />
-                </linearGradient>
-              </defs>
               {ticks.map((t) => (
                 <g key={t}>
                   <line x1={pad.l} x2={W - pad.r} y1={y(t)} y2={y(t)} stroke="var(--line)" strokeWidth={1} strokeDasharray={t === 0 ? undefined : '2 5'} />
@@ -430,14 +424,14 @@ function WeeklyChart({ data, onOpenLog }: { data: CardioOverviewDto; onOpenLog: 
               <text x={pad.l - 6} y={pad.t - 8} textAnchor="end" fontSize={9.5} fontWeight={700} letterSpacing="0.1em" fill="var(--ink-3)">
                 MIN
               </text>
-              <text x={W - pad.r + 6} y={pad.t - 8} fontSize={9.5} fontWeight={700} letterSpacing="0.1em" fill="var(--cobalt)">
+              <text x={W - pad.r + 6} y={pad.t - 8} fontSize={9.5} fontWeight={700} letterSpacing="0.1em" fill="var(--cobalt-ink)">
                 /{units.distance_unit}
               </text>
               {paces.length > 0
                 ? [pLo, pHi]
                     .filter((v, i, a) => a.indexOf(v) === i)
                     .map((v) => (
-                      <text key={v} x={W - pad.r + 6} y={py(v)} dominantBaseline="central" fontSize={11} fontFamily="var(--font-sans)" className="tabular-nums" fill="var(--cobalt)">
+                      <text key={v} x={W - pad.r + 6} y={py(v)} dominantBaseline="central" fontSize={11} fontFamily="var(--font-sans)" className="tabular-nums" fill="var(--cobalt-ink)">
                         {formatPace(v, units, { unit: false })}
                       </text>
                     ))
@@ -447,7 +441,7 @@ function WeeklyChart({ data, onOpenLog }: { data: CardioOverviewDto; onOpenLog: 
                 const m = w.total_moving_s / 60;
                 const h = Math.max(m > 0 ? 2 : 0, y(0) - y(m));
                 const cx0 = xs[i] ?? 0;
-                const showLabel = i % labelEvery === 0 || i === weeks.length - 1;
+                const showLabel = i === weeks.length - 1 || (i % labelEvery === 0 && i + labelEvery <= weeks.length - 1);
                 return (
                   <g key={w.week_start}>
                     <rect
@@ -455,8 +449,10 @@ function WeeklyChart({ data, onOpenLog }: { data: CardioOverviewDto; onOpenLog: 
                       y={y(0) - h}
                       width={barW}
                       height={h}
-                      rx={Math.min(5, barW / 2)}
-                      fill={`url(#${gradId})`}
+                      rx={2}
+                      fill="var(--accent)"
+                      fillOpacity={0.12}
+                      stroke="var(--accent)"
                       opacity={active === null || active === i ? 1 : 0.4}
                       style={{
                         transformBox: 'fill-box',
@@ -488,10 +484,8 @@ function WeeklyChart({ data, onOpenLog }: { data: CardioOverviewDto; onOpenLog: 
               ) : null}
               {weeks.map((w, i) =>
                 w.pace !== null ? (
-                  <g key={w.week_start}>
-                    {active === i ? <circle cx={xs[i] ?? 0} cy={py(w.pace)} r={8.5} fill="var(--cobalt)" opacity={0.22} /> : null}
-                    <circle cx={xs[i] ?? 0} cy={py(w.pace)} r={active === i ? 4 : 3.2} fill={active === i ? 'var(--cobalt)' : 'var(--bg)'} stroke="var(--cobalt)" strokeWidth={2} />
-                  </g>
+                  <path key={w.week_start} transform={`translate(${xs[i] ?? 0} ${py(w.pace)})`} d="M0 -4 4 0 0 4 -4 0Z"
+                    fill={active === i ? 'var(--cobalt)' : 'var(--elevated)'} stroke="var(--cobalt)" strokeWidth={active === i ? 3 : 1.5} />
                 ) : null,
               )}
             </>
@@ -518,16 +512,36 @@ interface Staged {
   input: CardioInput;
 }
 
-function Builder({ onLogged }: { onLogged?: () => void }) {
+function QuickPresets({ onPick }: { onPick: (preset: QuickPreset) => void }) {
+  return (
+    <section aria-label="Quick presets">
+      <p className="eyebrow !text-[10px]">Quick presets</p>
+      <div className="mt-2 flex flex-wrap gap-1.5 pb-1" role="group" aria-label="Prefill the activity">
+        {QUICK_PRESETS.map((p) => (
+          <button key={p.id} type="button" className="pill tactile min-h-[44px] shrink-0 whitespace-nowrap !text-[13px]"
+            onClick={() => onPick(p)} title={`Prefill this activity: ${p.label}${p.zone ? `, target zone ${p.zone}` : ''}`}>
+            <CardioIcon type={p.type} size={16} /> <span className="num">{p.label}</span>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function presetSegment(p: QuickPreset, unit: DistanceUnit): SegmentDraft {
+  return seg(p.segment, p.minutes, null, unit, p.zone);
+}
+
+function Builder({ initialPreset, onLogged }: { initialPreset: QuickPreset | null; onLogged?: () => void }) {
   const units = useUnits();
   const toast = useToast();
-  const [type, setType] = useState<CardioActivityType>('run');
-  const [segments, setSegments] = useState<SegmentDraft[]>(() => [seg('Main', 30, null, units.distance_unit)]);
+  const [type, setType] = useState<CardioActivityType>(initialPreset?.type ?? 'run');
+  const [segments, setSegments] = useState<SegmentDraft[]>(() => [initialPreset ? presetSegment(initialPreset, units.distance_unit) : seg('Main', 30, null, units.distance_unit)]);
   const [avgHr, setAvgHr] = useState('');
   const [maxHr, setMaxHr] = useState('');
   const [rpe, setRpe] = useState<number | null>(null);
   const [when, setWhen] = useState('');
-  const [note, setNote] = useState('');
+  const [note, setNote] = useState(initialPreset?.note ?? '');
   const [batch, setBatch] = useState<Staged[]>([]);
   const [busy, setBusy] = useState<'one' | 'batch' | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -549,7 +563,8 @@ function Builder({ onLogged }: { onLogged?: () => void }) {
           : { value: Number((pace.distanceM / 1000).toFixed(3)), unit: 'km' as const };
     const hr = toNumber(avgHr);
     const mx = toNumber(maxHr);
-    const plan = segments.length > 1 ? segments.map((s) => `${s.label || 'Segment'} ${s.minutes !== null ? `${fmtTrim(s.minutes, 1)}′` : ''}${s.distance ? ` ${fmtTrim(s.distance, 2)} ${s.unit}` : ''}${s.targetZone ? ` Z${s.targetZone}` : ''}`.trim()).join(' · ') : '';
+    const includePlan = segments.length > 1 || segments.some((s) => s.targetZone !== null);
+    const plan = includePlan ? segments.map((s) => `${s.label || 'Segment'} ${s.minutes !== null ? `${fmtTrim(s.minutes, 1)}′` : ''}${s.distance ? ` ${fmtTrim(s.distance, 2)} ${s.unit}` : ''}${s.targetZone ? ` Z${s.targetZone}` : ''}`.trim()).join(' · ') : '';
     const notes = [note.trim(), plan].filter(Boolean).join(' — ').slice(0, 1000);
     return {
       activity_type: type,
@@ -581,6 +596,7 @@ function Builder({ onLogged }: { onLogged?: () => void }) {
         done += 1;
       }
       notifyDataChanged();
+      playSound('workout');
       const first = items[0];
       toast.push({
         title: items.length === 1 && first ? `${ACTIVITY_LABEL[first.activity_type] ?? 'Cardio'} logged` : `${items.length} activities logged`,
@@ -620,23 +636,13 @@ function Builder({ onLogged }: { onLogged?: () => void }) {
 
   return (
     <div className="space-y-6">
-      <section aria-label="Quick presets" className="mb-6">
-        <p className="eyebrow !text-[10px]">Quick start</p>
-        <div className="mt-2 flex flex-wrap gap-1.5 pb-1" role="group" aria-label="Prefill the activity">
-          {QUICK_PRESETS.map((p) => (
-            <button key={p.id} type="button" className="pill tactile min-h-[44px] shrink-0 whitespace-nowrap !text-[13px]"
-              onClick={() => {
-                setType(p.type);
-                setSegments([seg(p.segment, p.minutes, null, units.distance_unit, p.zone)]);
-                setNote(p.note ?? '');
-              }} title={`Prefill this activity: ${p.label}${p.zone ? `, target zone ${p.zone}` : ''}`}>
-              <CardioIcon type={p.type} size={16} /> <span className="num">{p.label}</span>
-            </button>
-          ))}
-        </div>
-      </section>
+      <QuickPresets onPick={(p) => {
+        setType(p.type);
+        setSegments([presetSegment(p, units.distance_unit)]);
+        setNote(p.note ?? '');
+      }} />
       {/* live readout strip */}
-      <div className="rounded-2xl bg-surface/70 px-4 py-4 sm:px-5">
+      <div className="card bg-cobalt-soft px-4 py-4 sm:px-5">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <p className="eyebrow flex items-center gap-2">
@@ -885,11 +891,11 @@ function ActivityList({ data, onOpenLog }: { data: CardioOverviewDto; onOpenLog:
   };
 
   return (
-    <ul className="divide-y divide-line border-y border-line">
+    <ul className="card divide-y divide-line px-4 sm:px-5">
       {data.activities.map((a) => (
         <li key={a.id} className="flex flex-col gap-3 py-3.5 lg:flex-row lg:items-center lg:gap-4">
           <div className="flex min-w-0 flex-1 items-center gap-3">
-            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-surface">
+            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-line bg-cobalt-soft">
               <CardioIcon type={a.activity_type} size={21} />
             </span>
             <div className="min-w-0 flex-1">

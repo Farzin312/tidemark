@@ -9,3 +9,4 @@ export * from './training/scheduler';
 export * from './training/adherence';
 export * from './training/cardio';
 export * from './parser/offline-grammar';
+export * from './gamification';

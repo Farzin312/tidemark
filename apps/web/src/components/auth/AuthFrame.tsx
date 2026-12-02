@@ -3,8 +3,9 @@
 import { Eye, EyeOff } from 'lucide-react';
 import { useEffect, useState, type CSSProperties, type InputHTMLAttributes, type ReactNode } from 'react';
 import { api, type AuthStatusDto } from '../../lib/client/api';
-import { arcLength, arcPath } from '../../lib/client/geometry';
 import { ThemeToggle, Wordmark } from '../shell/ShellFrame';
+import { TideMascot } from '../mascot/TideMascot';
+import { IconBarbell, IconFuelFlame, IconScaleWave, TidemarkMark } from '../ui/CadenceIcons';
 import { EnvPill } from '../ui/kit';
 
 /** Only same-origin app paths are accepted as a post-sign-in destination. */
@@ -52,94 +53,130 @@ export function useAuthStatus(initial: AuthStatusDto): AuthStatusDto {
 
 const TAGLINE = 'Nutrition, strength, cardio, and body trends in one quiet workspace.';
 
-/** The decorative dial speaks the app's own palette: terracotta energy, ink protein, one muted cobalt thread. */
-const RINGS = [
-  { r: 132, width: 9, pct: 0.74, color: 'var(--accent)', opacity: 1 },
-  { r: 110, width: 5, pct: 0.86, color: 'var(--ink)', opacity: 1 },
-  { r: 92, width: 3, pct: 0.52, color: 'var(--cobalt)', opacity: 0.55 },
+/**
+ * Deep Harbour: the brand panel's own flat palette. Like Tide's fur and gear it is fixed, so the showcase reads
+ * the same on the light and the dark canvas. Text pairs: --harbour-ink on every band is >= 11:1, --harbour-ink-2
+ * on --harbour is 7:1. Every fill is one solid colour: no ramps, no glow.
+ */
+const HARBOUR = {
+  '--harbour': '#0a3532',
+  '--harbour-2': '#0d4743',
+  '--harbour-3': '#0f5c56',
+  '--harbour-4': '#0d7a6f',
+  '--harbour-line': '#1f5c57',
+  '--harbour-ink': '#f0f7f7',
+  '--harbour-ink-2': '#b4d6d1',
+  '--harbour-coral': '#fb714e',
+} as CSSProperties;
+
+const FEATURES = [
+  { icon: IconFuelFlame, tone: 'coral', title: 'Honest fuel math', note: 'Estimates marked ~, unknowns left as —' },
+  { icon: IconBarbell, tone: 'gold', title: 'Strength that compounds', note: 'Programs, e1RM and PRs, set by set' },
+  { icon: IconScaleWave, tone: 'cobalt', title: 'Trend over noise', note: 'Smoothed weight and an adaptive TDEE' },
 ] as const;
 
-/** Split frame shared by /login and /setup: a serene brand canvas beside the form. */
+/** The brand lockup for the harbour panel: the mark on its own canvas tile (it cuts its features in `--bg`). */
+function HarbourLockup({ env }: { env?: AuthStatusDto['env'] | null }) {
+  return (
+    <div className="flex items-center gap-2.5">
+      <span className="grid h-10 w-10 place-items-center rounded-xl bg-bg text-ink">
+        <TidemarkMark size={28} />
+      </span>
+      <span className="display text-[22px] leading-none text-[var(--harbour-ink)]" style={{ letterSpacing: '-0.045em', fontWeight: 700 }}>
+        Tidemark
+      </span>
+      <EnvPill env={env} />
+    </div>
+  );
+}
+
+/**
+ * Architectural tide bands: three stacked flat waves (harbour tones) with the coral datum tick the tide has
+ * reached, the same motif as the mark. Solid fills only. `showDatum={false}` drops the coral tick where the
+ * bands sit under the mascot (the compact phone header), so it never pokes out behind Tide's tail.
+ */
+function TideBands({ className, showDatum = true }: { className?: string; showDatum?: boolean }) {
+  return (
+    <svg viewBox="0 0 600 120" preserveAspectRatio="none" className={className} aria-hidden focusable="false">
+      <path d="M0 34 C 100 8, 200 62, 300 34 S 500 6, 600 32 V120 H0 Z" fill="var(--harbour-2)" />
+      <path d="M0 62 C 120 38, 220 90, 330 60 S 520 38, 600 62 V120 H0 Z" fill="var(--harbour-3)" />
+      <path d="M0 88 C 110 70, 230 106, 340 86 S 520 70, 600 88 V120 H0 Z" fill="var(--harbour-4)" />
+      {showDatum ? <rect x="40" y="24" width="64" height="4" rx="1" fill="var(--harbour-coral)" /> : null}
+    </svg>
+  );
+}
+
+/**
+ * Split frame shared by /login and /setup. Desktop: a flat Deep Harbour showcase (Tide Vanguard, the mark and
+ * three feature badges over architectural tide bands) beside a crisp elevated form card. Phone (390px): the
+ * brand row, a compact Tide header band, then the same form card in one thumb-friendly column.
+ */
 export function AuthFrame({ children, env }: { children: ReactNode; env?: AuthStatusDto['env'] | null }) {
   return (
-    <div className="grid min-h-dvh lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)]">
-      {/* ── Brand canvas (desktop) */}
-      <section className="relative hidden overflow-hidden border-r border-line/70 bg-surface/60 lg:flex lg:flex-col lg:justify-between lg:p-12 xl:p-14">
-        <div className="relative z-10 flex items-center gap-2.5">
-          <Wordmark />
-          <EnvPill env={env} />
-        </div>
-
-        <div
-          className="surface-luminous relative z-10 mx-auto grid aspect-square w-full max-w-[min(380px,44vh)] place-items-center"
-          style={{ ['--glow-inset' as string]: '-22%' } as CSSProperties}
-          aria-hidden
-        >
-          <svg viewBox="0 0 300 300" className="h-full w-full">
-            {RINGS.map((ring, i) => {
-              const len = arcLength(ring.r, 270);
-              return (
-                <g key={ring.r}>
-                  <path d={arcPath(150, 150, ring.r, 225, 495)} fill="none" stroke="var(--line-strong)" strokeOpacity={0.45} strokeWidth={ring.width} strokeLinecap="round" />
-                  <path
-                    className="arc-draw"
-                    d={arcPath(150, 150, ring.r, 225, 495)}
-                    fill="none"
-                    stroke={ring.color}
-                    strokeOpacity={ring.opacity}
-                    strokeWidth={ring.width}
-                    strokeLinecap="round"
-                    strokeDasharray={`${len} ${len}`}
-                    strokeDashoffset={len * (1 - ring.pct)}
-                    style={{ ['--len' as string]: len, animationDelay: `${120 + i * 140}ms` } as CSSProperties}
-                  />
-                </g>
-              );
-            })}
-          </svg>
-          <div className="absolute text-center">
-            <p className="num kin text-[56px] leading-none text-ink xl:text-[64px]">1,840</p>
-            <p className="mt-2 text-[12px] text-ink-3">
-              <span className="num">kcal</span> · <span className="num">142 g</span> protein
-            </p>
-          </div>
-        </div>
-
+    <div className="grid min-h-dvh bg-bg lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)]" style={HARBOUR}>
+      {/* ── Brand showcase (desktop) */}
+      <section aria-label="About Tidemark" className="relative hidden overflow-hidden bg-[var(--harbour)] lg:flex lg:flex-col lg:p-12 xl:p-14">
         <div className="relative z-10">
-          <h1 className="display text-[50px] leading-[0.98] text-ink xl:text-[62px]">
-            Train on
-            <br />
-            what&apos;s <span className="display-italic">true</span>.
-          </h1>
-          <p className="mt-4 max-w-[38ch] text-[15px] leading-relaxed text-ink-2">{TAGLINE}</p>
+          <HarbourLockup env={env} />
         </div>
 
-        {/* The tidemark: one slow curve along the foot of the canvas */}
-        <svg viewBox="0 0 600 160" preserveAspectRatio="none" className="pointer-events-none absolute inset-x-0 bottom-0 h-[38%] w-full" aria-hidden>
-          <defs>
-            <linearGradient id="auth-tide" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stopColor="var(--accent)" stopOpacity="0.1" />
-              <stop offset="1" stopColor="var(--accent)" stopOpacity="0" />
-            </linearGradient>
-          </defs>
-          <path d="M0 74 C 90 34, 170 108, 290 70 S 480 22, 600 58 V160 H0 Z" fill="url(#auth-tide)" />
-          <path d="M0 74 C 90 34, 170 108, 290 70 S 480 22, 600 58" fill="none" stroke="var(--accent)" strokeOpacity="0.4" strokeWidth="1.25" vectorEffect="non-scaling-stroke" />
-        </svg>
+        <div className="relative z-10 mt-8 flex flex-1 flex-col justify-center">
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-4 xl:gap-8">
+            <h1 className="display pb-2 text-[46px] leading-[0.98] text-[var(--harbour-ink)] xl:text-[58px]">
+              Train on
+              <br />
+              what&apos;s true.
+            </h1>
+            <div className="text-[#041f1d]">
+              <TideMascot stage="vanguard" mood="training" size={240} ariaLabel="Tide the otter, Tide Vanguard, training" className="h-auto w-[150px] xl:w-[210px] 2xl:w-[250px]" />
+            </div>
+          </div>
+          <p className="mt-4 max-w-[38ch] text-[15px] leading-relaxed text-[var(--harbour-ink-2)]">{TAGLINE}</p>
+          <ul className="mt-7 grid max-w-[420px] gap-2.5">
+            {FEATURES.map(({ icon: Icon, tone, title, note }) => (
+              <li key={title} className="flex items-center gap-3 rounded-xl border border-[var(--harbour-line)] bg-[var(--harbour-2)] px-3 py-2.5">
+                <span aria-hidden className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-elevated text-ink">
+                  <Icon size={20} tone={tone} strokeWidth={1.8} />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[14px] font-semibold leading-tight text-[var(--harbour-ink)]">{title}</span>
+                  <span className="mt-0.5 block text-[12.5px] leading-snug text-[var(--harbour-ink-2)]">{note}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <TideBands className="pointer-events-none relative z-0 -mx-12 -mb-12 mt-8 h-[120px] w-[calc(100%+6rem)] xl:-mx-14 xl:-mb-14 xl:w-[calc(100%+7rem)]" />
       </section>
 
       {/* ── Form side */}
-      <section className="flex min-h-dvh flex-col pb-[calc(1.25rem+env(safe-area-inset-bottom))] pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] pt-[calc(1.25rem+env(safe-area-inset-top))] sm:px-10 lg:px-16 lg:py-10">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0 lg:invisible">
-            <div className="flex items-center gap-2.5">
-              <Wordmark />
-              <EnvPill env={env} />
-            </div>
-            <p className="mt-1.5 text-[12.5px] leading-snug text-ink-3">Train on what&apos;s true.</p>
+      <section className="flex min-h-dvh flex-col pb-[calc(1.25rem+env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[calc(1rem+env(safe-area-inset-top))] sm:px-10 lg:px-14 lg:py-10">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2.5 lg:invisible">
+            <Wordmark />
+            <EnvPill env={env} />
           </div>
           <ThemeToggle />
         </div>
-        <div className="animate-enter mx-auto flex w-full max-w-[420px] flex-1 flex-col pb-6 pt-7 sm:justify-center sm:py-10">{children}</div>
+
+        {/* Compact Tide header (phone and tablet) */}
+        <div className="relative mt-4 overflow-hidden rounded-2xl bg-[var(--harbour)] lg:hidden">
+          <div className="relative z-10 flex items-center gap-3 px-4 pt-3">
+            <div className="shrink-0 text-[#041f1d]">
+              <TideMascot stage="vanguard" mood="idle" size={92} ariaLabel="Tide the otter, Tide Vanguard" />
+            </div>
+            <div className="min-w-0 pb-6">
+              <p className="display text-[24px] leading-[1.02] text-[var(--harbour-ink)]">Train on what&apos;s true.</p>
+              <p className="mt-1.5 text-[12.5px] leading-snug text-[var(--harbour-ink-2)]">Fuel, strength, cardio and body trends in one place.</p>
+            </div>
+          </div>
+          <TideBands showDatum={false} className="pointer-events-none absolute inset-x-0 bottom-0 h-9 w-full" />
+        </div>
+
+        <div className="animate-enter mx-auto flex w-full max-w-[440px] flex-1 flex-col pb-6 pt-5 sm:justify-center sm:py-10">
+          <div className="card p-5 sm:p-8">{children}</div>
+        </div>
       </section>
     </div>
   );
@@ -169,7 +206,7 @@ export function AuthNotice({ children, tone = 'neutral' }: { children: ReactNode
   return (
     <p
       role="alert"
-      className={`rounded-xl border px-3 py-2.5 text-[12.5px] leading-snug ${tone === 'err' ? 'border-err/40 bg-err/5 text-err' : 'border-line bg-surface/60 text-ink-2'}`}
+      className={`rounded-xl border px-3 py-2.5 text-[12.5px] leading-snug ${tone === 'err' ? 'border-err/40 bg-err/5 text-err' : 'border-line bg-surface text-ink-2'}`}
     >
       {children}
     </p>

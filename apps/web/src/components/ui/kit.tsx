@@ -1,7 +1,8 @@
 'use client';
 
 import { CloudOff, RefreshCw, ServerOff, X } from 'lucide-react';
-import { useLayoutEffect, useId, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type TouchEvent } from 'react';
+import Link from 'next/link';
+import { useLayoutEffect, useId, useRef, type HTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type TouchEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useMounted } from '../../lib/client/hooks';
 import { ApiError, errorMessage } from '../../lib/client/api';
@@ -32,7 +33,10 @@ export function SectionHead({
   return (
     <header className={cx('flex items-end justify-between gap-3 pb-3', className)}>
       <div className="min-w-0">
-        <h2 className="eyebrow !text-ink-2">{title}</h2>
+        <h2 className="eyebrow flex items-center gap-2 !text-ink-2">
+          <span className="h-[3px] w-3.5 shrink-0 rounded-full bg-accent" aria-hidden />
+          <span className="min-w-0">{title}</span>
+        </h2>
         {sub ? <p className="mt-1 text-[12.5px] text-ink-3">{sub}</p> : null}
       </div>
       {aside ? <div className="flex min-w-0 shrink-0 items-center gap-2">{aside}</div> : null}
@@ -45,21 +49,105 @@ export function PageHeader({
   title,
   lede,
   actions,
+  art,
 }: {
   eyebrow?: ReactNode;
   title: ReactNode;
   lede?: ReactNode;
   actions?: ReactNode;
+  /** Optional artwork beside the title (a `TideAvatar`, a medal). Decorative: keep it under 64px. */
+  art?: ReactNode;
 }) {
   return (
     <header className="flex flex-col gap-3.5 pb-5 pt-1 md:flex-row md:items-end md:justify-between md:gap-6">
-      <div className="min-w-0">
-        {eyebrow && <p className="eyebrow mb-1.5">{eyebrow}</p>}
-        <h1 className="text-[26px] font-semibold leading-[1.12] tracking-[-0.03em] text-ink sm:text-[30px] md:text-[34px]">{title}</h1>
-        {lede ? <p className="mt-2 max-w-[62ch] text-[14px] leading-snug text-ink-3">{lede}</p> : null}
+      <div className={cx('min-w-0', art ? 'flex items-center gap-3.5' : null)}>
+        {art ? <div className="shrink-0">{art}</div> : null}
+        <div className="min-w-0">
+          {eyebrow && <p className="eyebrow mb-1.5">{eyebrow}</p>}
+          <h1 className="text-[26px] font-semibold leading-[1.12] tracking-[-0.03em] text-ink sm:text-[30px] md:text-[34px]">{title}</h1>
+          {lede ? <p className="mt-2 max-w-[62ch] text-[14px] leading-snug text-ink-3">{lede}</p> : null}
+        </div>
       </div>
       {actions ? <div className="flex min-w-0 flex-wrap items-center gap-2 md:justify-end">{actions}</div> : null}
     </header>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────── cards
+
+export type CardTone = 'accent' | 'coral' | 'gold' | 'cobalt' | 'sunken';
+
+/**
+ * The tactile card: a flat elevated tile with a hairline and a solid 2px lip. Reserved, like `.panel`, for a
+ * surface that must read as one object (a stat, the Tide companion, an award). Page sections stay `.band`s,
+ * and a card never sits inside another card. `press` adds the lift-and-press response for a clickable card.
+ */
+export function Card({
+  tone,
+  press = false,
+  padded = true,
+  className,
+  children,
+  ...rest
+}: {
+  tone?: CardTone;
+  press?: boolean;
+  padded?: boolean;
+} & HTMLAttributes<HTMLDivElement>) {
+  return (
+    <div data-tone={tone} className={cx('card', press && 'card-press', padded && 'p-4', className)} {...rest}>
+      {children}
+    </div>
+  );
+}
+
+/**
+ * One figure on a tactile card: a label, a value (pass a `<Num>` or `<Skeleton>`; never a made-up number), an
+ * optional unit, icon and supporting line. With `href` the whole card is one link.
+ */
+export function StatCard({
+  label,
+  value,
+  unit,
+  sub,
+  icon,
+  tone,
+  href,
+  className,
+}: {
+  label: ReactNode;
+  value: ReactNode;
+  unit?: ReactNode;
+  sub?: ReactNode;
+  icon?: ReactNode;
+  tone?: CardTone;
+  href?: string;
+  className?: string;
+}) {
+  const body = (
+    <>
+      <div className="flex items-center justify-between gap-2">
+        <p className="eyebrow min-w-0 truncate">{label}</p>
+        {icon ? <span className="shrink-0 text-ink-2">{icon}</span> : null}
+      </div>
+      <p className="mt-2 flex items-baseline gap-1.5">
+        <span className="num num-display text-[26px] font-semibold leading-none text-ink">{value}</span>
+        {unit ? <span className="text-[12.5px] font-medium text-ink-3">{unit}</span> : null}
+      </p>
+      {sub ? <p className="mt-1.5 text-[12px] leading-snug text-ink-3">{sub}</p> : null}
+    </>
+  );
+  if (href) {
+    return (
+      <Link href={href} data-tone={tone} className={cx('card card-press block p-4', className)}>
+        {body}
+      </Link>
+    );
+  }
+  return (
+    <div data-tone={tone} className={cx('card p-4', className)}>
+      {body}
+    </div>
   );
 }
 
@@ -185,7 +273,10 @@ export function Field({ label, hint, children, className }: { label: string; hin
   );
 }
 
-/** A thin progress meter. `null` value draws the hatched "unknown" track instead of an empty one. */
+/**
+ * A flat progress meter: one solid fill on a solid track. A known `0` is the clean empty track; a `null` value
+ * draws the hatched "unknown" track instead. `tone="muted"` is the quiet fill for locked or inactive progress.
+ */
 export function Meter({
   value,
   max,
@@ -195,13 +286,13 @@ export function Meter({
 }: {
   value: number | null;
   max: number | null;
-  tone?: 'accent' | 'ink' | 'ok' | 'gold' | 'cobalt';
+  tone?: 'accent' | 'ink' | 'muted' | 'ok' | 'gold' | 'cobalt' | 'coral';
   height?: number;
   label?: string;
 }) {
   const known = value !== null && max !== null && max > 0;
   const pct = known ? Math.min(100, Math.max(0, (value / max) * 100)) : 0;
-  const color = { accent: 'var(--accent)', ink: 'var(--ink)', ok: 'var(--ok)', gold: 'var(--gold)', cobalt: 'var(--cobalt)' }[tone];
+  const color = { accent: 'var(--accent)', ink: 'var(--ink)', muted: 'var(--line-strong)', ok: 'var(--ok)', gold: 'var(--gold-bright)', cobalt: 'var(--cobalt)', coral: 'var(--coral)' }[tone];
   return (
     <div
       role="progressbar"
@@ -210,13 +301,12 @@ export function Meter({
       aria-valuemax={100}
       aria-valuenow={known ? Math.round(pct) : undefined}
       aria-valuetext={known ? undefined : 'unknown'}
-      className={cx('relative w-full overflow-hidden rounded-full bg-line', !known && 'hatch !bg-transparent')}
+      className={cx('relative w-full overflow-hidden rounded-full bg-sunken', !known && 'hatch !bg-transparent')}
       style={{ height }}
     >
       {known ? (
-        <div className="h-full w-full origin-left transition-transform duration-700 ease-out" style={{ transform: `scaleX(${pct / 100})`, background: color }} />
+        <div className="h-full w-full origin-left rounded-full transition-transform duration-700 ease-out" style={{ transform: `scaleX(${pct / 100})`, background: color }} />
       ) : null}
-      {known && value === 0 ? <div className="absolute left-0 top-0 h-full w-[2px] bg-ink-3" /> : null}
     </div>
   );
 }
@@ -244,10 +334,14 @@ export function SkeletonRows({ rows = 3, className }: { rows?: number; className
   );
 }
 
-/** Open, frameless empty state: typography on the canvas, so it never draws a box inside a section. */
-export function EmptyState({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) {
+/**
+ * Open, frameless empty state: typography on the canvas, so it never draws a box inside a section. `art` puts
+ * a small piece of artwork (Tide, a locked medal) above the title.
+ */
+export function EmptyState({ title, children, action, art }: { title: string; children?: ReactNode; action?: ReactNode; art?: ReactNode }) {
   return (
     <div className="px-4 py-9 text-center">
+      {art ? <div className="mb-3 flex justify-center">{art}</div> : null}
       <p className="text-[16px] font-semibold tracking-[-0.01em] text-ink">{title}</p>
       {children ? <p className="mx-auto mt-1 max-w-[44ch] text-[13px] leading-snug text-ink-3">{children}</p> : null}
       {action ? <div className="mt-3.5 flex flex-wrap justify-center gap-2">{action}</div> : null}
@@ -267,7 +361,7 @@ export function LoadError({ error, onRetry, what, compact = false }: { error: un
   return (
     <div
       role="alert"
-      className={cx('flex items-start gap-3 rounded-2xl border border-line bg-surface/60 text-ink-2', compact ? 'px-3.5 py-3' : 'px-4 py-4')}
+      className={cx('card flex items-start gap-3 text-ink-2', compact ? 'px-3.5 py-3' : 'px-4 py-4')}
     >
       <Icon size={17} className="mt-0.5 shrink-0 text-ink-3" aria-hidden />
       <div className="min-w-0 flex-1">
@@ -289,7 +383,7 @@ export function LoadError({ error, onRetry, what, compact = false }: { error: un
 export function InlineError({ error }: { error: unknown }) {
   if (!error) return null;
   return (
-    <p role="alert" className="rounded-xl border border-err/40 bg-err/5 px-3 py-2 text-[12.5px] text-err">
+    <p role="alert" className="rounded-xl border border-err/45 bg-err/5 px-3 py-2 text-[12.5px] font-medium text-err">
       {errorMessage(error)}
       {error instanceof ApiError && error.field ? <span className="num ml-1.5">({error.field})</span> : null}
     </p>
@@ -427,8 +521,8 @@ export function Sheet({
           'relative flex max-h-[92dvh] w-full flex-col bg-elevated text-ink outline-none',
           kinetic && 'kinetic',
           center
-            ? 'sheet-in-up rounded-t-[26px] sm:max-h-[88dvh] sm:rounded-[26px]'
-            : 'sheet-side rounded-t-[26px] sm:max-h-none sm:rounded-none sm:border-l sm:border-line',
+            ? 'sheet-in-up rounded-t-[24px] sm:max-h-[88dvh] sm:rounded-[24px]'
+            : 'sheet-side rounded-t-[24px] sm:max-h-none sm:rounded-none',
         )}
       >
         <header
@@ -438,7 +532,7 @@ export function Sheet({
           onTouchEnd={onDragEnd}
           onTouchCancel={onDragEnd}
         >
-          <span className="absolute left-1/2 top-2 h-1 w-9 -translate-x-1/2 rounded-full bg-line-strong sm:hidden" aria-hidden />
+          <span className="absolute left-1/2 top-2 h-[5px] w-10 -translate-x-1/2 rounded-full bg-line-strong sm:hidden" aria-hidden />
           <div className="min-w-0">
             {eyebrow ? <p className="eyebrow mb-1">{eyebrow}</p> : null}
             <h2 id={titleId} className="display truncate text-[20px] text-ink sm:text-[22px]">
@@ -478,7 +572,7 @@ export function EnvPill({ env, className }: { env: string | null | undefined; cl
 
 export function Kbd({ children }: { children: ReactNode }) {
   return (
-    <kbd className="font-mono inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-md border border-line-strong bg-surface px-1.5 text-[11px] text-ink-2">
+    <kbd className="font-mono inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-md border border-line-strong bg-elevated px-1.5 text-[11px] text-ink-2 shadow-[0_1.5px_0_var(--line-strong)]">
       {children}
     </kbd>
   );

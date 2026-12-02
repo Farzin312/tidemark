@@ -774,7 +774,7 @@ export const WorkoutFinishOutput = withError(WorkoutFinishSuccess);
 
 // ─────────────────────────────────────────────────────────────── 14. progress_summary
 
-export const ProgressSection = z.enum(['nutrition', 'body', 'training', 'goals', 'profile', 'streaks']);
+export const ProgressSection = z.enum(['nutrition', 'body', 'training', 'goals', 'profile', 'streaks', 'gamification']);
 
 export const ProgressSummaryInput = z
   .strictObject({
@@ -784,7 +784,7 @@ export const ProgressSummaryInput = z
     sections: z
       .array(ProgressSection)
       .refine((a) => new Set(a).size === a.length, 'sections must be unique')
-      .default(['nutrition', 'body', 'training', 'goals', 'profile', 'streaks']),
+      .default(['nutrition', 'body', 'training', 'goals', 'profile', 'streaks', 'gamification']),
   })
   .superRefine((v, ctx) => {
     if (v.period === 'custom') requireFields(ctx, v, ['date_from', 'date_to'], "period='custom'");
@@ -804,6 +804,9 @@ export const ProgressSummarySuccess = z.strictObject({
     goals: GenericObject.describe('active goals with progress fraction; pending proposals count').optional(),
     profile: GenericObject.describe('Coaching profile and latest weight when permitted').optional(),
     streaks: GenericObject.describe('Current and longest streaks, weekly training, and seven recent days').optional(),
+    gamification: GenericObject.describe(
+      'Level, XP, Tide mascot stage/mood, daily rings, repeatable monthly challenges, and tiered achievement medals',
+    ).optional(),
   }),
   warnings: z.array(Warning).optional(),
 });
@@ -847,7 +850,12 @@ export const ENERGY_FLOOR_KCAL = 800;
 
 export const GoalsProposeUpdateInput = z
   .strictObject({
-    kind: GoalKind,
+    action: z
+      .enum(['propose', 'approve', 'reject'])
+      .describe('Default: propose (create or update a goal; on MCP two-call confirm activates immediately). Use approve/reject with proposal_id to decide an existing pending proposal.')
+      .optional(),
+    proposal_id: Uuid.describe('Existing pending goal proposal ID (required when action is approve or reject).').optional(),
+    kind: GoalKind.optional(),
     effective_from: LocalDate.optional(),
     changes: z
       .strictObject({
@@ -866,27 +874,52 @@ export const GoalsProposeUpdateInput = z
         unit: z.enum(['cm', 'in', 'pct']).optional(),
       })
       .refine((c) => Object.values(c).some((x) => x !== undefined), 'changes must contain at least one field')
-      .meta({ minProperties: 1 }),
-    rationale: z.string().min(10).max(500),
+      .meta({ minProperties: 1 })
+      .optional(),
+    rationale: z.string().min(10).max(500).optional(),
+    confirm_token: ConfirmToken.describe('Second call after explicit user approval: resend identical arguments with this token to activate or decide the goal.').optional(),
     idempotency_key: IdempotencyKey,
   })
   .superRefine((v, ctx) => {
-    const c = v.changes;
-    if (v.kind === 'body_weight' && c.target_weight_kg === undefined && c.target_rate_kg_per_week === undefined) {
-      ctx.addIssue({ code: 'custom', path: ['changes'], message: 'body_weight proposals need target_weight_kg or target_rate_kg_per_week' });
+    const action = v.action ?? 'propose';
+    if (action === 'propose') {
+      if (v.proposal_id !== undefined) {
+        ctx.addIssue({ code: 'custom', path: ['proposal_id'], message: 'proposal_id is only valid when action is approve or reject' });
+      }
+      requireFields(ctx, v, ['kind', 'changes', 'rationale'], "action='propose'");
+      const c = v.changes;
+      if (c) {
+        if (v.kind === 'body_weight' && c.target_weight_kg === undefined && c.target_rate_kg_per_week === undefined) {
+          ctx.addIssue({ code: 'custom', path: ['changes'], message: 'body_weight proposals need target_weight_kg or target_rate_kg_per_week' });
+        }
+        if (v.kind === 'training_frequency' && c.sessions_per_week === undefined) {
+          ctx.addIssue({ code: 'custom', path: ['changes', 'sessions_per_week'], message: 'sessions_per_week is required' });
+        }
+        if (v.kind === 'body_measurement') {
+          requireFields(ctx, c as Record<string, unknown>, ['measurement_metric', 'target_value', 'unit'], "kind='body_measurement'");
+        }
+      }
+      return;
     }
-    if (v.kind === 'training_frequency' && c.sessions_per_week === undefined) {
-      ctx.addIssue({ code: 'custom', path: ['changes', 'sessions_per_week'], message: 'sessions_per_week is required' });
-    }
-    if (v.kind === 'body_measurement') {
-      requireFields(ctx, c as Record<string, unknown>, ['measurement_metric', 'target_value', 'unit'], "kind='body_measurement'");
+    requireFields(ctx, v, ['proposal_id'], `action='${action}'`);
+    if (v.changes !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['changes'], message: `changes is not allowed when action='${action}'` });
     }
   });
 
 export const GoalsProposeUpdateSuccess = z.strictObject({
-  status: z.literal('proposal_created'),
-  proposal_id: Uuid,
-  approve_url: z.url(),
+  status: z.enum(['proposal_created', 'confirmation_required', 'committed']),
+  action: z.enum(['propose', 'approve', 'reject']).optional(),
+  proposal_id: Uuid.optional(),
+  goal_id: Uuid.optional(),
+  kind: GoalKind.optional(),
+  effective_from: LocalDate.optional(),
+  rationale: z.string().nullable().optional(),
+  decision: z.enum(['approve', 'reject']).optional(),
+  approve_url: z.url().optional(),
+  confirm_token: ConfirmToken.optional(),
+  expires_at: Instant.optional(),
+  tool_invocation_id: Uuid.optional(),
   comparison: GenericObject.describe(
     'current vs proposed values; deterministic impact (e.g. implied weekly rate from TDEE estimate, labelled estimate)',
   ).optional(),
@@ -896,6 +929,8 @@ export const GoalsProposeUpdateSuccess = z.strictObject({
       'Values <= 800 kcal/day are blocked unconditionally (VALIDATION_FAILED/POLICY_DENIED); 801–1200 kcal/day or >1% BW/wk loss attaches an acknowledgeable caution note. Not medical advice.',
     )
     .optional(),
+  goal: GenericObject.optional(),
+  web_url: z.url().optional(),
 });
 export const GoalsProposeUpdateOutput = withError(GoalsProposeUpdateSuccess);
 
@@ -907,21 +942,121 @@ export const MCP_SETTABLE_PREFERENCE_KEYS = [
   'nutrition.preferred_sources',
   'hydration.target_ml',
   'training.rest_timer_default_s',
+  'units.fluid_unit',
+  'coach_profile.goal_focus',
+  'coach_profile.dietary_preferences',
+  'coach_profile.dietary_notes',
+  'coach_profile.training_equipment',
+  'coach_profile.training_days_per_week',
+  'coach_profile.injuries_or_notes',
 ] as const;
 export type McpSettablePreferenceKey = (typeof MCP_SETTABLE_PREFERENCE_KEYS)[number];
 
 /**
- * Allow-listed keys that change a daily target or training default. Setting one is Tier 2: the athlete reviews a
- * before → after preview and confirms. Values are whole numbers within the bounds below (canonical units).
+ * Allow-listed keys that change a daily target, training default, fluid unit, or coaching context. Setting one is
+ * Tier 2: the athlete reviews a before → after preview and confirms.
  */
-export const CONFIRMED_PREFERENCE_KEYS = ['hydration.target_ml', 'training.rest_timer_default_s'] as const;
+export const CONFIRMED_PREFERENCE_KEYS = [
+  'hydration.target_ml',
+  'training.rest_timer_default_s',
+  'units.fluid_unit',
+  'coach_profile.goal_focus',
+  'coach_profile.dietary_preferences',
+  'coach_profile.dietary_notes',
+  'coach_profile.training_equipment',
+  'coach_profile.training_days_per_week',
+  'coach_profile.injuries_or_notes',
+] as const;
 export type ConfirmedPreferenceKey = (typeof CONFIRMED_PREFERENCE_KEYS)[number];
-export const PREFERENCE_BOUNDS: Readonly<Record<ConfirmedPreferenceKey, { min: number; max: number; unit: 'ml' | 's'; label: string; scope: 'nutrition:write' | 'training:write' }>> = {
+export const PREFERENCE_BOUNDS: Readonly<
+  Record<'hydration.target_ml' | 'training.rest_timer_default_s', { min: number; max: number; unit: 'ml' | 's'; label: string; scope: 'nutrition:write' | 'training:write' }>
+> = {
   'hydration.target_ml': { min: 500, max: 10000, unit: 'ml', label: 'Daily water target', scope: 'nutrition:write' },
   'training.rest_timer_default_s': { min: 15, max: 600, unit: 's', label: 'Default rest timer', scope: 'training:write' },
 };
+
+export const CONFIRMED_PREFERENCE_META: Readonly<
+  Record<ConfirmedPreferenceKey, { label: string; unit?: string; scope: 'nutrition:write' | 'training:write' | 'metrics:write'; schema: z.ZodType }>
+> = {
+  'hydration.target_ml': { ...PREFERENCE_BOUNDS['hydration.target_ml'], schema: z.number().int().min(500).max(10000) },
+  'training.rest_timer_default_s': { ...PREFERENCE_BOUNDS['training.rest_timer_default_s'], schema: z.number().int().min(15).max(600) },
+  'units.fluid_unit': { label: 'Fluid display unit', scope: 'nutrition:write', schema: z.enum(['ml', 'fl oz']) },
+  'coach_profile.goal_focus': {
+    label: 'Goal focus',
+    scope: 'nutrition:write',
+    schema: z.enum(['fat_loss', 'maintain', 'lean_bulk', 'recomp', 'performance', 'general_health']).nullable(),
+  },
+  'coach_profile.dietary_preferences': {
+    label: 'Dietary preferences',
+    scope: 'nutrition:write',
+    schema: z.array(z.string().trim().min(1).max(80)).max(12).nullable(),
+  },
+  'coach_profile.dietary_notes': { label: 'Dietary notes', scope: 'nutrition:write', schema: z.string().max(500).nullable() },
+  'coach_profile.training_equipment': { label: 'Training equipment', scope: 'training:write', schema: z.string().trim().min(1).max(80).nullable() },
+  'coach_profile.training_days_per_week': { label: 'Training days per week', unit: 'days/wk', scope: 'training:write', schema: z.number().int().min(1).max(7).nullable() },
+  'coach_profile.injuries_or_notes': { label: 'Injuries or notes', scope: 'metrics:write', schema: z.string().max(500).nullable() },
+};
+
 export function isConfirmedPreferenceKey(key: unknown): key is ConfirmedPreferenceKey {
   return typeof key === 'string' && (CONFIRMED_PREFERENCE_KEYS as readonly string[]).includes(key);
+}
+
+export function scopeForPreferenceKey(key: unknown): Scope {
+  return isConfirmedPreferenceKey(key) ? CONFIRMED_PREFERENCE_META[key].scope : 'nutrition:write';
+}
+
+export const ProfileUpdateInput = z.strictObject({
+  display_name: z.string().trim().min(1).max(80).nullable().optional(),
+  timezone: z.string().min(1).max(64).optional(),
+  locale: z.string().regex(/^[a-z]{2,3}(-[A-Z]{2})?$/).optional(),
+  unit_system: z.enum(['metric', 'imperial']).optional(),
+  body_weight_unit: z.enum(['kg', 'lb', 'st']).optional(),
+  load_unit: z.enum(['kg', 'lb']).optional(),
+  length_unit: z.enum(['cm', 'in']).optional(),
+  distance_unit: z.enum(['km', 'mi']).optional(),
+  energy_unit: z.enum(['kcal', 'kJ']).optional(),
+  fluid_unit: z.enum(['ml', 'fl oz']).optional(),
+  week_start: z.number().int().min(1).max(7).optional(),
+  day_boundary_minutes: z.number().int().min(0).max(360).optional(),
+  birth_year: z.number().int().min(1900).max(2100).nullable().optional(),
+  sex_for_energy_equations: z.enum(['male', 'female']).nullable().optional(),
+  height_cm: z.number().min(50).max(272).nullable().optional(),
+  activity_level: z.enum(['sedentary', 'light', 'moderate', 'active', 'very_active']).nullable().optional(),
+  complete_onboarding: z.boolean().describe('true sets onboarding_completed_at to now; false re-opens onboarding.').optional(),
+});
+
+export const CoachProfileUpdateInput = z.strictObject({
+  goal_focus: z.enum(['fat_loss', 'maintain', 'lean_bulk', 'recomp', 'performance', 'general_health']).nullable().optional(),
+  dietary_preferences: z.array(z.string().trim().min(1).max(80)).max(12).nullable().optional(),
+  dietary_notes: z.string().max(500).nullable().optional(),
+  training_equipment: z.string().trim().min(1).max(80).nullable().optional(),
+  training_days_per_week: z.number().int().min(1).max(7).nullable().optional(),
+  injuries_or_notes: z.string().max(500).nullable().optional(),
+});
+
+const PROFILE_METRICS_FIELDS = new Set(['birth_year', 'sex_for_energy_equations', 'height_cm', 'activity_level']);
+const PROFILE_TRAINING_FIELDS = new Set(['load_unit', 'distance_unit']);
+const COACH_TRAINING_FIELDS = new Set(['training_equipment', 'training_days_per_week']);
+
+/** Computes exact existing OAuth write scopes required by an `update_profile` call. */
+export function profileUpdateRequiredScopes(input: { profile?: Record<string, unknown>; coach_profile?: Record<string, unknown> }): Scope[] {
+  const scopes = new Set<Scope>();
+  const p = typeof input.profile === 'object' && input.profile !== null && !Array.isArray(input.profile) ? input.profile : {};
+  const cp = typeof input.coach_profile === 'object' && input.coach_profile !== null && !Array.isArray(input.coach_profile) ? input.coach_profile : {};
+  for (const [k, v] of Object.entries(p)) {
+    if (v === undefined) continue;
+    if (PROFILE_METRICS_FIELDS.has(k)) scopes.add('metrics:write');
+    else if (PROFILE_TRAINING_FIELDS.has(k)) scopes.add('training:write');
+    else scopes.add('nutrition:write');
+  }
+  for (const [k, v] of Object.entries(cp)) {
+    if (v === undefined) continue;
+    if (k === 'injuries_or_notes') scopes.add('metrics:write');
+    else if (COACH_TRAINING_FIELDS.has(k)) scopes.add('training:write');
+    else scopes.add('nutrition:write');
+  }
+  if (scopes.size === 0) scopes.add('nutrition:write');
+  return (['nutrition:write', 'training:write', 'metrics:write'] as const).filter((s) => scopes.has(s));
 }
 
 /** App-level undo for a preference change: restores the previous stored value (`null` = clear back to the default). */
@@ -934,51 +1069,60 @@ export type PreferenceUndoRef = z.infer<typeof PreferenceUndoRef>;
 
 export const PreferencesManageInput = z
   .strictObject({
-    action: z.enum(['get', 'list_aliases', 'set', 'propose_alias']),
+    action: z.enum(['get', 'list_aliases', 'set', 'update_profile', 'propose_alias']),
     keys: z.array(z.string().max(96)).max(50).optional(),
     key: z
       .enum(MCP_SETTABLE_PREFERENCE_KEYS)
       .describe(
-        'Allow-listed keys only: nutrition display keys (Tier 1), hydration.target_ml (whole ml 500–10000) and training.rest_timer_default_s (whole seconds 15–600), both Tier 2 with a before/after confirmation. agent.*, notifications.*, security and unit keys are UI-only.',
+        'Allow-listed keys only: nutrition display keys (Tier 1), or hydration.target_ml (500–10000 ml), training.rest_timer_default_s (15–600 s), units.fluid_unit, and coach_profile.* (all Tier 2 confirmed). agent.*, notifications.*, security.* and ui.* are UI-only.',
       )
       .optional(),
     value: z.unknown().optional(),
+    profile: ProfileUpdateInput.describe('Profile, onboarding body stats, units and day boundary fields for action=update_profile.').optional(),
+    coach_profile: CoachProfileUpdateInput.describe('Goal focus, dietary notes, equipment, schedule and injuries for action=update_profile.').optional(),
     alias: z.string().min(1).max(120).optional(),
     food_id: Uuid.optional(),
     default_grams: z.number().gt(0).max(5000).optional(),
     default_preparation_state: PrepState.optional(),
     idempotency_key: IdempotencyKey.optional(),
-    confirm_token: ConfirmToken.describe('Second call of a Tier-2 set (hydration.target_ml / training.rest_timer_default_s): resend the identical arguments with this token.').optional(),
+    confirm_token: ConfirmToken.describe('Second call of a Tier-2 set, update_profile or (MCP) propose_alias: resend identical arguments with this token.').optional(),
   })
   .superRefine((v, ctx) => {
-    if (v.confirm_token !== undefined && v.action !== 'set') {
-      ctx.addIssue({ code: 'custom', path: ['confirm_token'], message: "confirm_token is only valid with action='set'" });
+    if (v.confirm_token !== undefined && v.action !== 'set' && v.action !== 'update_profile' && v.action !== 'propose_alias') {
+      ctx.addIssue({ code: 'custom', path: ['confirm_token'], message: "confirm_token is only valid with action='set', 'update_profile' or 'propose_alias'" });
     }
     if (v.action === 'set') {
       requireFields(ctx, v, ['key', 'idempotency_key'], "action='set'");
       if (!('value' in v) || v.value === undefined) {
         ctx.addIssue({ code: 'custom', path: ['value'], message: "value is required when action='set'" });
       } else if (isConfirmedPreferenceKey(v.key)) {
-        const b = PREFERENCE_BOUNDS[v.key];
-        if (typeof v.value !== 'number' || !Number.isInteger(v.value) || v.value < b.min || v.value > b.max) {
-          ctx.addIssue({ code: 'custom', path: ['value'], message: `${v.key} must be a whole number of ${b.unit} between ${b.min} and ${b.max}` });
+        if (v.key === 'hydration.target_ml' || v.key === 'training.rest_timer_default_s') {
+          const b = PREFERENCE_BOUNDS[v.key];
+          if (typeof v.value !== 'number' || !Number.isInteger(v.value) || v.value < b.min || v.value > b.max) {
+            ctx.addIssue({ code: 'custom', path: ['value'], message: `${v.key} must be a whole number of ${b.unit} between ${b.min} and ${b.max}` });
+          }
+        } else {
+          const res = CONFIRMED_PREFERENCE_META[v.key].schema.safeParse(v.value);
+          if (!res.success) {
+            ctx.addIssue({ code: 'custom', path: ['value'], message: `${v.key}: ${res.error.issues[0]?.message ?? 'invalid value'}` });
+          }
         }
       }
     }
+    if (v.action === 'update_profile') {
+      requireFields(ctx, v, ['idempotency_key'], "action='update_profile'");
+      const hasProfile = v.profile !== undefined && Object.values(v.profile).some((x) => x !== undefined);
+      const hasCoach = v.coach_profile !== undefined && Object.values(v.coach_profile).some((x) => x !== undefined);
+      if (!hasProfile && !hasCoach) {
+        ctx.addIssue({ code: 'custom', path: ['profile'], message: 'Provide at least one field in profile or coach_profile' });
+      }
+    }
     if (v.action === 'propose_alias') requireFields(ctx, v, ['alias', 'food_id', 'idempotency_key'], "action='propose_alias'");
-  })
-  .meta({
-    oneOf: [
-      { properties: { action: { const: 'get' } } },
-      { properties: { action: { const: 'list_aliases' } } },
-      { properties: { action: { const: 'set' } }, required: ['key', 'value', 'idempotency_key'] },
-      { properties: { action: { const: 'propose_alias' } }, required: ['alias', 'food_id', 'idempotency_key'] },
-    ],
   });
 
 export const PreferencesManageSuccess = z.strictObject({
   status: z.enum(['ok', 'committed', 'confirmation_required', 'proposal_created']),
-  action: z.enum(['get', 'list_aliases', 'set', 'propose_alias']).optional(),
+  action: z.enum(['get', 'list_aliases', 'set', 'update_profile', 'propose_alias']).optional(),
   key: z.string().optional(),
   label: z.string().optional(),
   before: z.unknown().optional().describe('Stored value before the change (null = unset, the default applies).'),
@@ -989,8 +1133,15 @@ export const PreferencesManageSuccess = z.strictObject({
   expires_at: Instant.optional(),
   tool_invocation_id: Uuid.optional(),
   undo: PreferenceUndoRef.optional(),
-  profile: GenericObject.describe('units, timezone, locale, day_boundary_minutes').optional(),
+  profile: GenericObject.describe('units, body stats, timezone, locale, day_boundary_minutes, onboarding status').optional(),
   preferences: GenericObject.optional(),
+  profile_changes: GenericObject.optional(),
+  preference_changes: GenericObject.optional(),
+  alias: z.string().optional().describe('propose_alias preview: the alias the user is asked to confirm.'),
+  food_id: Uuid.optional(),
+  food_name: z.string().optional(),
+  default_grams: NullableNumber.optional(),
+  default_preparation_state: PrepState.nullable().optional(),
   aliases: z
     .array(
       z.strictObject({
@@ -1566,38 +1717,42 @@ export const TOOLS = {
   }),
   goals_propose_update: defineTool({
     name: 'goals_propose_update',
-    title: 'Propose a goal change (requires approval in Cadence)',
+    title: 'Create, update, approve or reject a goal (requires confirmation)',
     description:
-      'Creates a PROPOSAL. It never changes active goals. The user must approve it inside Cadence. Return approve_url to the user.',
+      'Creates/updates a goal or approves/rejects an existing pending proposal (proposal_id). On MCP, call first without confirm_token to preview comparison and safety_notes, ask the user for explicit approval, then repeat identical arguments with confirm_token to activate or decide the goal. Values <= 800 kcal/day are blocked unconditionally.',
     input: GoalsProposeUpdateInput,
     output: GoalsProposeUpdateOutput,
     requiredScopes: ['goals:write'],
     annotations: {
-      title: 'Propose a goal change (requires approval in Cadence)',
+      title: 'Create, update, approve or reject a goal (requires confirmation)',
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: true,
       openWorldHint: false,
     },
-    baseTier: () => 3,
+    baseTier: (input, ctx) => {
+      if (input.action === 'approve' || input.action === 'reject') return 2;
+      return ctx.channel === 'mcp' ? 2 : 3;
+    },
     isDestructive: never,
     isWrite: true,
   }),
   preferences_manage: defineTool({
     name: 'preferences_manage',
-    title: 'Read preferences / manage food aliases',
+    title: 'Read or update profile, onboarding stats, units, coaching context & food aliases',
     description:
-      'Read profile/preferences and food aliases (profile:read); set allow-listed nutrition display keys (nutrition:write, Tier 1); set the daily water target hydration.target_ml (nutrition:write) or the default rest timer training.rest_timer_default_s (training:write), both Tier 2 with a before/after confirmation; propose a food alias (Tier 3 via MCP: Inbox proposal; Tier 1 for the in-app agent after an explicit "remember that…").',
+      'Read profile, onboarding status, body stats, units, preferences and food aliases (profile:read); update onboarding/body stats/units/day-boundary/coaching context with action update_profile (Tier 2 confirmation, scopes per field); set allow-listed nutrition display keys (Tier 1) or confirmed keys (hydration.target_ml, training.rest_timer_default_s, units.fluid_unit, coach_profile.*; Tier 2); or propose a food alias (on MCP Tier 2: preview, ask the user, then repeat with confirm_token to save).',
     input: PreferencesManageInput,
     output: PreferencesManageOutput,
     requiredScopes: ['profile:read'],
     scopesFor: (input) => {
       if (input.action === 'get' || input.action === 'list_aliases') return ['profile:read'];
-      if (input.action === 'set' && isConfirmedPreferenceKey(input.key)) return [PREFERENCE_BOUNDS[input.key].scope];
+      if (input.action === 'update_profile') return profileUpdateRequiredScopes(input);
+      if (input.action === 'set') return [scopeForPreferenceKey(input.key)];
       return ['nutrition:write'];
     },
     annotations: {
-      title: 'Read preferences / manage food aliases',
+      title: 'Read or update profile, onboarding stats, units, coaching context & food aliases',
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: true,
@@ -1605,8 +1760,10 @@ export const TOOLS = {
     },
     baseTier: (input, ctx) => {
       if (input.action === 'get' || input.action === 'list_aliases') return 0;
+      if (input.action === 'update_profile') return 2;
       if (input.action === 'set') return isConfirmedPreferenceKey(input.key) ? 2 : 1;
-      return ctx.channel === 'mcp' ? 3 : 1;
+      // propose_alias: external MCP assistants preview, ask the user, then save with confirm_token (Tier 2).
+      return ctx.channel === 'mcp' ? 2 : 1;
     },
     isDestructive: never,
     isWrite: true,

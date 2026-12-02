@@ -4,11 +4,13 @@ import type { GoalDto, GoalOverviewDto } from '@cadence/contracts';
 import { ArrowRight, Check, Loader2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { api, notifyDataChanged } from '../../lib/client/api';
+import { playSound } from '../../lib/client/sound';
+import { celebrate } from '../ui/Celebrate';
 import { useUnits, formatEnergy, formatWeight, weightDeltaUnit, kgToDisplay, kcalToDisplay, DEFAULT_UNITS, type Units, formatLength, displayToCm } from '../../lib/client/units';
 import { fmt, fmtDate, fmtRelative, fmtTrim, signed, titleCase } from '../../lib/client/format';
 import { ChannelBadge } from '../activity/Receipts';
 import { useCoach } from '../coach/CoachProvider';
-import { IconSpark } from '../ui/CadenceIcons';
+import { IconScaleWave, IconFuelFlame, IconBarbell, IconGoals, IconShield, IconSpark } from '../ui/CadenceIcons';
 import { useToast } from '../ui/Toast';
 import { cx, InlineError, Meter } from '../ui/kit';
 
@@ -20,6 +22,13 @@ const KIND_LABEL: Record<GoalDto['kind'], string> = {
   training_frequency: 'Training frequency',
   body_measurement: 'Body measurement',
 };
+
+const GOAL_ICON = {
+  body_weight: IconScaleWave,
+  nutrition_targets: IconFuelFlame,
+  training_frequency: IconBarbell,
+  body_measurement: IconGoals,
+} as const;
 
 const FIELD: Record<string, { label: string; unit: string; decimals: number }> = {
   energy_kcal: { label: 'Energy', unit: 'kcal', decimals: 0 },
@@ -61,7 +70,7 @@ const channelOf = (by: GoalDto['proposed_by']) => (by === 'agent' ? 'agent' : by
 
 export function Proposals({ proposals, highlight }: { proposals: Proposal[]; highlight: string | null }) {
   return (
-    <ul className="space-y-6">
+    <ul className={cx('grid grid-cols-1 items-start gap-4', proposals.length >= 2 && '@4xl/goals:grid-cols-2')}>
       {proposals.map((p) => (
         <ProposalCard key={p.id} proposal={p} highlighted={highlight === p.id} />
       ))}
@@ -85,7 +94,7 @@ function ProposalCard({ proposal: p, highlighted }: { proposal: Proposal; highli
     if (typeof raw !== 'object' || raw === null) return [];
     const c = raw as Record<string, unknown>;
     const proposed = num(c.proposed);
-    if (proposed === null) return [];
+    if (!('proposed' in c)) return [];
     const field = FIELD[key] ?? { label: titleCase(key.replace(/_/g, ' ')), unit: '', decimals: 1 };
     const unit = field.unit === 'kcal' ? units.energy_unit : field.unit === 'kg' ? units.body_weight_unit : field.unit === 'kg/wk' ? `${weightDeltaUnit(units)}/wk` : field.unit;
     const convert = (value: number) => {
@@ -96,15 +105,17 @@ function ProposalCard({ proposal: p, highlighted }: { proposal: Proposal; highli
     };
     const current = num(c.current);
     const delta = num(c.delta);
-    return [{ key, current: current === null ? null : convert(current), proposed: convert(proposed), delta: delta === null ? null : convert(delta), meta: { ...field, unit } }];
+    return [{ key, current: current === null ? null : convert(current), proposed: proposed === null ? null : convert(proposed), delta: delta === null ? null : convert(delta), meta: { ...field, unit } }];
   });
-  const changed = rows.filter((r) => r.delta !== null && r.delta !== 0);
+  const changed = rows.filter((r) => r.current !== r.proposed);
 
   const decide = async (decision: 'accept' | 'reject') => {
     setBusy(decision);
     setError(null);
     try {
       await api.goals.decide(p.id, decision);
+      if (decision === 'accept') celebrate({ tone: 'goal', label: 'Goal activated!' });
+      else playSound('tap');
       notifyDataChanged();
       toast.push({
         title: decision === 'accept' ? `${KIND_LABEL[p.kind]} updated` : 'Proposal declined',
@@ -118,7 +129,7 @@ function ProposalCard({ proposal: p, highlighted }: { proposal: Proposal; highli
   };
 
   return (
-    <li ref={ref} className={cx('scroll-mt-28 border-l-2 border-accent pl-4 transition-colors sm:pl-5', highlighted && 'rounded-r-xl bg-accent-soft/40 py-3.5 pr-4')}>
+    <li ref={ref} className={cx('card min-w-0 scroll-mt-28 p-4 sm:p-5', highlighted && 'ring-2 ring-accent')}>
       <div className="flex flex-wrap items-center gap-2">
         <ChannelBadge channel={channelOf(p.proposed_by)} />
         <span className="chip chip-attn">Needs review</span>
@@ -153,16 +164,16 @@ function ProposalCard({ proposal: p, highlighted }: { proposal: Proposal; highli
             </thead>
             <tbody>
               {rows.map((r) => {
-                const same = r.delta === 0;
+                const same = r.current === r.proposed;
                 return (
                   <tr key={r.key} className={cx('border-t border-line', same && 'text-ink-3')}>
-                    <th scope="row" className="truncate py-2 pr-1 font-medium">
+                    <th scope="row" className="py-2 pr-1 font-medium">
                       {r.meta.label} <span className="text-[10.5px] font-normal text-ink-3">{r.meta.unit}</span>
                     </th>
                     <td className="num py-2 px-1 text-right">{r.current !== null ? fmt(r.current, r.meta.decimals) : '—'}</td>
-                    <td className={cx('num py-2 px-1 text-right', !same && 'font-semibold text-ink')}>{fmt(r.proposed, r.meta.decimals)}</td>
+                    <td className={cx('num py-2 px-1 text-right', !same && 'font-semibold text-cobalt-ink')}>{r.proposed === null ? '—' : fmt(r.proposed, r.meta.decimals)}</td>
                     <td className="num py-2 pl-1 text-right">
-                      {r.delta === null || same ? '—' : <span className="rounded-md bg-accent-soft px-1.5 py-0.5 font-semibold text-accent-ink">{signed(r.delta, r.meta.decimals)}</span>}
+                      {r.delta === null ? '—' : same ? '0' : <span className="rounded-md bg-accent-soft px-1.5 py-0.5 font-semibold text-accent-ink">{signed(r.delta, r.meta.decimals)}</span>}
                     </td>
                   </tr>
                 );
@@ -175,13 +186,16 @@ function ProposalCard({ proposal: p, highlighted }: { proposal: Proposal; highli
       )}
 
       {p.safety_notes.length > 0 ? (
-        <ul className="mt-4 space-y-1.5 border-l-2 border-attn pl-3">
-          {p.safety_notes.map((note) => (
-            <li key={note} className="text-[12.5px] leading-snug text-attn">
-              {note}
-            </li>
-          ))}
-        </ul>
+        <div className="mt-4 rounded-lg bg-[var(--gold-soft)] px-3 py-2.5">
+          <p className="flex items-center gap-1.5 text-xs font-semibold text-gold-ink"><IconShield tone="gold" size={15} /> Safety notes</p>
+          <ul className="mt-1.5 space-y-1.5">
+            {p.safety_notes.map((note) => (
+              <li key={note} className="text-[12.5px] leading-snug text-gold-ink">
+                {note}
+              </li>
+            ))}
+          </ul>
+        </div>
       ) : null}
 
       {error ? (
@@ -191,13 +205,13 @@ function ProposalCard({ proposal: p, highlighted }: { proposal: Proposal; highli
       ) : null}
       <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line pt-3.5">
         <button type="button" className="btn btn-primary tactile" disabled={busy !== null} onClick={() => void decide('accept')}>
-          {busy === 'accept' ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />} Accept
+          {busy === 'accept' ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />} Approve
         </button>
         <button type="button" className="btn tactile" disabled={busy !== null} onClick={() => void decide('reject')}>
           {busy === 'reject' ? <Loader2 size={15} className="animate-spin" /> : <X size={15} />} Decline
         </button>
-        <button type="button" className="btn btn-quiet btn-sm ml-auto" onClick={() => coach.ask(`Explain the reasoning behind the proposed ${KIND_LABEL[p.kind].toLowerCase()} change and what data it is based on.`, 'tdee')}>
-          <IconSpark size={14} /> Ask Coach why
+        <button type="button" className="btn btn-quiet btn-sm tactile w-full sm:w-auto" disabled={busy !== null} onClick={() => coach.compose(`Review the pending ${KIND_LABEL[p.kind].toLowerCase()} proposal (ID ${p.id}). Explain its changes and safety notes, then ask me to confirm approval.`, 'tdee')}>
+          <IconSpark size={14} /> Ask Coach to review &amp; approve
         </button>
       </div>
     </li>
@@ -216,6 +230,7 @@ export function ActiveGoals({ overview, onNavigate }: { overview: GoalOverviewDt
     setBusy(n);
     try {
       await api.goals.activate({ kind: 'training_frequency', sessions_per_week: n });
+      playSound('goal');
       notifyDataChanged();
       toast.push({ title: `Training goal · ${n} session${n === 1 ? '' : 's'}/wk`, tone: 'ok' });
     } catch (cause) {
@@ -228,33 +243,36 @@ export function ActiveGoals({ overview, onNavigate }: { overview: GoalOverviewDt
   return (
     <div className="space-y-8">
       {overview.active.length === 0 ? (
-        <div className="border-y border-line py-6">
+        <div className="card p-5">
           <p className="text-[14px] text-ink-2">No active goals yet. Start by modeling a weight pace or dialing in daily macros.</p>
         </div>
       ) : (
-        <ul className="divide-y divide-line border-y border-line">
-          {overview.active.map((g) => (
-            <li key={g.id} className="min-w-0 py-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="eyebrow">{KIND_LABEL[g.kind]}</p>
-                <div className="flex items-center gap-2.5">
-                  <ChannelBadge channel={channelOf(g.proposed_by)} />
-                  <span className="text-[11px] text-ink-3">Since {fmtDate(g.effective_from, { year: true })}</span>
-                </div>
-              </div>
-              <p className="num mt-2 text-[18px] font-semibold leading-snug text-ink sm:text-[19px]">{goalParts(g, units).join(' · ') || '—'}</p>
-              {g.progress_fraction !== null ? (
-                <div className="mt-3 max-w-[420px]">
-                  <div className="mb-1 flex justify-between text-[11px] text-ink-3">
-                    <span>Progress · est.</span>
-                    <span className="num">~{Math.round(g.progress_fraction * 100)}%</span>
+        <ul className="grid gap-4 @2xl/goals:grid-cols-2">
+          {overview.active.map((g) => {
+            const Icon = GOAL_ICON[g.kind];
+            return (
+              <li key={g.id} className="card min-w-0 p-4 sm:p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="flex items-center gap-2 text-base font-semibold"><Icon size={23} />{KIND_LABEL[g.kind]}</h3>
+                  <div className="flex items-center gap-2.5">
+                    <ChannelBadge channel={channelOf(g.proposed_by)} />
+                    <span className="text-[11px] text-ink-3">Since {fmtDate(g.effective_from, { year: true })}</span>
                   </div>
-                  <Meter value={g.progress_fraction} max={1} tone="ok" height={5} label={`${KIND_LABEL[g.kind]} progress`} />
                 </div>
-              ) : null}
-              {g.rationale ? <p className="mt-2.5 max-w-[64ch] text-[12.5px] leading-snug text-ink-3">{g.rationale}</p> : null}
-            </li>
-          ))}
+                <p className="num mt-2 text-[18px] font-semibold leading-snug text-ink sm:text-[19px]">{goalParts(g, units).join(' · ') || '—'}</p>
+                {g.progress_fraction !== null ? (
+                  <div className="mt-4">
+                    <div className="mb-1 flex justify-between text-[11px] text-ink-3">
+                      <span>Progress · est.</span>
+                      <span className="num">~{Math.round(g.progress_fraction * 100)}%</span>
+                    </div>
+                    <Meter value={g.progress_fraction} max={1} tone="accent" height={7} label={`${KIND_LABEL[g.kind]} progress`} />
+                  </div>
+                ) : null}
+                {g.rationale ? <p className="mt-2.5 max-w-[64ch] text-[12.5px] leading-snug text-ink-3">{g.rationale}</p> : null}
+              </li>
+            );
+          })}
         </ul>
       )}
 
@@ -277,7 +295,7 @@ export function ActiveGoals({ overview, onNavigate }: { overview: GoalOverviewDt
         </div>
       ) : null}
 
-      <div className="flex flex-wrap items-center justify-between gap-4 border-t border-line pt-6">
+      <div className="flex flex-wrap items-center justify-between gap-4 card p-4 sm:p-5">
         <div>
           <p className="eyebrow">Sessions per week</p>
           <p className="mt-1 text-[12.5px] text-ink-3">Weekly strength frequency target.</p>
@@ -303,7 +321,7 @@ export function ActiveGoals({ overview, onNavigate }: { overview: GoalOverviewDt
 
       {overview.history.length > 0 ? (
         <details className="border-t border-line pt-5">
-          <summary className="cursor-pointer text-[12.5px] font-semibold text-ink-2">Earlier goals · {overview.history.length}</summary>
+          <summary className="min-h-11 cursor-pointer text-[12.5px] font-semibold text-ink-2">Earlier goals · {overview.history.length}</summary>
           <ul className="mt-3 divide-y divide-line border-y border-line">
             {overview.history.map((g) => (
               <li key={g.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2.5 text-[12.5px]">

@@ -6,6 +6,7 @@ import { api, ApiError, consentGate, errorMessage, type ConsentGate } from '../.
 import { fmtClock } from '../../lib/client/format';
 import { useNow } from '../../lib/client/hooks';
 import { CONSENT_COPY, grantConsent } from '../../lib/client/vision';
+import { IconLiveBars } from '../ui/CadenceIcons';
 import { cx } from '../ui/kit';
 
 /**
@@ -373,7 +374,7 @@ export function useVoiceRecorder(onTranscript: (t: VoiceTranscript) => void): Vo
 /**
  * 16-bar SVG waveform. Every bar is full height and scaled from the centre line with `transform: scaleY`,
  * so level changes are composited (no layout). Under `prefers-reduced-motion` the bars hold a calm,
- * still shape and only the dot beside the label says "recording".
+ * still shape and only the live bars beside the label say "recording".
  */
 export function Waveform({ levels, active, className }: { levels: number[]; active: boolean; className?: string }) {
   const w = 5;
@@ -429,7 +430,7 @@ export function VoicePanel({ voice }: { voice: VoiceController }) {
           <Waveform levels={voice.levels} active={voice.phase === 'recording'} className="h-8 w-[88px] shrink-0 text-accent sm:w-[120px]" />
           <div className="min-w-0 flex-1">
             <p className="flex items-center gap-1.5 truncate text-[13px] font-semibold text-ink">
-              {voice.phase === 'recording' ? <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden /> : null}
+              {voice.phase === 'recording' ? <IconLiveBars size={14} tone="accent" className="shrink-0" /> : null}
               {voice.phase === 'requesting' ? 'Microphone…' : voice.phase === 'transcribing' ? 'Transcribing…' : 'Listening…'}
             </p>
             {voice.interim ? <p className="truncate text-[12px] text-ink-3">{voice.interim}</p> : null}

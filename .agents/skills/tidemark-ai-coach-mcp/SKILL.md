@@ -1,8 +1,10 @@
 ---
 name: tidemark-ai-coach-mcp
 description: >-
-  Maintain and extend Tidemark's AI Coach command router, 24 MCP/agent tools,
-  OAuth 2.1 security, BYOM provider adapters, taint-based risk gating, and 22-case eval suite.
+  Maintain and extend Tidemark's AI Coach command router, 24 MCP/agent tools and 9 OAuth scopes,
+  MCP onboarding/profile updates, Tier-2/Tier-3 goal proposals and approvals, the gamification
+  progress section, history/typo/barcode/external food search, OAuth 2.1 security, BYOM provider
+  adapters, taint-based risk gating, offline smart-coach parity, and the 22-case eval suite.
 ---
 
 # Tidemark AI Coach, Tool Contracts & MCP OAuth 2.1
@@ -35,7 +37,10 @@ Tidemark supports seamless AI logging and analysis across **all** fitness domain
 
 - `training_program_manage` lists saved workout programs and starter presets, inspects a program, installs presets, creates and edits routines, activates programs, and advances the schedule cursor. Listing and inspection use `training:read`. Mutations use `training:write`, and archive requires Tier-2 confirmation. Template plans support exercise names, rep ranges, RIR, rest, timed work and supersets.
 
-## Tool Catalogue
+## Scopes (`packages/contracts/src/scopes.ts`)
+Nine least-privilege scopes: `nutrition:read`, `nutrition:write`, `training:read`, `training:write`, `metrics:read`, `metrics:write`, `goals:read`, `goals:write`, `profile:read`. A PWA session holds all nine (`ALL_SCOPES`); MCP clients hold what the user approved on the consent page, and bearer challenges advertise all nine. Write tools state the exact scope they need; `preferences_manage` `update_profile` computes the exact write scopes from the fields present (body stats need `metrics:write`, load/distance units need `training:write`, fluid unit and nutrition display need `nutrition:write`).
+
+## Tool Catalogue (24 tools, `packages/contracts/src/tools.ts`, `packages/mcp/src/tools/catalog.ts`)
 
 | Domain | Tools |
 | --- | --- |
@@ -47,11 +52,35 @@ Tidemark supports seamless AI logging and analysis across **all** fitness domain
 | Progress and goals | `progress_summary`, `goals_get`, `goals_propose_update` |
 | Preferences and food aliases | `preferences_manage` |
 
+### Onboarding & profile over MCP (`preferences_manage`)
+- Actions: `get`, `list_aliases`, `set`, `update_profile`, `propose_alias`.
+- **`update_profile`** sets the same fields first-time setup writes: `profile` (`display_name`, `timezone`, `locale`, `unit_system`, `body_weight_unit`, `load_unit`, `length_unit`, `distance_unit`, `energy_unit`, **`fluid_unit` (`ml | fl oz`, stored as `units.fluid_unit`)**, `week_start`, `day_boundary_minutes`, birth year, sex for energy equations, height, activity level) and `coach_profile` (`goal_focus`, `dietary_preferences`, `dietary_notes`, `training_equipment`, `training_days_per_week`, `injuries_or_notes` → `coach_profile.*` preferences). It is Tier 2: the first call returns a preview and `confirm_token`; resend identical arguments with the token after the user agrees.
+- **`set`** accepts allow-listed keys only: nutrition display keys (Tier 1), `hydration.target_ml` (500–10000 ml), `training.rest_timer_default_s` (15–600 s), `units.fluid_unit` and `coach_profile.*` (Tier 2). `agent.*`, `notifications.*`, `security.*` and `ui.*` (theme, shell, `ui.sound_effects`, `ui.mascot_enabled`) are UI-only and rejected over MCP.
+- **`propose_alias`** (MCP): requires `alias`, `food_id`, `idempotency_key`; previews the shortcut phrase, the assistant asks the user, then saves with `confirm_token` (Tier 2). The in-app agent saves it at Tier 1 after an explicit "remember that…".
+
+### Goals: propose → activate, approve / reject (`goals_propose_update`)
+- `action` defaults to `propose` (`kind`, `changes`, `rationale` required). In-app, a proposal is Tier 3: a `proposed` goal plus an Inbox item (`review_goal_proposal`) and `approve_url`; nothing changes until the owner approves in Tidemark. Over MCP the two-call confirm (`confirm_token`) activates immediately after explicit user approval and audits `confirmed_via: 'mcp_second_call'`.
+- `action: 'approve' | 'reject'` with `proposal_id` decides an existing pending proposal (two-call confirm over MCP; `changes` is not allowed). The response carries `comparison` (current vs proposed, plus an `implied_weekly_rate_kg` estimate from the TDEE) and `safety_notes`.
+- The 800 kcal/day floor is non-bypassable (`energy_kcal` must be `> 800`); 801–1200 kcal/day or > 1 % body weight per week attaches a caution note.
+
+### Progress & gamification (`progress_summary`)
+- Sections: `nutrition`, `body`, `training`, `goals`, `profile`, `streaks`, **`gamification`** (default: all). `gamification` returns the deterministic `GamificationSummaryDto` from `@cadence/domain` — level, XP breakdown, Tide mascot state (stage, mood, stance, caption, next stage), the four Tide Rings, streak, five monthly challenges and 18 medals with hints — the same read as `GET /api/v1/gamification`. Models narrate it; they never compute XP, rings or medals themselves.
+
+### Food search (`foods_search`, `foods_manage`)
+- Exactly one of `query` or `barcode` (8–14 digits). Results report `method` (`alias | recent | barcode | fulltext | trigram`), match quality and `missing_brand_or_product` / `substitute_reason`.
+- Ranking blends full-text and trigram scores with guarded typo tolerance (`yogrt` → `yogurt`, no false swaps on short words) and a bounded personal-history boost (`[0, 0.26]`, frequency + recency of non-deleted meal history).
+- On a local miss, `external_candidates` lists read-only USDA FoodData Central / Open Food Facts suggestions (no `food_id`, never auto-logged). Importing one is an explicit write (`POST /api/v1/foods/import`) before it can be logged.
+
+### Other tool notes
 - `foods_manage` uses `nutrition:read` for recent and custom foods. Creation uses `nutrition:write` at Tier 1. Updates and archives require Tier 2 confirmation. Use `is_estimated` and `source_note` for estimates and omit unknown nutrient values. Updates create new nutrient profiles and preserve existing meal snapshots.
 - `recipes_manage` uses `nutrition:read` for listing and inspection, and `nutrition:write` for creation, updates and archives. Archives require Tier 2 confirmation. A recipe can define an alias for one serving and can be passed as `recipe_id` to `meals_preview_log`.
 - `exercises_manage` uses `training:read` for inspection and `training:write` for creating custom exercises, adding variants and updating owned exercises. Updates require Tier 2 confirmation. Resolve the athlete's exact exercise or alias before logging.
 - `workouts_query` uses `training:read` at Tier 0 for listing sessions, reading session details, finding the active workout and retrieving exercise set history. `training_program_manage` supports duplication and optional per-exercise tempo and alternatives.
 - Treat planned and hypothetical food statements as conversation. Preview meals and commit only when the user reports consumption or explicitly asks to record it.
+
+## In-app parity
+- The Coach UI (`apps/web/src/components/coach/**`) renders Tier-2 confirmations (`PendingChange`) and Tier-3 proposals (`ProposalCard`) inline with a before → after `ChangeTable`, Approve / Decline, and Undo; Activity → Inbox shows the same proposals with the goal comparison. Approving chimes `goal` (goals) or `log`; declining chimes `tap`.
+- With no model connected the Coach still works: Quick Log parses offline (`offline_only: true`), the 11 local instruments run at $0, and every engine chip falls back to the manual screen that answers it.
 
 ## Verification Commands
 ```sh

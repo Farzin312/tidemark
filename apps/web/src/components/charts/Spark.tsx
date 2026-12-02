@@ -1,12 +1,12 @@
 'use client';
 
-import { useId, type CSSProperties, type ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { extent, linear, linePath } from '../../lib/client/geometry';
 import { cx } from '../ui/kit';
 import { pathLength, ScrubChart, useContainerWidth } from './Scrub';
 
 /**
- * Trend sparkline. `trend` is the smoothed series (line + soft gradient wash); `raw` are individual
+ * Trend sparkline. `trend` is the smoothed series (line + flat translucent area wash); `raw` are individual
  * observations (hollow geometric circles). Measures its own width via ResizeObserver so circles never
  * distort into ovals at wide desktop widths.
  */
@@ -30,7 +30,6 @@ export function Spark({
   /** Tooltip content for a point index. Omit for a static sparkline. */
   tip?: (index: number) => ReactNode;
 }) {
-  const gradId = useId();
   const [wrapRef, measuredW] = useContainerWidth<HTMLDivElement>(width);
   const w = Math.max(120, measuredW);
   const n = Math.max(trend.length, raw?.length ?? 0);
@@ -51,14 +50,8 @@ export function Spark({
     const at = active !== null ? (trend[active] ?? raw?.[active] ?? null) : null;
     return (
       <>
-        <defs>
-          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={stroke} stopOpacity="0.18" />
-            <stop offset="100%" stopColor={stroke} stopOpacity="0" />
-          </linearGradient>
-        </defs>
         {empty ? <line x1={6} x2={w - 6} y1={height / 2} y2={height / 2} stroke="var(--line-strong)" strokeDasharray="2 5" /> : null}
-        {area ? <path d={area} fill={`url(#${gradId})`} /> : null}
+        {area ? <path d={area} fill={stroke} fillOpacity={0.09} /> : null}
         {active !== null ? <line x1={x(active)} x2={x(active)} y1={2} y2={height - 2} stroke="var(--ink)" strokeWidth={1} opacity={0.28} /> : null}
         {(raw ?? []).map((v, i) =>
           v === null ? null : (

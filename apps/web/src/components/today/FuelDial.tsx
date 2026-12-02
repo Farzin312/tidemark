@@ -1,7 +1,7 @@
 'use client';
 
 import { Check, Copy, Layers, Loader2 } from 'lucide-react';
-import { useId, useState, type CSSProperties } from 'react';
+import { useState, type CSSProperties } from 'react';
 import type { MealEntryDto, TodayDashboardDto } from '@cadence/contracts';
 import { api, isQueued, notifyDataChanged, type HydrationDay } from '../../lib/client/api';
 import { fmt, SLOT_LABEL } from '../../lib/client/format';
@@ -23,12 +23,11 @@ const SLOT_ORDER = ['breakfast', 'lunch', 'dinner', 'snack'] as const;
 const SLOT_TINT: Record<string, number> = { breakfast: 0.92, lunch: 0.66, dinner: 0.42, snack: 0.24 };
 
 /**
- * The hero fuel dial: an energy arc with a glowing end-cap over a quiet protein ring, on a soft luminous
- * field. One hue (terracotta) plus ink; protein is told apart by position. The centre number rolls up in the
- * condensed athletic face (`.kin`, Barlow Condensed): the one place Today uses it.
+ * The hero fuel dial: a solid coral energy arc over a solid teal protein ring, set in a flat surface well, the
+ * same two hues as Tide's Fuel and Protein rings. Every piece is one flat fill: no colour ramps, no glow. The
+ * centre number rolls up in the condensed athletic face (`.kin`, Barlow Condensed).
  */
 export function FuelDial({ nutrition, size = 260 }: { nutrition: Nutrition; size?: number }) {
-  const gradId = useId();
   const units = useUnits();
   const energy = totalsState(nutrition.totals, 'energy_kcal');
   const protein = totalsState(nutrition.totals, 'protein_g');
@@ -51,24 +50,21 @@ export function FuelDial({ nutrition, size = 260 }: { nutrition: Nutrition; size
   const capAt = polar(c, c, rOuter, START);
 
   return (
-    <div className="surface-luminous relative mx-auto w-full" style={{ maxWidth: size, ['--glow-inset' as string]: '-6%' } as CSSProperties}>
+    <div className="relative mx-auto w-full" style={{ maxWidth: size }}>
       <svg
         viewBox="0 0 300 300"
         className="block w-full overflow-visible"
         role="img"
         aria-label={target !== null && eaten !== null ? `${fmt(kcalToDisplay(eaten, units.energy_unit))} of ${fmt(kcalToDisplay(target, units.energy_unit))} ${units.energy_unit === 'kJ' ? 'kilojoules' : 'kilocalories'} eaten` : 'Energy today'}
       >
-        <defs>
-          <linearGradient id={`${gradId}-arc`} gradientUnits="userSpaceOnUse" x1="40" y1="250" x2="260" y2="60">
-            <stop offset="0" stopColor="var(--accent)" stopOpacity="0.6" />
-            <stop offset="1" stopColor="var(--accent)" />
-          </linearGradient>
-          <radialGradient id={`${gradId}-well`} cx="50%" cy="40%" r="62%">
-            <stop offset="0" stopColor="var(--elevated)" />
-            <stop offset="1" stopColor="var(--elevated)" stopOpacity="0" />
-          </radialGradient>
-        </defs>
-        <circle cx={c} cy={c} r={96} fill={`url(#${gradId}-well)`} />
+        {/* Flat well: one solid surface disc with a hairline, then the tick ring of the dial face. */}
+        <circle cx={c} cy={c} r={94} fill="var(--surface)" stroke="var(--line)" strokeWidth={1} />
+        {Array.from({ length: 11 }, (_, i) => {
+          const a = START + (SWEEP / 10) * i;
+          const o = polar(c, c, 145, a);
+          const n = polar(c, c, i % 5 === 0 ? 137 : 140, a);
+          return <line key={i} x1={o.x} y1={o.y} x2={n.x} y2={n.y} stroke="var(--line-strong)" strokeWidth={i % 5 === 0 ? 2 : 1.25} strokeLinecap="round" />;
+        })}
 
         {/* energy */}
         {target === null ? (
@@ -80,7 +76,7 @@ export function FuelDial({ nutrition, size = 260 }: { nutrition: Nutrition; size
               className="arc-draw"
               d={track}
               fill="none"
-              stroke={`url(#${gradId}-arc)`}
+              stroke={over ? 'var(--coral-ink)' : 'var(--coral)'}
               strokeWidth={13}
               strokeLinecap="round"
               strokeDasharray={`${lenOuter} ${lenOuter}`}
@@ -90,21 +86,20 @@ export function FuelDial({ nutrition, size = 260 }: { nutrition: Nutrition; size
             />
             {frac > 0 ? (
               <g className="arc-cap" style={{ transform: `rotate(${SWEEP * frac}deg)`, transformOrigin: `${c}px ${c}px` }}>
-                <circle cx={capAt.x} cy={capAt.y} r={12} fill="var(--accent)" opacity={0.2} />
-                <circle cx={capAt.x} cy={capAt.y} r={4} fill="var(--elevated)" />
+                <rect x={capAt.x - 1.75} y={capAt.y - 4.5} width={3.5} height={9} rx={1} fill="var(--elevated)" transform={`rotate(${START} ${capAt.x} ${capAt.y})`} />
               </g>
             ) : null}
           </>
         )}
 
         {/* protein */}
-        <path d={innerTrack} fill="none" stroke="var(--line)" strokeWidth={5} strokeLinecap="round" />
+        <path d={innerTrack} fill="none" stroke="var(--line)" strokeWidth={7} strokeLinecap="round" />
         <path
           className="arc-draw"
           d={innerTrack}
           fill="none"
-          stroke="var(--ink)"
-          strokeWidth={5}
+          stroke="var(--accent)"
+          strokeWidth={7}
           strokeLinecap="round"
           strokeDasharray={`${lenInner} ${lenInner}`}
           strokeDashoffset={lenInner * (1 - pFrac)}
@@ -138,7 +133,7 @@ export function FuelDial({ nutrition, size = 260 }: { nutrition: Nutrition; size
   );
 }
 
-/** Three macro columns with thin meters. Protein's ink meter matches the dial's inner ring. */
+/** Three macro columns with flat meters. Protein's teal meter matches the dial's inner ring. */
 export function MacroColumns({ nutrition }: { nutrition: Nutrition }) {
   const rows: { code: CoreCode; label: string; target: number | null }[] = [
     { code: 'protein_g', label: 'Protein', target: nutrition.targets?.protein_g ?? null },
@@ -146,19 +141,22 @@ export function MacroColumns({ nutrition }: { nutrition: Nutrition }) {
     { code: 'fat_g', label: 'Fat', target: nutrition.targets?.fat_g ?? null },
   ];
   return (
-    <div className="grid grid-cols-3 gap-3 sm:gap-4">
+    <div className="grid grid-cols-3 gap-2 sm:gap-3">
       {rows.map((row) => {
         const state = totalsState(nutrition.totals, row.code);
         return (
-          <div key={row.code} className="min-w-0">
-            <p className="eyebrow">{row.label}</p>
+          <div key={row.code} className="min-w-0 rounded-xl border border-line bg-surface px-3 py-2.5">
+            <p className="eyebrow flex items-center gap-1.5">
+              <span aria-hidden className={cx('h-[3px] w-2.5 shrink-0 rounded-[1px]', MACRO_BAR[row.code])} />
+              <span className="truncate">{row.label}</span>
+            </p>
             <p className="mt-1 text-[20px] font-medium leading-none tracking-[-0.03em] text-ink">
               <TotalNum totals={nutrition.totals} code={row.code} decimals={0} className="num-display" />
             </p>
             <p className="mb-1.5 mt-1 text-[11.5px] text-ink-3">
               of <Num value={row.target} unit="g" unknownTip="No target" />
             </p>
-            <Meter value={state.value} max={row.target} tone={row.code === 'protein_g' ? 'ink' : 'accent'} label={`${row.label} toward target`} />
+            <Meter value={state.value} max={row.target} tone={MACRO_TONE[row.code]} height={4} label={`${row.label} toward target`} />
           </div>
         );
       })}
@@ -220,6 +218,9 @@ export function MealSlotBar({ meals, target }: { meals: readonly MealEntryDto[];
     </div>
   );
 }
+
+const MACRO_TONE: Partial<Record<CoreCode, 'accent' | 'gold' | 'cobalt'>> = { protein_g: 'accent', carbohydrate_g: 'gold', fat_g: 'cobalt' };
+const MACRO_BAR: Partial<Record<CoreCode, string>> = { protein_g: 'bg-accent', carbohydrate_g: 'bg-gold', fat_g: 'bg-cobalt' };
 
 const REFERENCE_ML = 2500;
 
@@ -288,7 +289,7 @@ export function HydrationBar({ date, hydration }: { date: string; hydration: Api
       <div className={cx('relative mt-4 h-2.5 w-full overflow-hidden rounded-full bg-surface', total === null && 'hatch')} role="progressbar"
         aria-label={goal === null ? 'Water against reference' : 'Water against daily target'} aria-valuemin={0} aria-valuemax={100}
         aria-valuenow={total === null ? undefined : Math.round(level * 100)} aria-valuetext={total === null ? 'Unknown' : formatFluid(total, units)}>
-        <div className="h-full origin-left rounded-full bg-gradient-to-r from-cobalt/70 to-cobalt transition-transform duration-500 motion-reduce:transition-none" style={{ transform: `scaleX(${level})` }} />
+        <div className="h-full origin-left rounded-full bg-cobalt transition-transform duration-500 motion-reduce:transition-none" style={{ transform: `scaleX(${level})` }} />
         {[25, 50, 75].map((percent) => <span key={percent} aria-hidden className="absolute inset-y-0 w-px bg-ink/20" style={{ left: `${percent}%` }} />)}
       </div>
     </section>

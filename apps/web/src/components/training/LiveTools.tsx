@@ -233,7 +233,7 @@ export function BulkSets({
       {tab === 'paste' ? (
         <div className="mt-3">
           <textarea
-            className="input min-h-[112px] font-mono text-[14px]"
+            className="input min-h-[112px] font-mono text-base sm:text-[14px]"
             placeholder={unit === 'lb' ? 'Bench 4x8 @ 185 lb\nPull-ups 3x8 BW+25 lb\nDips 3x12 BW' : 'Bench 4x8 @ 85kg\nPull-ups 3x8 BW+10kg\nDips 3x12 BW'}
             aria-label="Paste a text routine"
             value={paste}
@@ -348,7 +348,7 @@ export function FinishPanel({ session, units, onDone }: { session: WorkoutSessio
   const prs = session.summary.pr_count;
   return (
     <div>
-      <p className="text-[14px] leading-relaxed text-ink-2">
+      <p className="rounded-xl border border-line bg-surface px-4 py-3 text-[14px] leading-relaxed text-ink-2">
         <span className="num font-semibold text-ink">{session.summary.set_count}</span> set{session.summary.set_count === 1 ? '' : 's'} · <span className="num font-semibold text-ink">{formatVolume(session.summary.volume_kg, units)}</span> ·{' '}
         <span className="num font-semibold text-ink">{prs}</span> PR{prs === 1 ? '' : 's'}. Finishing advances your cycle.
       </p>

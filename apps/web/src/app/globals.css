@@ -34,36 +34,63 @@
   --color-ok: var(--ok);
   --color-attn: var(--attn);
   --color-err: var(--err);
+  --color-ok-soft: var(--ok-soft);
   --color-gold: var(--gold);
+  --color-gold-ink: var(--gold-ink);
+  --color-gold-soft: var(--gold-soft);
+  --color-gold-bright: var(--gold-bright);
+  --color-on-gold: var(--on-gold);
+  --color-coral: var(--coral);
+  --color-coral-ink: var(--coral-ink);
+  --color-coral-soft: var(--coral-soft);
   --color-cobalt: var(--cobalt);
+  --color-cobalt-ink: var(--cobalt-ink);
+  --color-cobalt-soft: var(--cobalt-soft);
   --color-amber: var(--amber);
 }
 
-/* ───────────────────────────────────────────────────────────── Warm Alabaster (light)
-   One restrained palette for every route: warm neutrals, one terracotta accent, quiet semantic status.
-   Every text / icon token is WCAG 2.2 AA (>= 4.5:1) on --bg, --surface and --elevated. Muted copy uses
-   --ink-3 at full strength: never dilute it with an opacity modifier (`text-ink-3/70`). */
+/* ───────────────────────────────────────────────────────────── Sea Salt (light)
+   One flat, mascot-driven palette for every route: sea-salt neutrals, Tide's harbour teal as the accent, and
+   coral / gold / cobalt as supporting brand tones. Surfaces are solid colours; depth comes from hairlines and
+   a 2px bottom lip, never from a colour ramp or a blurred glow.
+
+   Text contrast (WCAG 2.2 AA, >= 4.5:1 on --bg, --surface and --elevated): --ink, --ink-2, --ink-3, --accent,
+   --accent-ink, --cobalt, --ok, --err, --attn and every `-ink` tone. --coral and --gold are brand fills
+   (>= 3:1, for icons, rules and large numerals): set running text in --coral-ink / --gold-ink instead. Muted
+   copy uses --ink-3 at full strength: never dilute it with an opacity modifier (`text-ink-3/70`). */
 :root {
   color-scheme: light;
-  --bg: #f7f5f0;
-  --surface: #efece4;
-  --elevated: #fdfcf9;
-  --sunken: #e6e2d7;
-  --ink: #181715;
-  --ink-2: #4d4841;
-  --ink-3: #635d54;
-  --line: #dad4c8;
-  --line-strong: #b0a898;
-  --accent: #bc3e23;
-  --accent-ink: #a5351e;
+  --bg: #f7fafa;
+  --elevated: #ffffff;
+  --surface: #edf4f3;
+  --sunken: #e2eceb;
+  --line: #d5e2e1;
+  --line-strong: #b4c9c7;
+  --ink: #0f1f21;
+  --ink-2: #3a5154;
+  --ink-3: #5a7275;
+  --accent: #0d7a6f;
+  --accent-ink: #095c54;
+  --accent-soft: #e6f5f3;
   --on-accent: #ffffff;
-  --accent-soft: color-mix(in oklab, var(--accent) 11%, var(--bg));
-  --ok: #2f6443;
-  --attn: #855200;
-  --err: #a8241a;
-  --gold: #845808;
-  --cobalt: #1d55cf;
-  /* Deprecated alias: the safety-amber Kinetic accent is retired. Resolves to the ochre caution tone. */
+  --coral: #d94e2a;
+  --coral-ink: #a83619;
+  --coral-soft: #fcece7;
+  --gold: #b4690e;
+  --gold-ink: #8c4e07;
+  --gold-soft: #fdf4de;
+  /* The bright medal gold: a fill only, always paired with --on-gold text. */
+  --gold-bright: #e8a317;
+  --on-gold: #1c1506;
+  --cobalt: #1d5fd6;
+  --cobalt-ink: #1649a8;
+  --cobalt-soft: #e8f0fe;
+  --ok: #15803d;
+  --ok-soft: #e6f6ec;
+  /* Caution copy is body-size text, so it takes the AA-safe gold ink (6.2:1); #b4690e alone is 4.0:1. */
+  --attn: #8c4e07;
+  --err: #c82828;
+  /* Deprecated alias: resolves to the caution tone. */
   --amber: var(--attn);
   /* Heart-rate zones: fills that carry a --zone-ink label at >= 5:1. */
   --zone-1: #586b75;
@@ -72,47 +99,74 @@
   --zone-4: #b84e0a;
   --zone-5: #b33422;
   --zone-ink: #ffffff;
-  --scrim: rgb(24 23 21 / 0.34);
-  --shadow-pill: 0 8px 24px rgb(24 23 21 / 0.1);
-  --shadow-sheet: 0 18px 44px rgb(24 23 21 / 0.18);
-  --shadow-panel: 0 1px 2px rgb(24 23 21 / 0.04), 0 10px 28px -18px rgb(24 23 21 / 0.16);
-  --glow-strength: 13%;
+  --scrim: rgb(15 31 33 / 0.4);
+  /* The darker edge under a filled button. */
+  --accent-lip: #095c54;
+  --ink-lip: #3a5154;
+  /* Counter badges: white on the deep coral is 6.9:1 (white on --coral is only 4.1:1). */
+  --badge-bg: var(--coral-ink);
+  --badge-ink: #ffffff;
+  /* Flat depth: a hairline plus a solid bottom lip. No blur anywhere. */
+  --shadow-lip: 0 2px 0 var(--line);
+  --shadow-lip-strong: 0 2px 0 var(--line-strong);
+  --shadow-pill: 0 0 0 1px var(--line-strong), 0 3px 0 rgb(15 31 33 / 0.14);
+  --shadow-sheet: 0 0 0 1px var(--line-strong);
+  --shadow-panel: 0 2px 0 var(--line);
+  --glow-strength: 6%;
   --seg-on: var(--elevated);
-  --hatch: repeating-linear-gradient(135deg, var(--line-strong) 0 1.5px, transparent 1.5px 5px);
+  /* Diagonal hatch for "unknown": a crisp SVG tile (data URIs cannot read tokens, so each theme carries its own). */
+  --hatch: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='6'%3E%3Cpath d='M-1 1l2-2M0 6l6-6M5 7l2-2' stroke='%23b4c9c7' stroke-width='1.3'/%3E%3C/svg%3E");
+  /* A one-colour image: lets the range track fill to `--fill` with `background-size`, so no colour ramp is needed. */
+  --range-fill: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='100%25' height='100%25' fill='%230d7a6f'/%3E%3C/svg%3E");
 }
 
-/* ───────────────────────────────────────────────────────────── Warm Obsidian (dark) */
+/* ───────────────────────────────────────────────────────────── Deep Harbour (dark) */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #121210;
-  --surface: #1a1917;
-  --elevated: #23211e;
-  --sunken: #0b0b0a;
-  --ink: #f4f1ea;
-  --ink-2: #c2bbb0;
-  --ink-3: #9d968a;
-  --line: #2e2b27;
-  --line-strong: #524d45;
-  --accent: #e06449;
-  --accent-ink: #f0856d;
-  --on-accent: #180a06;
-  --ok: #7ec096;
-  --attn: #e3ae48;
-  --err: #f28b7e;
-  --gold: #e5b84b;
-  --cobalt: #6caeff;
+  --bg: #0b1315;
+  --elevated: #121e21;
+  --surface: #17262a;
+  --sunken: #0e181b;
+  --line: #223539;
+  --line-strong: #314b51;
+  --ink: #f0f7f7;
+  --ink-2: #b4caca;
+  --ink-3: #83a0a2;
+  --accent: #2dd4bf;
+  --accent-ink: #5eead4;
+  --accent-soft: #112a29;
+  --on-accent: #071918;
+  --coral: #fb714e;
+  --coral-ink: #fda085;
+  --coral-soft: #2d1814;
+  --gold: #f5b731;
+  --gold-ink: #fcd34d;
+  --gold-soft: #2b210e;
+  --gold-bright: #f5b731;
+  --on-gold: #1c1506;
+  --cobalt: #60a5fa;
+  --cobalt-ink: #93c5fd;
+  --cobalt-soft: #13233a;
+  --ok: #4ade80;
+  --ok-soft: #10291b;
+  --attn: #f5b731;
+  --err: #f87171;
   --zone-1: #8aa0ab;
   --zone-2: #5eb8a2;
   --zone-3: #e0ad48;
   --zone-4: #ee8838;
   --zone-5: #e56a54;
-  --zone-ink: #121210;
-  --scrim: rgb(0 0 0 / 0.58);
-  --shadow-pill: 0 8px 24px rgb(0 0 0 / 0.4);
-  --shadow-sheet: 0 18px 44px rgb(0 0 0 / 0.55);
-  --shadow-panel: inset 0 1px 0 rgb(255 255 255 / 0.045);
-  --glow-strength: 20%;
-  --seg-on: #35322d;
+  --zone-ink: #0b1315;
+  --scrim: rgb(0 0 0 / 0.62);
+  --accent-lip: #14917f;
+  --ink-lip: #83a0a2;
+  --badge-bg: var(--coral);
+  --badge-ink: var(--coral-soft);
+  --shadow-pill: 0 0 0 1px var(--line-strong), 0 3px 0 rgb(0 0 0 / 0.5);
+  --glow-strength: 9%;
+  --seg-on: #223539;
+  --hatch: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='6'%3E%3Cpath d='M-1 1l2-2M0 6l6-6M5 7l2-2' stroke='%23314b51' stroke-width='1.3'/%3E%3C/svg%3E");
+  --range-fill: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='100%25' height='100%25' fill='%232dd4bf'/%3E%3C/svg%3E");
 }
 
 /* ───────────────────────────────────────────────────────────── Base
@@ -245,9 +299,59 @@
   /* A focal surface. Reserved for the one thing on a view that must read as an object (a form being
      filled, an instrument). Sections of a page are never panels: they are `.band`s on the open canvas. */
   .panel {
-    border: 1px solid color-mix(in oklab, var(--line) 85%, transparent);
+    border: 1px solid var(--line);
     background: var(--elevated);
     border-radius: 16px;
+    box-shadow: var(--shadow-lip);
+  }
+  /* The tactile card: a flat elevated tile with a hairline and a solid 2px lip. `data-tone` tints it for a
+     brand moment (accent / coral / gold / cobalt); `.card-press` makes it give under the finger. */
+  .card {
+    position: relative;
+    border: 1px solid var(--line);
+    background: var(--elevated);
+    border-radius: 18px;
+    box-shadow: var(--shadow-lip);
+  }
+  .card[data-tone="accent"] {
+    background: var(--accent-soft);
+    border-color: color-mix(in oklab, var(--accent) 32%, var(--line));
+    box-shadow: 0 2px 0 color-mix(in oklab, var(--accent) 32%, var(--line));
+  }
+  .card[data-tone="coral"] {
+    background: var(--coral-soft);
+    border-color: color-mix(in oklab, var(--coral) 32%, var(--line));
+    box-shadow: 0 2px 0 color-mix(in oklab, var(--coral) 32%, var(--line));
+  }
+  .card[data-tone="gold"] {
+    background: var(--gold-soft);
+    border-color: color-mix(in oklab, var(--gold) 36%, var(--line));
+    box-shadow: 0 2px 0 color-mix(in oklab, var(--gold) 36%, var(--line));
+  }
+  .card[data-tone="cobalt"] {
+    background: var(--cobalt-soft);
+    border-color: color-mix(in oklab, var(--cobalt) 32%, var(--line));
+    box-shadow: 0 2px 0 color-mix(in oklab, var(--cobalt) 32%, var(--line));
+  }
+  .card[data-tone="sunken"] {
+    background: var(--surface);
+    box-shadow: none;
+  }
+  .card-press {
+    transition:
+      transform 140ms var(--ease-snappy),
+      box-shadow 140ms var(--ease-snappy),
+      border-color 140ms ease-out;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .card-press:hover {
+    transform: translateY(-1px);
+    border-color: var(--line-strong);
+    box-shadow: 0 3px 0 var(--line-strong);
+  }
+  .card-press:active {
+    transform: translateY(2px);
+    box-shadow: 0 0 0 var(--line-strong);
   }
   /* A seamless canvas section: one hairline above, no frame, no fill, no shadow. Stack bands to build a
      page; the first band of a group drops its rule with `first:border-t-0 first:pt-0`. */
@@ -284,7 +388,7 @@
     gap: 0.45rem;
     min-height: 44px;
     padding: 0 0.125rem;
-    border-bottom: 2px solid transparent;
+    border-bottom: 3px solid transparent;
     color: var(--ink-3);
     font-size: 13.5px;
     font-weight: 600;
@@ -327,11 +431,36 @@
     color: var(--accent-ink);
   }
   .tab-badge[data-tone="attn"] {
+    background: var(--badge-bg);
+    color: var(--badge-ink);
+  }
+  /* A numeric counter pinned to an icon: unread, waiting, queued. Always a number or a glyph, never a bare dot. */
+  .badge-count {
+    font-feature-settings: "tnum" 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 0.3rem;
+    border-radius: 999px;
+    border: 2px solid var(--bg);
+    box-sizing: content-box;
+    background: var(--badge-bg);
+    color: var(--badge-ink);
+    font-family: var(--font-sans);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+    line-height: 1;
+    white-space: nowrap;
+  }
+  .badge-count[data-tone="accent"] {
     background: var(--accent);
     color: var(--on-accent);
   }
 
-  /* ── Buttons */
+  /* ── Buttons: flat keys. A hairline, a solid 2px lip, a 1px lift on hover and a full press on tap. */
   .btn {
     position: relative;
     display: inline-flex;
@@ -342,14 +471,16 @@
     padding: 0 0.95rem;
     border-radius: 999px;
     border: 1px solid var(--line-strong);
-    background: transparent;
+    background: var(--elevated);
     color: var(--ink);
+    box-shadow: 0 2px 0 var(--line-strong);
     font-size: 13.5px;
     font-weight: 600;
     letter-spacing: -0.005em;
     white-space: nowrap;
     transition:
-      transform 140ms var(--ease-snappy),
+      transform 120ms var(--ease-snappy),
+      box-shadow 120ms var(--ease-snappy),
       background-color 140ms ease-out,
       border-color 140ms ease-out,
       color 140ms ease-out;
@@ -359,47 +490,72 @@
   .btn:hover:not(:disabled) {
     background: var(--surface);
     border-color: var(--ink-3);
+    transform: translateY(-1px);
+    box-shadow: 0 3px 0 var(--line-strong);
   }
   .btn:active:not(:disabled) {
-    transform: scale(0.97);
+    transform: translateY(2px);
+    box-shadow: 0 0 0 var(--line-strong);
   }
   .btn:disabled {
     opacity: 0.5;
+    box-shadow: none;
   }
   .btn-primary {
     background: var(--accent);
     border-color: var(--accent);
     color: var(--on-accent);
+    box-shadow: 0 2px 0 var(--accent-lip);
   }
   .btn-primary:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--accent) 88%, var(--ink));
-    border-color: color-mix(in oklab, var(--accent) 88%, var(--ink));
+    background: color-mix(in oklab, var(--accent) 90%, var(--ink));
+    border-color: color-mix(in oklab, var(--accent) 90%, var(--ink));
+    box-shadow: 0 3px 0 var(--accent-lip);
+  }
+  .btn-primary:active:not(:disabled) {
+    box-shadow: 0 0 0 var(--accent-lip);
   }
   .btn-ink {
     background: var(--ink);
     border-color: var(--ink);
     color: var(--bg);
+    box-shadow: 0 2px 0 var(--ink-lip);
   }
   .btn-ink:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--ink) 86%, var(--bg));
-    border-color: color-mix(in oklab, var(--ink) 86%, var(--bg));
+    background: color-mix(in oklab, var(--ink) 88%, var(--bg));
+    border-color: color-mix(in oklab, var(--ink) 88%, var(--bg));
+    box-shadow: 0 3px 0 var(--ink-lip);
+  }
+  .btn-ink:active:not(:disabled) {
+    box-shadow: 0 0 0 var(--ink-lip);
   }
   /* A disabled filled button is a deliberate flat state, not a washed-out fill: an opacity wash over
-     terracotta or ink turns muddy on the dark canvas. */
+     the accent or ink turns muddy on the dark canvas. */
   .btn-primary:disabled,
   .btn-ink:disabled {
     background: var(--surface);
     border-color: var(--line);
     color: var(--ink-3);
     opacity: 1;
+    box-shadow: none;
   }
+  /* The quiet button has no key cap: it tints on hover and settles on press. */
   .btn-quiet {
     border-color: transparent;
+    background: transparent;
     color: var(--ink-2);
+    box-shadow: none;
   }
   .btn-quiet:hover:not(:disabled) {
     border-color: var(--line);
+    background: var(--surface);
     color: var(--ink);
+    transform: none;
+    box-shadow: none;
+  }
+  .btn-quiet:active:not(:disabled) {
+    transform: scale(0.96);
+    box-shadow: none;
   }
   .btn-sm {
     min-height: 32px;
@@ -492,6 +648,7 @@
     max-width: 100%;
     padding: 2px;
     border-radius: 20px;
+    border: 1px solid var(--line);
     background: var(--surface);
   }
   .seg-opt {
@@ -523,13 +680,13 @@
     background: var(--seg-on);
     color: var(--ink);
     box-shadow:
-      0 0 0 1px var(--line),
-      0 1px 2px rgb(0 0 0 / 0.08);
+      0 0 0 1px var(--line-strong),
+      0 2px 0 var(--line-strong);
   }
   .seg-opt[data-tone="accent"][data-on="true"] {
     background: var(--accent);
     color: var(--on-accent);
-    box-shadow: none;
+    box-shadow: 0 2px 0 var(--accent-lip);
   }
   .seg[data-size="sm"] .seg-opt {
     min-height: 34px;
@@ -562,24 +719,37 @@
   }
   .chip-accent {
     color: var(--accent-ink);
-    border-color: color-mix(in oklab, var(--accent) 45%, var(--line));
+    border-color: color-mix(in oklab, var(--accent) 40%, var(--line));
     background: var(--accent-soft);
   }
   .chip-ok {
-    color: var(--ok);
-    border-color: color-mix(in oklab, var(--ok) 45%, var(--line));
+    color: color-mix(in oklab, var(--ok) 84%, var(--ink));
+    border-color: color-mix(in oklab, var(--ok) 40%, var(--line));
+    background: var(--ok-soft);
   }
   .chip-attn {
-    color: var(--attn);
-    border-color: color-mix(in oklab, var(--attn) 45%, var(--line));
+    color: var(--gold-ink);
+    border-color: color-mix(in oklab, var(--gold) 45%, var(--line));
+    background: var(--gold-soft);
   }
   .chip-err {
     color: var(--err);
     border-color: color-mix(in oklab, var(--err) 45%, var(--line));
   }
   .chip-gold {
-    color: var(--gold);
+    color: var(--gold-ink);
     border-color: color-mix(in oklab, var(--gold) 50%, var(--line));
+    background: var(--gold-soft);
+  }
+  .chip-coral {
+    color: var(--coral-ink);
+    border-color: color-mix(in oklab, var(--coral) 40%, var(--line));
+    background: var(--coral-soft);
+  }
+  .chip-cobalt {
+    color: var(--cobalt-ink);
+    border-color: color-mix(in oklab, var(--cobalt) 40%, var(--line));
+    background: var(--cobalt-soft);
   }
 
   /* ── Inputs */
@@ -649,7 +819,7 @@
     cursor: help;
     padding: 0 0.12em;
   }
-  /* Estimated: a terracotta tilde and a quiet dotted rule. Typography, never a badge. */
+  /* Estimated: an accent tilde and a quiet dotted rule. Typography, never a badge. */
   .num-est {
     border-bottom: 1px dotted color-mix(in oklab, var(--line-strong) 75%, transparent);
     padding-bottom: 1px;
@@ -724,21 +894,14 @@
     transform: none;
   }
 
-  /* ── Skeleton: a composited sweep (transform only); a flat block under reduced motion */
+  /* ── Skeleton: a flat block that breathes between two solid tones; a still block under reduced motion */
   .skel {
     display: block;
     position: relative;
     overflow: hidden;
     border-radius: 8px;
     background: var(--surface);
-  }
-  .skel::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(90deg, transparent, color-mix(in oklab, var(--elevated) 80%, transparent), transparent);
-    transform: translateX(-100%);
-    animation: skel 1.7s ease-in-out infinite;
+    animation: skel 1.5s ease-in-out infinite;
   }
 
   /* ── Scrollbars for inner scrollers */
@@ -762,13 +925,12 @@
     background: transparent;
   }
   .range::-webkit-slider-runnable-track {
-    height: 3px;
+    height: 4px;
     border-radius: 2px;
-    background: linear-gradient(
-      to right,
-      var(--accent) 0 var(--fill, 50%),
-      var(--line-strong) var(--fill, 50%) 100%
-    );
+    background-color: var(--line-strong);
+    background-image: var(--range-fill);
+    background-repeat: no-repeat;
+    background-size: var(--fill, 50%) 100%;
   }
   .range::-moz-range-track {
     height: 3px;
@@ -786,9 +948,9 @@
     height: 22px;
     margin-top: -10px;
     border-radius: 50%;
-    background: var(--bg);
+    background: var(--elevated);
     border: 2px solid var(--accent);
-    box-shadow: var(--shadow-pill);
+    box-shadow: 0 2px 0 var(--accent-lip);
     transition: transform 140ms var(--ease-snappy);
   }
   .range::-moz-range-thumb {
@@ -802,30 +964,23 @@
     transform: scale(1.1);
   }
 
-  /* ── Chronicle NOW horizon */
+  /* ── Chronicle NOW horizon: a flat cobalt rule led by a diamond marker. */
   .now-line {
     position: relative;
-    height: 1.5px;
+    height: 2px;
     background: var(--cobalt);
-    box-shadow: 0 0 14px 1px color-mix(in oklab, var(--cobalt) 40%, transparent);
-    border-radius: 2px;
+    border-radius: 1px;
   }
-  .now-dot {
-    position: relative;
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: var(--cobalt);
-  }
-  .now-dot::after {
+  .now-line::before {
     content: "";
     position: absolute;
-    inset: 0;
-    border-radius: 50%;
+    left: -1px;
+    top: 50%;
+    width: 9px;
+    height: 9px;
     background: var(--cobalt);
-    opacity: 0;
-    animation: now-pulse 2.8s ease-out infinite;
-    pointer-events: none;
+    border-radius: 1.5px;
+    transform: translate(-50%, -50%) rotate(45deg);
   }
 
   /* ── Coach orb: a calm capsule. Still by default; a slow halo breath only when it needs you. */
@@ -837,12 +992,11 @@
     height: 48px;
     border-radius: 999px;
     color: var(--bg);
-    background: linear-gradient(160deg, color-mix(in oklab, var(--ink) 86%, var(--accent)) 0%, var(--ink) 70%);
-    box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.22),
-      var(--shadow-pill);
+    background: var(--ink);
+    box-shadow: 0 3px 0 var(--ink-lip);
     transition:
-      transform 180ms var(--ease-out),
+      transform 140ms var(--ease-snappy),
+      box-shadow 140ms var(--ease-snappy),
       background-color 180ms ease-out;
     -webkit-tap-highlight-color: transparent;
   }
@@ -854,7 +1008,8 @@
   }
   .orb[data-attn="true"] {
     color: var(--on-accent);
-    background: linear-gradient(160deg, color-mix(in oklab, var(--accent) 86%, #fff) 0%, var(--accent) 60%);
+    background: var(--accent);
+    box-shadow: 0 3px 0 var(--accent-lip);
   }
   .orb[data-attn="true"]::after {
     content: "";
@@ -870,7 +1025,8 @@
     transform: translateY(-1px);
   }
   .orb:active {
-    transform: scale(0.97);
+    transform: translateY(3px);
+    box-shadow: none;
   }
 
   /* ── Entrances: an element animates once, when it first appears */
@@ -923,8 +1079,9 @@
     animation: arc-cap 1000ms var(--ease-out) 60ms backwards;
   }
 
-  /* ── Luminous surfaces */
-  /* Ambient radial glow behind a hero instrument. Tune with --glow (colour), --glow-strength, --glow-inset. */
+  /* ── Instrument face */
+  /* A flat tinted disc behind a hero instrument (the Fuel Dial, the cycle wheel). One solid tone, no falloff.
+     Tune with --glow (colour), --glow-strength (tint) and --glow-inset. */
   .surface-luminous {
     position: relative;
     isolation: isolate;
@@ -935,15 +1092,12 @@
     inset: var(--glow-inset, 0);
     z-index: -1;
     border-radius: 50%;
-    background: radial-gradient(
-      closest-side,
-      color-mix(in oklab, var(--glow, var(--accent)) var(--glow-strength, 14%), transparent) 0%,
-      transparent 74%
-    );
+    background: color-mix(in oklab, var(--glow, var(--accent)) var(--glow-strength, 6%), transparent);
+    transform: scale(0.74);
     pointer-events: none;
   }
   /* The AI omnibar (Quick-Log bar): a quiet hairline capsule. Focus is architectural, not decorative — the
-     hairline firms to `--line-strong` (then `--ink-3`) with one soft shadow. No gradient ring, no glow. */
+     hairline firms to `--line-strong` (then `--ink-3`) over a solid lip. No colour ring, no glow. */
   .aurora-focus {
     position: relative;
     border: 1px solid var(--line);
@@ -958,8 +1112,8 @@
   }
   .aurora-focus:focus-within {
     border-color: var(--ink-3);
-    background: var(--bg);
-    box-shadow: 0 2px 16px -6px rgb(0 0 0 / 0.08);
+    background: var(--elevated);
+    box-shadow: 0 2px 0 var(--line-strong);
   }
   .aurora-focus :is(input, textarea):focus-visible {
     outline: none;
@@ -1010,7 +1164,7 @@
     white-space: nowrap;
   }
 
-  /* ── Milestone acknowledgement (Celebrate.tsx): one hairline halo + a crisp badge. No confetti. */
+  /* ── Milestone acknowledgement (Celebrate.tsx): one hairline halo + a crisp badge. */
   .halo-ring {
     position: absolute;
     left: 0;
@@ -1041,12 +1195,6 @@
     box-shadow: var(--shadow-pill);
     transform: translate(-50%, -190%);
     animation: halo-badge 1700ms var(--ease-out) forwards;
-  }
-  .halo-badge > i {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--halo, var(--gold));
   }
   /* A PR row: a still gold wash with a gold rule. (Name kept for pre-5.1 call sites; it no longer shimmers.) */
   .pr-shimmer {
@@ -1165,8 +1313,73 @@
     transform-origin: 50% 50%;
     transition: transform 90ms linear;
   }
-  .thinking-dot {
-    animation: thinking 1.2s ease-in-out infinite;
+
+  /* ── Tide, the mascot (components/mascot/TideMascot.tsx). SVG groups animate about their own box. */
+  .tide-breathe,
+  .tide-cheer,
+  .tide-flex,
+  .tide-blink,
+  .burst-pop {
+    transform-box: fill-box;
+  }
+  .tide-breathe {
+    transform-origin: 50% 100%;
+    animation: tide-breathe 4.4s ease-in-out infinite;
+  }
+  .tide-cheer {
+    transform-origin: 50% 100%;
+    animation: tide-cheer 720ms var(--ease-out) both;
+  }
+  .tide-flex {
+    transform-origin: 50% 100%;
+    animation: tide-flex 1.7s ease-in-out infinite;
+  }
+  .tide-blink {
+    transform-origin: 50% 50%;
+    animation: tide-blink 5.4s ease-in-out infinite;
+  }
+  .burst-pop {
+    transform-origin: 50% 50%;
+    animation: burst-pop 460ms var(--ease-out) both;
+  }
+  .tide-mascot-btn {
+    display: inline-grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: 28px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    transition: transform 140ms var(--ease-snappy);
+    -webkit-tap-highlight-color: transparent;
+  }
+  .tide-mascot-btn:active {
+    transform: scale(0.97);
+  }
+  /* The live equaliser (IconLiveBars): three flat bars rising and falling out of step. */
+  .tide-wave-bar {
+    transform-box: fill-box;
+    transform-origin: 50% 100%;
+    animation: tide-wave-bar 900ms ease-in-out infinite;
+  }
+  .tide-wave-bar:nth-child(2) {
+    animation-delay: -300ms;
+  }
+  .tide-wave-bar:nth-child(3) {
+    animation-delay: -600ms;
+  }
+  /* ── Medals (components/gamification/MedalArt.tsx): one flat sheen band crosses an earned medal once, and
+     again on hover. It rests outside the medal's clip, so a still medal shows no band. */
+  .medal-art {
+    flex-shrink: 0;
+  }
+  .medal-shine {
+    transform: translateX(170px);
+    animation: medal-shine 1100ms var(--ease-out) 240ms backwards;
+  }
+  .medal-art:hover .medal-shine {
+    animation: medal-shine-again 900ms var(--ease-out) backwards;
   }
 
   /* ── Touch targets (WCAG 2.2 AA 2.5.8). Desktop density keeps every control at 24px or more; phones
@@ -1213,8 +1426,8 @@
 }
 
 @keyframes skel {
-  to {
-    transform: translateX(100%);
+  50% {
+    background-color: var(--sunken);
   }
 }
 @keyframes rise {
@@ -1267,16 +1480,6 @@
     transform: rotate(0deg);
   }
 }
-@keyframes now-pulse {
-  from {
-    transform: scale(1);
-    opacity: 0.45;
-  }
-  to {
-    transform: scale(2.1);
-    opacity: 0;
-  }
-}
 @keyframes halo-breath {
   50% {
     opacity: 0.8;
@@ -1317,16 +1520,88 @@
     transform: translateY(-110%);
   }
 }
-@keyframes thinking {
+@keyframes tide-breathe {
   0%,
-  80%,
   100% {
-    opacity: 0.25;
-    transform: translateY(0);
+    transform: translateY(0) scaleY(1);
   }
-  40% {
+  50% {
+    transform: translateY(-1px) scaleY(1.014);
+  }
+}
+@keyframes tide-cheer {
+  0% {
+    transform: translateY(0) scale(1, 1);
+  }
+  18% {
+    transform: translateY(3px) scale(1.05, 0.93);
+  }
+  46% {
+    transform: translateY(-16px) scale(0.97, 1.05);
+  }
+  72% {
+    transform: translateY(0) scale(1.03, 0.96);
+  }
+  100% {
+    transform: translateY(0) scale(1, 1);
+  }
+}
+@keyframes tide-flex {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.03);
+  }
+}
+@keyframes tide-blink {
+  0%,
+  91%,
+  100% {
+    transform: scaleY(1);
+  }
+  95% {
+    transform: scaleY(0.08);
+  }
+}
+@keyframes tide-wave-bar {
+  0%,
+  100% {
+    transform: scaleY(0.36);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+@keyframes medal-shine {
+  from {
+    transform: translateX(-20px);
+  }
+  to {
+    transform: translateX(170px);
+  }
+}
+@keyframes medal-shine-again {
+  from {
+    transform: translateX(-20px);
+  }
+  to {
+    transform: translateX(170px);
+  }
+}
+@keyframes burst-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+  60% {
     opacity: 1;
-    transform: translateY(-2px);
+    transform: scale(1.14);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
   }
 }
 @keyframes ring-drain {
@@ -1341,7 +1616,8 @@
   }
 }
 
-/* Reduced motion: nothing animates and nothing is left frozen mid-keyframe. */
+/* Reduced motion: nothing animates and nothing is left frozen mid-keyframe. This switches off every keyframe
+   above, including tide-breathe, tide-cheer, tide-flex, tide-blink, tide-wave-bar, medal-shine and burst-pop. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -1354,13 +1630,27 @@
     stroke-dashoffset: 0;
   }
   .halo-ring,
-  .skel::after,
-  .now-dot::after,
-  .sheen-once {
+  .sheen-once,
+  .medal-shine {
     display: none !important;
   }
-  .thinking-dot {
-    opacity: 0.6;
+  .tide-breathe,
+  .tide-cheer,
+  .tide-flex,
+  .tide-blink,
+  .burst-pop,
+  .tide-mascot-btn:active {
+    transform: none !important;
+  }
+  /* The equaliser holds three still bars of different heights, so "live" still reads without motion. */
+  .tide-wave-bar {
+    transform: scaleY(0.62) !important;
+  }
+  .tide-wave-bar:nth-child(2) {
+    transform: scaleY(1) !important;
+  }
+  .tide-wave-bar:nth-child(3) {
+    transform: scaleY(0.44) !important;
   }
 }
 

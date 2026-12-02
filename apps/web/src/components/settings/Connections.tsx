@@ -1,7 +1,7 @@
 'use client';
 
 import type { McpClientDto } from '@cadence/contracts';
-import { Activity, Check, Globe, HardDrive, KeyRound, Loader2, Pencil, Plus, Trash2, Users } from 'lucide-react';
+import { Activity, AlertTriangle, Check, Globe, HardDrive, KeyRound, Loader2, Pencil, Plus, ShieldCheck, Trash2, Users } from 'lucide-react';
 import { useEffect, useId, useState, useSyncExternalStore } from 'react';
 import { api, notifyDataChanged, type ConsentStatusDto, type ConsentType, type ModelConnection, type ModelConnectionInput, type ModelPurpose, type ProbeResultDto } from '../../lib/client/api';
 import { fmt, fmtRelative } from '../../lib/client/format';
@@ -9,6 +9,7 @@ import { useApi } from '../../lib/client/hooks';
 import { useSharedSettings } from '../../lib/client/units';
 import { CONSENT_COPY } from '../../lib/client/vision';
 import { useSession } from '../shell/ShellFrame';
+import { IconMcpPlug } from '../ui/CadenceIcons';
 import { useToast } from '../ui/Toast';
 import { cx, Field, InlineError, LoadError, Segmented, Sheet, SkeletonRows } from '../ui/kit';
 import { CopyButton } from './Account';
@@ -649,9 +650,9 @@ function AddModel({ initialPurpose, canShare, onDone }: { initialPurpose: ModelP
               {AVAILABILITY.map((option) => {
                 const on = scope === option.value;
                 return (
-                  <button key={option.value} type="button" role="radio" aria-checked={on} className="flex w-full items-start gap-3 py-3 text-left" onClick={() => setScope(option.value)}>
-                    <span className={cx('mt-0.5 grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full border transition-colors', on ? 'border-accent' : 'border-line-strong')} aria-hidden>
-                      <span className={cx('h-2 w-2 rounded-full transition-colors', on ? 'bg-accent' : 'bg-transparent')} />
+                  <button key={option.value} type="button" role="radio" aria-checked={on} className="flex min-h-11 w-full items-start gap-3 py-3 text-left" onClick={() => setScope(option.value)}>
+                    <span className={cx('mt-0.5 grid h-[18px] w-[18px] shrink-0 place-items-center rounded-[5px] border transition-colors', on ? 'border-accent bg-accent text-on-accent' : 'border-line-strong bg-elevated')} aria-hidden>
+                      {on ? <Check size={12} strokeWidth={3} /> : null}
                     </span>
                     <span className="min-w-0">
                       <span className="block text-[13.5px] font-medium text-ink">{option.title}</span>
@@ -726,17 +727,22 @@ export function McpConnect({ publicUrl, multiUser }: { publicUrl: string; multiU
   return (
     <div className="min-w-0">
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[12.5px] font-medium text-ink-2">
-        <span className="inline-flex items-center gap-2">
-          <span className={cx('h-2 w-2 shrink-0 rounded-full', publicReady ? 'bg-ok' : 'bg-attn')} aria-hidden />
+        <span className="inline-flex items-center gap-1.5">
+          {publicReady ? <ShieldCheck size={15} className="shrink-0 text-ok" aria-hidden /> : <AlertTriangle size={15} className="shrink-0 text-attn" aria-hidden />}
           OAuth 2.1 · {multiUser ? 'Invite-only RLS isolated' : 'Single-user instance'}
         </span>
         <span className={cx('chip', publicReady ? 'chip-ok' : 'chip-attn')}>{publicReady ? 'Public HTTPS' : 'Local address'}</span>
       </div>
 
-      <p className="eyebrow mt-4">Canonical MCP server URL</p>
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <code className="num min-w-0 flex-1 break-all rounded-lg bg-surface px-3 py-2 text-[12.5px] text-ink">{endpoint}</code>
-        <CopyButton text={endpoint} label="Copy URL" />
+      <div className="mt-4 rounded-xl border border-line bg-surface p-3.5 sm:p-4">
+        <p className="eyebrow flex items-center gap-1.5">
+          <IconMcpPlug size={14} />
+          Canonical MCP server URL
+        </p>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <code className="num min-w-0 flex-1 break-all rounded-lg border border-line bg-elevated px-3 py-2.5 text-[12.5px] text-ink">{endpoint}</code>
+          <CopyButton text={endpoint} label="Copy URL" />
+        </div>
       </div>
       {!publicReady ? (
         <p className="mt-2 border-l-2 border-line-strong pl-3 text-[12px] leading-snug text-ink-3">
@@ -754,7 +760,7 @@ export function McpConnect({ publicUrl, multiUser }: { publicUrl: string; multiU
           <ol className="mt-3 space-y-3.5">
             {CHATGPT_STEPS.map((step, i) => (
               <li key={step.title} className="flex gap-3">
-                <span className="num mt-px w-4 shrink-0 text-[13px] font-semibold text-accent-ink" aria-hidden>
+                <span className="num grid h-6 w-6 shrink-0 place-items-center rounded-md border border-line bg-elevated text-[12px] font-semibold text-accent-ink" aria-hidden>
                   {i + 1}
                 </span>
                 <span className="min-w-0">
@@ -810,10 +816,11 @@ export function McpPanel({ publicUrl }: { publicUrl: string }) {
         ) : clients.data.length === 0 ? (
           <p className="border-t border-line pt-4 text-[12.5px] text-ink-3">No apps connected.</p>
         ) : (
-          <ul className="divide-y divide-line border-y border-line">
+          <ul className="space-y-2.5">
             {clients.data.map((c) => (
-              <li key={c.id} className="py-3">
+              <li key={c.id} className="rounded-xl border border-line bg-surface px-3.5 py-3">
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+                  {c.status === 'active' ? <ShieldCheck size={15} className="shrink-0 text-ok" aria-label="Active" /> : <AlertTriangle size={15} className="shrink-0 text-attn" aria-label={c.status.replace(/_/g, ' ')} />}
                   <p className="text-[14px] font-semibold text-ink">“{c.client_name}”</p>
                   <span className="chip chip-dashed" data-tip="Self-reported by the client">
                     self-reported

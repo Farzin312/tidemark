@@ -19,6 +19,7 @@ import type {
   NutrientTotals,
   ErrorEnvelope,
   FoodDetailDto,
+  GamificationSummaryDto,
   GoalDto,
   GoalKind,
   GoalOverviewDto,
@@ -43,12 +44,32 @@ import type {
   WorkoutSessionDto,
 } from '@cadence/contracts';
 import { idemKey } from './format';
+
+export type {
+  GamificationLevelDto,
+  GamificationStreakSummaryDto,
+  GamificationSummaryDto,
+  GamificationXpBreakdownDto,
+  MascotStateDto,
+  MedalProgressDto,
+  MonthlyChallengeDto,
+  TideRingProgressDto,
+  TideRingsSummaryDto,
+} from '@cadence/contracts';
 import { outbox, type OutboxEntry, type OutboxKind, type ReplayOutcome } from './outbox';
 
 // ─────────────────────────────────────────────────────────────── derived wire types
 
 type Success<T> = Exclude<T, ErrorEnvelope>;
-export type FoodSearchResult = Success<ToolOutput<'foods_search'>>['results'][number];
+export interface FoodHistoryMeta {
+  use_count: number;
+  last_logged_at: string;
+  last_grams: number | null;
+  typical_grams: number | null;
+}
+export type FoodSearchResult = Success<ToolOutput<'foods_search'>>['results'][number] & {
+  history?: FoodHistoryMeta | null;
+};
 /** Full `GET /foods` body: hits plus Wave 2A match metadata (`matches[]` in hit order, overall `match_quality`, read-only `external_candidates`). */
 export type FoodSearchResponseDto = Success<ToolOutput<'foods_search'>>;
 export type FoodMatchQuality = NonNullable<FoodSearchResponseDto['match_quality']>;
@@ -625,7 +646,15 @@ export interface SettingsPatch {
   model_defaults?: { chat?: string | null; stt?: string | null; tts?: string | null; vision?: string | null };
   /** Flattened "namespace.key" → value. */
   preferences?: Record<string, unknown>;
-  ui?: { shell?: 'atelier' | 'chronicle'; theme?: 'light' | 'dark' | 'system'; units?: 'metric' | 'imperial' };
+  ui?: {
+    shell?: 'atelier' | 'chronicle';
+    theme?: 'light' | 'dark' | 'system';
+    units?: 'metric' | 'imperial';
+    /** Celebration sounds (`ui.sound_effects`). */
+    sound_effects?: boolean;
+    /** Show the Tide mascot (`ui.mascot_enabled`). */
+    mascot_enabled?: boolean;
+  };
 }
 
 type RawSettings = Omit<SettingsView, 'defaultVisionConnectionId'> & { defaultVisionConnectionId?: string | null };
@@ -745,8 +774,8 @@ export interface StreaksSummaryDto {
   last_7_days: StreakDayDto[];
 }
 
-/** `GET /today`. `streaks` is optional so an older server still renders. */
-export type TodayView = TodayDashboardDto & { streaks?: StreaksSummaryDto };
+/** `GET /today`. `streaks` and `gamification` are optional so an older server still renders. */
+export type TodayView = TodayDashboardDto & { streaks?: StreaksSummaryDto; gamification?: GamificationSummaryDto };
 /** `GET /calendar`. `streaks` is optional so an older server still renders. */
 export type CalendarView = CalendarMonthDto & { streaks?: StreaksSummaryDto };
 
@@ -1183,6 +1212,11 @@ export const api = {
 
   today: (date: string, signal?: AbortSignal) => request<TodayView>('GET', '/today', { query: { date }, signal }),
 
+  /** `GET /gamification` — level/XP, Tide mascot, daily rings, monthly challenges and medals (derived on read). */
+  gamification: {
+    get: (signal?: AbortSignal) => request<GamificationSummaryDto>('GET', '/gamification', { signal }),
+  },
+
   calendar: {
     /** `month` is `YYYY-MM`; omitted, the server answers for the month containing its `today`. */
     month: (month?: string, signal?: AbortSignal) => request<CalendarView>('GET', '/calendar', { query: { month }, signal }),
@@ -1229,20 +1263,28 @@ export const api = {
 
   foods: {
     search: async (
-      params: { query?: string; barcode?: string; preparation_state?: PrepState; limit?: number },
+      params: { query?: string; barcode?: string; preparation_state?: PrepState; limit?: number; meal_slot?: MealSlot; sources?: readonly ('user' | 'usda' | 'open_food_facts')[]; include_external?: boolean },
       signal?: AbortSignal,
-    ) => asList<FoodSearchResult>(await request<unknown>('GET', '/foods', { query: params, signal })),
+    ) => {
+      const { sources, ...rest } = params;
+      return asList<FoodSearchResult>(await request<unknown>('GET', '/foods', { query: { ...rest, ...(sources?.length ? { sources: sources.join(',') } : {}) }, signal }));
+    },
     /** Same search with match metadata (`matches`, `match_quality`, `external_candidates`, `warnings`). */
     searchDetailed: async (
-      params: { query?: string; barcode?: string; preparation_state?: PrepState; limit?: number },
+      params: { query?: string; barcode?: string; preparation_state?: PrepState; limit?: number; meal_slot?: MealSlot; sources?: readonly ('user' | 'usda' | 'open_food_facts')[]; include_external?: boolean },
       signal?: AbortSignal,
-    ): Promise<FoodSearchResponseDto & { offline?: boolean }> => {
-      const data = await request<unknown>('GET', '/foods', { query: params, signal });
+    ): Promise<FoodSearchResponseDto & { results: FoodSearchResult[]; offline?: boolean }> => {
+      const { sources, ...rest } = params;
+      const data = await request<unknown>('GET', '/foods', { query: { ...rest, ...(sources?.length ? { sources: sources.join(',') } : {}) }, signal });
       const rec = isRecord(data) ? data : {};
       return { ...(rec as Partial<FoodSearchResponseDto>), results: asList<FoodSearchResult>(data), warnings: Array.isArray(rec.warnings) ? rec.warnings as FoodSearchResponseDto['warnings'] : [] };
     },
-    /** Foods this user logged most recently, newest first. */
-    recent: async (limit = 20, signal?: AbortSignal) => asList<FoodSearchResult>(await request<unknown>('GET', '/foods/recent', { query: { limit }, signal })),
+    /** Foods this user logged most recently (and matching meal slot when provided). */
+    recent: async (limit = 20, signal?: AbortSignal, opts?: { meal_slot?: MealSlot }) =>
+      asList<FoodSearchResult>(await request<unknown>('GET', '/foods/recent', { query: { limit, ...(opts?.meal_slot ? { meal_slot: opts.meal_slot } : {}) }, signal })),
+    /** Persist an external USDA FDC or Open Food Facts suggestion when the user explicitly selects it. */
+    importExternal: (input: { source: 'usda' | 'open_food_facts'; external_id: string }) =>
+      request<FoodDetailDto>('POST', '/foods/import', { body: input }),
     /** This user's own custom and estimated foods (not archived). */
     listCustom: async (signal?: AbortSignal) => asList<FoodSearchResult>(await request<unknown>('GET', '/foods/custom', { signal }), 'foods'),
     get: (id: string) => request<FoodDetailDto>('GET', `/foods/${encodeURIComponent(id)}`),

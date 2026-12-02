@@ -10,6 +10,7 @@ import { e1rm, LOAD_MODE_LABEL, toKg, type RoutineLine } from '../../lib/client/
 import { kgToDisplay, useUnits } from '../../lib/client/units';
 import { Num } from '../ui/Num';
 import { cx, InlineError, QueuedChip } from '../ui/kit';
+import { acknowledgeSets } from './setFeedback';
 
 interface Row {
   id: string;
@@ -124,11 +125,11 @@ export function SetStaging({
     setError(null);
     try {
       const res = await api.workouts.addSets(activeId, sets);
-      if (isQueued(res)) setDone({ count: sets.length, queued: true, prs: 0 });
-      else {
-        setDone({ count: sets.length, queued: false, prs: (res.sets ?? []).filter((s) => s.pr_flags.length > 0).length });
-        notifyDataChanged();
-      }
+      const queued = isQueued(res);
+      const prs = queued ? 0 : (res.sets ?? []).filter((s) => s.pr_flags.length > 0).length;
+      acknowledgeSets(prs);
+      setDone({ count: sets.length, queued, prs });
+      if (!queued) notifyDataChanged();
       onCommitted?.(sets.length);
     } catch (cause) {
       setError(cause);
@@ -140,7 +141,7 @@ export function SetStaging({
   if (done) {
     return (
       <div className="pop flex items-center gap-2.5 rounded-2xl border border-ok/50 bg-surface px-4 py-3.5">
-        <span className="grid h-7 w-7 place-items-center rounded-full bg-ok text-bg">
+        <span className="grid h-7 w-7 place-items-center rounded-md bg-ok-soft/70 text-ok">
           <Check size={15} strokeWidth={3} />
         </span>
         <p className="flex-1 text-[14px] font-semibold text-ink">
@@ -162,19 +163,21 @@ export function SetStaging({
         {rows.map((r) => {
           const est = r.load_mode === 'external' && r.load > 0 ? e1rm(toKg(r.load, r.unit), r.reps) : null;
           return (
-            <li key={r.id} className={cx('py-3', !r.checked && 'opacity-50')}>
+            <li key={r.id} className={cx('py-3', !r.checked && 'bg-surface')}>
               <div className="flex items-start gap-2.5">
-                <input
-                  type="checkbox"
-                  checked={r.checked}
-                  onChange={(e) => patch(r.id, { checked: e.target.checked })}
-                  aria-label={`Include ${r.exercise}`}
-                  className="mt-1 h-[18px] w-[18px] shrink-0 accent-[var(--accent)]"
-                />
+                <label className="grid size-11 shrink-0 cursor-pointer place-items-center">
+                  <input
+                    type="checkbox"
+                    checked={r.checked}
+                    onChange={(e) => patch(r.id, { checked: e.target.checked })}
+                    aria-label={`Include ${r.exercise}`}
+                    className="size-[18px] accent-[var(--accent)]"
+                  />
+                </label>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <input
-                      className="min-w-0 flex-1 bg-transparent text-[14px] font-semibold text-ink outline-none"
+                      className="min-h-11 min-w-0 flex-1 rounded-md bg-transparent text-base font-semibold text-ink sm:text-[14px]"
                       value={r.exercise}
                       aria-label="Exercise"
                       onChange={(e) => patch(r.id, { exercise: e.target.value })}
@@ -188,7 +191,7 @@ export function SetStaging({
                     {r.matching ? (
                       'Matching exercise…'
                     ) : r.candidates && r.candidates.length > 0 ? (
-                      <select className="input input-sm !w-auto max-w-full !text-[12px]" value={r.exercise_id ?? ''} aria-label="Matched exercise" onChange={(e) => patch(r.id, { exercise_id: e.target.value || null })}>
+                      <select className="input input-sm !w-auto max-w-full text-base sm:text-xs" value={r.exercise_id ?? ''} aria-label="Matched exercise" onChange={(e) => patch(r.id, { exercise_id: e.target.value || null })}>
                         {r.candidates.map((c) => (
                           <option key={c.exercise_id} value={c.exercise_id}>
                             {c.name}

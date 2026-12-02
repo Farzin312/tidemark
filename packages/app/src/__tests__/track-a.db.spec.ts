@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createChatProvider } from '@cadence/agent';
-import { HydrationDayDto, StreaksSummaryDto, TOOLS, TrainingOverviewDto, TrainingProgramManageOutput, WorkoutTemplateDto, type ToolName } from '@cadence/contracts';
+import { GamificationSummaryDto, HydrationDayDto, StreaksSummaryDto, TOOLS, TrainingOverviewDto, TrainingProgramManageOutput, WorkoutTemplateDto, type ToolName } from '@cadence/contracts';
 import { createPool, resolveDatabaseUrl, runMigrations, seedCatalog, type Pool } from '@cadence/db';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -1026,8 +1026,170 @@ it('gates water target and rest timer changes behind a Tier-2 before/after confi
     expect(await runTool(app.deps, mcpCtx, 'preferences_manage', { ...args, value, idempotency_key: idem() }, { channel: 'mcp', scopes: ['training:write'] }))
       .toMatchObject({ ok: false, error: { code: 'VALIDATION_FAILED' } });
   }
-  expect(await runTool(app.deps, mcpCtx, 'preferences_manage', { action: 'set', key: 'units.fluid_unit', value: 'ml', idempotency_key: idem() }, { channel: 'mcp' }))
-    .toMatchObject({ ok: false, error: { code: 'VALIDATION_FAILED' } });
+  // units.fluid_unit is an allow-listed, Tier-2 confirmed key; UI-only keys stay rejected by the contract.
+  const fluid = await runTool(app.deps, mcpCtx, 'preferences_manage', { action: 'set', key: 'units.fluid_unit', value: 'fl oz', idempotency_key: idem() }, { channel: 'mcp', scopes: ['nutrition:write'] });
+  expect(fluid).toMatchObject({ ok: true, status: 'awaiting_confirmation', tier: 2, data: { status: 'confirmation_required', key: 'units.fluid_unit', after: 'fl oz' } });
+  expect((await api.settings(user)).preferences['units.fluid_unit']).toBeUndefined();
+  const fluidToken = (fluid as Extract<ToolResult, { ok: true }>).data.confirm_token as string;
+  expect(await runTool(app.deps, mcpCtx, 'preferences_manage', { action: 'set', key: 'units.fluid_unit', value: 'fl oz', confirm_token: fluidToken, idempotency_key: idem() }, { channel: 'mcp', scopes: ['nutrition:write'] }))
+    .toMatchObject({ ok: true, status: 'committed', data: { after: 'fl oz' } });
+  expect((await api.settings(user)).preferences['units.fluid_unit']).toBe('fl oz');
+  for (const key of ['notifications.daily_digest', 'ui.sound_effects', 'ui.mascot_enabled']) {
+    expect(await runTool(app.deps, mcpCtx, 'preferences_manage', { action: 'set', key, value: true, idempotency_key: idem() }, { channel: 'mcp', scopes: ['nutrition:write'] }), key)
+      .toMatchObject({ ok: false, error: { code: 'VALIDATION_FAILED' } });
+  }
   expect(await runTool(app.deps, mcpCtx, 'preferences_manage', { action: 'set', key: 'nutrition.show_micronutrients', value: true, idempotency_key: idem() }, { channel: 'mcp', scopes: ['nutrition:write'] }))
     .toMatchObject({ ok: true, status: 'committed', tier: 1 });
+});
+
+it('runs MCP Tier-2 goal activation, approval and rejection through confirm_token and keeps the 800 kcal floor', async () => {
+  const user = await account();
+  const idem = () => `goal-${randomUUID().replace(/-/g, '')}`;
+  const mcpCtx = { userId: user, actor: 'mcp_client' as const, channel: 'mcp' as const, mcpClientRowId: catalogClientId };
+  const run = (args: Record<string, unknown>, scopes = ['goals:read', 'goals:write']) =>
+    runTool(app.deps, mcpCtx, 'goals_propose_update', { ...args, idempotency_key: idem() }, { channel: 'mcp', scopes });
+  const ok = (r: ToolResult) => r as Extract<ToolResult, { ok: true }>;
+
+  // propose → preview (no mutation) → confirm with identical args → active immediately.
+  const args = { kind: 'nutrition_targets', changes: { energy_kcal: 2300, protein_g: 150 }, rationale: 'Fuel heavier training blocks this month.' };
+  expect(await run(args, ['goals:read'])).toMatchObject({ ok: false, error: { code: 'INSUFFICIENT_SCOPE' } });
+  const preview = await run(args);
+  expect(preview).toMatchObject({ ok: true, status: 'awaiting_confirmation', tier: 2, data: { status: 'confirmation_required' } });
+  expect((await api.goals(user)).active).toEqual([]);
+  const token = ok(preview).data.confirm_token as string;
+  expect(token).toMatch(/^cf_/);
+  expect(await run({ ...args, changes: { energy_kcal: 2400, protein_g: 150 }, confirm_token: token })).toMatchObject({ ok: false, error: { code: 'PREVIEW_MISMATCH' } });
+  const activated = await run({ ...args, confirm_token: token });
+  expect(activated).toMatchObject({ ok: true, status: 'committed', data: { status: 'committed', action: 'propose', goal: { kind: 'nutrition_targets', status: 'active', energy_kcal: 2300, protein_g: 150 } } });
+  expect((await api.goals(user)).active).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'nutrition_targets', energy_kcal: 2300 })]));
+  expect(await run({ ...args, confirm_token: token })).toMatchObject({ ok: false, error: { code: 'STATE_MISMATCH' } });
+
+  // approve an existing pending proposal (read via goals_get first).
+  const pending = await api.createGoal(user, { kind: 'training_frequency', mode: 'propose', sessions_per_week: 4, rationale: 'Four sessions fit the new schedule.' });
+  const pendingId = (pending as { goal: { id: string } }).goal.id;
+  const read = await runTool(app.deps, mcpCtx, 'goals_get', {}, { channel: 'mcp', scopes: ['goals:read'] });
+  expect(JSON.stringify(read)).toContain(pendingId);
+  const approvePreview = await run({ action: 'approve', proposal_id: pendingId });
+  expect(approvePreview).toMatchObject({ ok: true, status: 'awaiting_confirmation', tier: 2 });
+  expect((await api.goals(user)).proposals.map((g) => g.id)).toContain(pendingId);
+  const approved = await run({ action: 'approve', proposal_id: pendingId, confirm_token: ok(approvePreview).data.confirm_token });
+  expect(approved).toMatchObject({ ok: true, status: 'committed', data: { action: 'approve', decision: 'approve', goal: { id: pendingId, status: 'active', sessions_per_week: 4 } } });
+
+  // reject another pending proposal.
+  const other = await api.createGoal(user, { kind: 'body_weight', mode: 'propose', target_weight_kg: 78, target_rate_kg_per_week: 0.25, rationale: 'Lean gain while strength climbs.' });
+  const otherId = (other as { goal: { id: string } }).goal.id;
+  const rejectPreview = await run({ action: 'reject', proposal_id: otherId });
+  const rejected = await run({ action: 'reject', proposal_id: otherId, confirm_token: ok(rejectPreview).data.confirm_token });
+  expect(rejected).toMatchObject({ ok: true, status: 'committed', data: { action: 'reject', goal: { id: otherId, status: 'rejected' } } });
+  expect((await api.goals(user)).proposals.map((g) => g.id)).not.toContain(otherId);
+
+  // The 800 kcal/day floor is unconditional: rejected before any preview or token exists.
+  for (const energy_kcal of [800, 600]) {
+    expect(await run({ kind: 'nutrition_targets', changes: { energy_kcal }, rationale: 'Aggressive cut requested by the client.' }))
+      .toMatchObject({ ok: false, error: { code: 'VALIDATION_FAILED' } });
+  }
+  const { rows } = await pool.query<{ n: number }>("SELECT count(*)::int AS n FROM goals WHERE user_id = $1 AND energy_kcal <= 800", [user]);
+  expect(rows[0]!.n).toBe(0);
+});
+
+it('updates onboarding profile over MCP with per-field scopes and saves a confirmed food alias with a named preview', async () => {
+  const user = await account();
+  const idem = () => `prof-${randomUUID().replace(/-/g, '')}`;
+  const mcpCtx = { userId: user, actor: 'mcp_client' as const, channel: 'mcp' as const, mcpClientRowId: catalogClientId };
+  const run = (args: Record<string, unknown>, scopes: string[]) =>
+    runTool(app.deps, mcpCtx, 'preferences_manage', { ...args, idempotency_key: idem() }, { channel: 'mcp', scopes });
+  const ok = (r: ToolResult) => r as Extract<ToolResult, { ok: true }>;
+
+  const profile = { action: 'update_profile', profile: { height_cm: 181, birth_year: 1992, unit_system: 'imperial' }, coach_profile: { goal_focus: 'lean_bulk' } };
+  // height/birth year need metrics:write in addition to nutrition:write for the unit system and goal focus.
+  expect(await run(profile, ['nutrition:write'])).toMatchObject({ ok: false, error: { code: 'INSUFFICIENT_SCOPE' } });
+  const preview = await run(profile, ['nutrition:write', 'metrics:write']);
+  expect(preview).toMatchObject({ ok: true, status: 'awaiting_confirmation', tier: 2, data: { status: 'confirmation_required', action: 'update_profile' } });
+  expect((await api.settings(user)).profile.height_cm).toBeNull();
+  const committed = await run({ ...profile, confirm_token: ok(preview).data.confirm_token }, ['nutrition:write', 'metrics:write']);
+  expect(committed).toMatchObject({ ok: true, status: 'committed' });
+  const settings = await api.settings(user);
+  expect(settings.profile).toMatchObject({ height_cm: 181, birth_year: 1992, unit_system: 'imperial' });
+  expect(settings.preferences['coach_profile.goal_focus']).toBe('lean_bulk');
+
+  // Reads: body stats only with metrics:read; UI-only sound/mascot toggles round-trip through settings and `get`.
+  await api.updateSettings(user, { ui: { sound_effects: false, mascot_enabled: true } });
+  await expect(api.updateSettings(user, { preferences: { 'ui.sound_effects': 'loud' } })).rejects.toMatchObject({ status: 422 });
+  const limited = await run({ action: 'get' }, ['profile:read']);
+  expect(ok(limited).data.profile).not.toHaveProperty('birth_year');
+  expect(ok(limited).data.preferences).toMatchObject({ 'ui.sound_effects': false, 'ui.mascot_enabled': true });
+  expect(ok(await run({ action: 'get' }, ['profile:read', 'metrics:read'])).data.profile).toMatchObject({ birth_year: 1992, height_cm: 181 });
+
+  // propose_alias: Tier-2 preview names the food, nothing is saved until confirm_token.
+  const food = await api.createFood(user, { name: 'Fixture overnight oats', preparation_state: 'prepared', per_100g: { energy_kcal: 150, protein_g: 6 } });
+  const alias = { action: 'propose_alias', alias: 'my oats', food_id: food.id, default_grams: 250, default_preparation_state: 'prepared' };
+  expect(await run(alias, ['profile:read'])).toMatchObject({ ok: false, error: { code: 'INSUFFICIENT_SCOPE' } });
+  const aliasPreview = await run(alias, ['nutrition:write']);
+  expect(aliasPreview).toMatchObject({
+    ok: true, status: 'awaiting_confirmation', tier: 2,
+    data: { status: 'confirmation_required', action: 'propose_alias', alias: 'my oats', food_id: food.id, food_name: 'Fixture overnight oats', default_grams: 250, default_preparation_state: 'prepared' },
+  });
+  expect(await api.listFoodAliases(user)).toEqual([]);
+  expect(await run({ ...alias, food_id: randomUUID() }, ['nutrition:write'])).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+  const saved = await run({ ...alias, confirm_token: ok(aliasPreview).data.confirm_token }, ['nutrition:write']);
+  expect(saved).toMatchObject({ ok: true, status: 'committed', data: { status: 'committed', aliases: [{ alias: 'my oats', food_id: food.id, default_grams: 250 }] } });
+  expect(await api.listFoodAliases(user)).toEqual([expect.objectContaining({ alias_text: 'my oats', food_id: food.id })]);
+  const origin = await pool.query<{ origin: string }>('SELECT origin FROM user_food_aliases WHERE user_id = $1', [user]);
+  expect(origin.rows).toEqual([{ origin: 'mcp_confirmed' }]);
+});
+
+it('derives gamification (rings, XP, mascot, medals) from existing records with zero new tables', async () => {
+  const user = await account();
+  const empty = GamificationSummaryDto.parse(await api.gamification(user));
+  expect(empty).toMatchObject({
+    as_of_date: today, level: { level: 1, xp: 0 }, streak: { current_days: 0, longest_days: 0 },
+    rings: { rings_closed: 0, perfect_day: false, fuel: { target: null, closed: false }, hydrate: { target: 2500, value: null } },
+    mascot: { stage: 'rookie' },
+  });
+  expect(empty.medals).toHaveLength(18);
+  expect(empty.monthly_challenges.length).toBeGreaterThan(0);
+
+  await api.createGoal(user, { kind: 'nutrition_targets', mode: 'activate', effective_from: '2026-11-01', energy_kcal: 2000, protein_g: 100 });
+  const food = await api.createFood(user, { name: 'Fixture power bowl', preparation_state: 'prepared', per_100g: { energy_kcal: 200, protein_g: 12 } });
+  await api.createMeal(user, { logged_date: today, meal_slot: 'lunch', items: [{ food_id: food.id, quantity: 1000, unit: 'g' }] });
+  const { exercise } = await api.createExercise(user, { name: 'Fixture gamified squat', primary_muscle: 'quadriceps', equipment: 'barbell', load_mode: 'external' });
+  const session = await api.startWorkout(user, { title: 'Legs' });
+  await api.logSets(user, session.session.id, { sets: [{ exercise_id: exercise.id, reps: 5, load: { value: 100, unit: 'kg' } }] });
+  await api.logSets(user, session.session.id, { sets: [{ exercise_id: exercise.id, reps: 5, load: { value: 110, unit: 'kg' } }] });
+  await api.finishWorkout(user, session.session.id, {});
+  await api.logCardio(user, { activity_type: 'walk', duration_s: 1800, started_at: '2026-11-30T15:00:00Z' });
+  await api.logMeasurement(user, { metric_code: 'body_weight', value: 80, unit: 'kg', measured_at: '2026-11-30T13:00:00Z' });
+  await api.logHydration(user, { date: today, ml: 2600 });
+
+  const g = GamificationSummaryDto.parse(await api.gamification(user));
+  expect(g.rings).toMatchObject({
+    fuel: { value: 2000, target: 2000, closed: true },
+    protein: { value: 120, target: 100, closed: true },
+    move: { value: 2, target: 1, closed: true },
+    hydrate: { value: 2600, target: 2500, closed: true },
+    rings_closed: 4, perfect_day: true,
+  });
+  expect(g.xp_breakdown).toMatchObject({ meals_logged: 10, completed_workouts: 80, cardio_sessions: 40, weigh_ins: 10, hydration_target_days: 15 });
+  expect(g.xp_breakdown.prs).toBeGreaterThanOrEqual(50);
+  expect(g.level.xp).toBe(Object.values(g.xp_breakdown).reduce((a, b) => a + b, 0));
+  expect(g.level.level).toBeGreaterThan(1);
+  expect(g.streak).toMatchObject({ current_days: 1, last_active_date: today, at_risk: false });
+  expect(g.mascot.mood).toBe('celebrating');
+  expect(g.medals.find((m) => m.id === 'first_iron')).toMatchObject({ tier: 'bronze', value: 1 });
+  expect(g.medals.find((m) => m.id === 'tonnage_titan')!.value).toBe(1050);
+
+  // Same summary from Today (prefetched goals/streaks/body trend) and from the MCP progress_summary section.
+  expect((await api.today(user, {})).gamification).toEqual(g);
+  const mcpCtx = { userId: user, actor: 'mcp_client' as const, channel: 'mcp' as const };
+  const full = await runTool(app.deps, mcpCtx, 'progress_summary', { sections: ['gamification'] }, { channel: 'mcp', scopes: ['nutrition:read', 'training:read', 'metrics:read', 'goals:read'] });
+  expect(full).toMatchObject({ ok: true, data: { sections: { gamification: g } } });
+  const limited = await runTool(app.deps, mcpCtx, 'progress_summary', { sections: ['gamification'] }, { channel: 'mcp', scopes: ['nutrition:read'] });
+  expect((limited as Extract<ToolResult, { ok: true }>).data.sections).not.toHaveProperty('gamification');
+  expect(JSON.stringify(limited)).toContain("Section 'gamification' omitted");
+  const defaults = await runTool(app.deps, mcpCtx, 'progress_summary', {}, { channel: 'mcp', scopes: ['nutrition:read', 'training:read', 'metrics:read', 'goals:read', 'profile:read'] });
+  expect((defaults as Extract<ToolResult, { ok: true }>).data.sections).toHaveProperty('gamification');
+
+  // Derived on read: the public schema still has exactly 33 base tables.
+  const tables = await pool.query<{ n: number }>("SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'");
+  expect(tables.rows[0]!.n).toBe(33);
 });

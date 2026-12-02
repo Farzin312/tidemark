@@ -30,7 +30,7 @@ function Region({ muscle, sets, max, selected, onSelect, children }: RegionProps
   };
   return (
     <g
-      className="muscle hover:!transform-none focus-visible:!transform-none hover:brightness-110"
+      className="muscle hover:!transform-none focus-visible:!transform-none motion-reduce:transition-none"
       role="button"
       tabIndex={0}
       aria-pressed={on}
@@ -38,12 +38,8 @@ function Region({ muscle, sets, max, selected, onSelect, children }: RegionProps
       data-on={on}
       fill={heat(n, max)}
       stroke={on ? 'var(--ink)' : n > 0 ? 'color-mix(in oklab, var(--accent) 68%, var(--ink))' : 'var(--line-strong)'}
-      strokeWidth={on ? 1.8 : 1}
+      strokeWidth={on ? 2 : 1}
       strokeDasharray={n > 0 || on ? undefined : '2.5 2.5'}
-      style={{
-        transition: 'fill 220ms var(--ease-out), stroke 160ms ease-out, filter 180ms ease-out',
-        filter: on ? 'drop-shadow(0 0 6px color-mix(in oklab, var(--accent) 45%, transparent))' : undefined,
-      }}
       onClick={toggle}
       onKeyDown={onKey}
     >

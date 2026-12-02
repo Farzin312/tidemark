@@ -1,69 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
   <defs>
-    <!-- Precision radial studio lighting on obsidian-graphite tile -->
-    <radialGradient id="tm-tile-bg" cx="35%" cy="18%" r="88%" fx="35%" fy="18%">
-      <stop offset="0%" stop-color="#282420"/>
-      <stop offset="50%" stop-color="#171614"/>
-      <stop offset="100%" stop-color="#100F0D"/>
-    </radialGradient>
-    <linearGradient id="tm-tile-sheen" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.055"/>
-      <stop offset="42%" stop-color="#FFFFFF" stop-opacity="0"/>
-      <stop offset="100%" stop-color="#000000" stop-opacity="0.26"/>
-    </linearGradient>
-    <!-- Crisp subtle inner chamfer highlight -->
-    <linearGradient id="tm-chamfer" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.14"/>
-      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.06"/>
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.02"/>
-    </linearGradient>
-    <!-- Warm bone-ivory architectural fill -->
-    <linearGradient id="tm-ivory" x1="256" y1="112" x2="256" y2="404" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FCFBF7"/>
-      <stop offset="58%" stop-color="#F5F1E8"/>
-      <stop offset="100%" stop-color="#E6E0D3"/>
-    </linearGradient>
-    <!-- Signature vermilion-terracotta high-water accent -->
-    <linearGradient id="tm-terracotta" x1="100" y1="330" x2="412" y2="120" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#C84A2E"/>
-      <stop offset="52%" stop-color="#DF5B3D"/>
-      <stop offset="100%" stop-color="#EE6C4D"/>
-    </linearGradient>
-    <!-- Clean negative-space channel where the rising tide crosses the T stem -->
-    <mask id="tm-stem-cutout">
-      <rect width="512" height="512" fill="white"/>
-      <path
-        d="M 88 334 C 166 334, 206 266, 286 254 C 344 245, 378 232, 424 204"
-        stroke="black"
-        stroke-width="62"
-        stroke-linecap="round"
-        fill="none"
-      />
-    </mask>
+    <clipPath id="tile"><rect width="512" height="512" rx="116"/></clipPath>
   </defs>
-
-  <!-- Precision-beveled obsidian-graphite squircle tile -->
-  <rect width="512" height="512" rx="116" fill="url(#tm-tile-bg)"/>
-  <rect width="512" height="512" rx="116" fill="url(#tm-tile-sheen)"/>
-  <rect x="2" y="2" width="508" height="508" rx="114" stroke="url(#tm-chamfer)" stroke-width="2.5"/>
-
-  <!-- Architectural bone-ivory "T" (crossbar + monolithic stem with precision tidal cutout) -->
-  <g fill="url(#tm-ivory)" mask="url(#tm-stem-cutout)">
-    <!-- Primary horizontal datum beam -->
-    <rect x="100" y="114" width="234" height="56" rx="10"/>
-    <!-- Central monolithic vertical pillar -->
-    <rect x="223" y="148" width="66" height="252" rx="10"/>
+  <!-- Flat harbour-teal tile -->
+  <rect width="512" height="512" rx="116" fill="#0D7A6F"/>
+  <g clip-path="url(#tile)">
+    <!-- Far swell -->
+    <path d="M-64 330 q64 -40 128 0 t128 0 t128 0 t128 0 t128 0 V512 H-64 Z" fill="#0A6258"/>
+    <!-- High-water gauge: the coral tick is the mark the tide has reached -->
+    <rect x="40" y="246" width="30" height="10" rx="5" fill="#F7FAFA" fill-opacity="0.5"/>
+    <rect x="40" y="286" width="30" height="10" rx="5" fill="#F7FAFA" fill-opacity="0.5"/>
+    <rect x="40" y="326" width="56" height="14" rx="7" fill="#FB714E"/>
+    <!-- Tide, the coastal otter -->
+    <g transform="translate(256 256) scale(1) translate(-256 -256)">
+      <g transform="translate(-110 -30) scale(3.05)"><g><path d="M91,135 C91,125 98,120 107,120 L133,120 C142,120 149,125 149,135 C147,156 143,164 143,180 C143,190 136,194 129,194 L111,194 C104,194 97,190 97,180 C97,164 93,156 91,135 Z" fill="#8E5B3A"></path><path d="M105,121 L135,121 C140,140 136,168 130,187 L110,187 C104,168 100,140 105,121 Z" fill="#F7E8D0"></path></g><g><path d="M74,62 C70,50 78,42 88,45 C94,47 97,53 96,60 Z" fill="#6F4329"></path><path d="M79,59 C77,52 81,48 87,50 C90,52 91,55 90,59 Z" fill="#FF8D6B" fill-opacity="0.85"></path><g transform="translate(240 0) scale(-1 1)"><path d="M74,62 C70,50 78,42 88,45 C94,47 97,53 96,60 Z" fill="#6F4329"></path><path d="M79,59 C77,52 81,48 87,50 C90,52 91,55 90,59 Z" fill="#FF8D6B" fill-opacity="0.85"></path></g><path d="M75,86 C75,57 95,42 120,42 C145,42 165,57 165,86 C165,108 147,119 120,119 C93,119 75,108 75,86 Z" fill="#8E5B3A"></path><path d="M165,86 C165,108 147,119 120,119 C142,114 157,103 160,80 C163,82 165,84 165,86 Z" fill="#6F4329"></path><path d="M82,74 C86,56 102,46 120,46 C106,52 96,62 91,77 Z" fill="#AD7750"></path><path d="M92,100 C92,89 104,84.5 120,84.5 C136,84.5 148,89 148,100 C148,111 136,116.5 120,116.5 C104,116.5 92,111 92,100 Z" fill="#F7E8D0"></path><path d="M148,100 C148,111 136,116.5 120,116.5 C133,113.5 142,108 144,97 C147,98 148,99 148,100 Z" fill="#E4CCA5"></path><path d="M96,99 L71,94 M96,103 L69,104 M97,107 L73,115" stroke="#C39468" stroke-width="1.7" stroke-linecap="round" fill="none"></path><g transform="translate(240 0) scale(-1 1)"><path d="M96,99 L71,94 M96,103 L69,104 M97,107 L73,115" stroke="#C39468" stroke-width="1.7" stroke-linecap="round" fill="none"></path></g><g><ellipse cx="103.5" cy="80" rx="5.4" ry="6.8" fill="#1E1411"></ellipse><g transform="translate(240 0) scale(-1 1)"><ellipse cx="103.5" cy="80" rx="5.4" ry="6.8" fill="#1E1411"></ellipse></g><ellipse cx="101.6" cy="77.4" rx="1.9" ry="2.2" fill="#FFFFFF"></ellipse><ellipse cx="134.6" cy="77.4" rx="1.9" ry="2.2" fill="#FFFFFF"></ellipse></g><path d="M111.5,88 Q120,83.5 128.5,88 Q128.5,94.5 120,97.5 Q111.5,94.5 111.5,88 Z" fill="#1E1411"></path><path d="M115.5,88.4 q4.5,-2 8,-0.4" fill="none" stroke="#FFFFFF" stroke-opacity="0.4" stroke-width="1.5" stroke-linecap="round"></path><path d="M120,97.5 V101 M120,101 Q115.5,107.5 109,103.5 M120,101 Q124.5,107.5 131,103.5" fill="none" stroke="#1E1411" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"></path><g><g><polygon points="160,66 186,56 182,68 167,73" fill="#B53D1E"></polygon><polygon points="160,70 181,80 174,87 162,77" fill="#E4572E"></polygon><polygon points="157,63 166,65 165,75 156,73" fill="#B53D1E"></polygon></g><path d="M77,74 Q120,55 163,74 L161.5,62.5 Q120,43.5 78.5,62.5 Z" fill="#E4572E"></path><path d="M81,63.5 Q120,45.5 159,63.5" fill="none" stroke="#FF8D6B" stroke-width="2.2" stroke-linecap="round"></path></g></g></g>
+    </g>
+    <!-- High-water crest -->
+    <path d="M-32 384 q64 -46 128 0 t128 0 t128 0 t128 0 t128 0 V512 H-32 Z" fill="#2DD4BF"/>
+    <path d="M-96 440 q64 -40 128 0 t128 0 t128 0 t128 0 t128 0 V512 H-96 Z" fill="#F7FAFA"/>
   </g>
-
-  <!-- Vermilion-terracotta High-Water Mark cap (aligned with right edge of datum bar) -->
-  <rect x="354" y="114" width="58" height="56" rx="10" fill="url(#tm-terracotta)"/>
-
-  <!-- Sweeping rising tidal crest ribbon crossing through the stem channel toward the high-water mark -->
-  <path
-    d="M 104 330 C 178 330, 212 264, 290 252 C 342 244, 376 232, 408 208"
-    stroke="url(#tm-terracotta)"
-    stroke-width="34"
-    stroke-linecap="round"
-    fill="none"
-  />
 </svg>

@@ -306,7 +306,60 @@ export interface GoalWriteResult {
   comparison: Record<string, unknown> | null;
 }
 
-export async function createGoal(tx: UserTx, ctx: ActorContext, config: AppConfig, now: Date, input: GoalCreateInput, opts: { toolInvocationId?: string | null; tdeeKcal?: number | null } = {}): Promise<GoalWriteResult> {
+export interface GoalPreviewResult {
+  action: 'propose' | 'approve' | 'reject';
+  proposal_id?: string;
+  kind: GoalKind;
+  effective_from: string;
+  rationale: string | null;
+  safety_notes: string[];
+  comparison: Record<string, unknown>;
+}
+
+function buildGoalPreviewRow(kind: GoalKind, values: z.infer<typeof GoalValuesInput>, effectiveFrom: string, rationale: string | null): GoalRow {
+  const targetJson: Record<string, unknown> = {};
+  if (kind === 'body_measurement') {
+    targetJson.metric = values.measurement_metric ?? '';
+    targetJson.target_value = values.target_value ?? null;
+    targetJson.unit = values.unit ?? null;
+  }
+  const numStr = (v: number | null | undefined) => (v === null || v === undefined ? null : String(v));
+  return {
+    id: '00000000-0000-0000-0000-000000000000',
+    kind,
+    status: 'proposed',
+    effective_from: effectiveFrom,
+    effective_to: null,
+    target_weight_kg: numStr(values.target_weight_kg),
+    target_rate_kg_per_week: numStr(values.target_rate_kg_per_week),
+    energy_kcal: values.energy_kcal === null || values.energy_kcal === undefined ? null : String(Math.round(values.energy_kcal)),
+    protein_g: numStr(values.protein_g),
+    carbohydrate_g: numStr(values.carbohydrate_g),
+    fat_g: numStr(values.fat_g),
+    fiber_g: numStr(values.fiber_g),
+    sessions_per_week: values.sessions_per_week ?? null,
+    target_json: targetJson,
+    rationale,
+    proposed_by: 'mcp_client',
+    decided_at: null,
+    created_at: new Date(),
+    supersedes_goal_id: null,
+  };
+}
+
+async function findActiveMatch(tx: UserTx, kind: GoalKind, metric = ''): Promise<GoalRow | undefined> {
+  const rows = await loadGoalRows(tx, `status = 'active' AND kind = $2 AND coalesce(target_json->>'metric', '') = $3`, [kind, metric]);
+  return rows[0];
+}
+
+/** Dry-run preview for a new or updated goal (zero DB mutation; enforces the 800 kcal hard floor). */
+export async function previewGoalChange(
+  tx: UserTx,
+  _config: AppConfig,
+  now: Date,
+  input: GoalCreateInput,
+  opts: { tdeeKcal?: number | null } = {},
+): Promise<GoalPreviewResult> {
   assertEnergyFloor(input.energy_kcal);
   validateKindPayload(input.kind, input);
   const profile = await getProfileInfo(tx);
@@ -314,9 +367,70 @@ export async function createGoal(tx: UserTx, ctx: ActorContext, config: AppConfi
   const effectiveFrom = input.effective_from ?? (input.mode === 'propose' ? addDays(today, 1) : today);
   const facts = await progressFacts(tx, today, profile.weekStart);
   const notes = safetyNotes(input, facts.latestWeightKg);
-  // Only the user can activate directly; agent/MCP writes always become proposals (Tier 3).
-  const mode = ctx.actor === 'user' ? input.mode : 'propose';
-  const current = (await loadGoalRows(tx, `status = 'active' AND kind = $2`, [input.kind]))[0];
+  const metric = input.kind === 'body_measurement' ? (input.measurement_metric ?? '') : '';
+  const current = await findActiveMatch(tx, input.kind, metric);
+  const previewRow = buildGoalPreviewRow(input.kind, input, effectiveFrom, input.rationale ?? null);
+  return {
+    action: 'propose',
+    kind: input.kind,
+    effective_from: effectiveFrom,
+    rationale: input.rationale ?? null,
+    safety_notes: notes,
+    comparison: comparisonFor(previewRow, current, opts.tdeeKcal ?? null),
+  };
+}
+
+/** Dry-run preview for approving or rejecting an existing pending goal proposal (`status = 'proposed'`). */
+export async function previewGoalDecision(
+  tx: UserTx,
+  _config: AppConfig,
+  now: Date,
+  goalId: string,
+  decision: 'approve' | 'reject',
+  opts: { tdeeKcal?: number | null } = {},
+): Promise<GoalPreviewResult> {
+  const rows = await tx.query<GoalRow>(`SELECT ${GOAL_COLS} FROM goals WHERE id = $1 AND user_id = $2`, [goalId, tx.userId]);
+  const g = rows.rows[0];
+  if (!g) throw Errors.notFound('Goal');
+  if (g.status !== 'proposed') throw new AppError('STATE_MISMATCH', `Goal is ${g.status}, not proposed`, 409);
+  const energyKcal = toNum(g.energy_kcal);
+  if (decision === 'approve') assertEnergyFloor(energyKcal);
+  const profile = await getProfileInfo(tx);
+  const today = todayFor(profile, now);
+  const facts = await progressFacts(tx, today, profile.weekStart);
+  const notes = safetyNotes({ energy_kcal: energyKcal, target_rate_kg_per_week: toNum(g.target_rate_kg_per_week) }, facts.latestWeightKg);
+  const metric = (g.target_json.metric as string | undefined) ?? '';
+  const current = await findActiveMatch(tx, g.kind, metric);
+  return {
+    action: decision,
+    proposal_id: g.id,
+    kind: g.kind,
+    effective_from: g.effective_from,
+    rationale: g.rationale,
+    safety_notes: notes,
+    comparison: comparisonFor(g, current, opts.tdeeKcal ?? null),
+  };
+}
+
+export async function createGoal(
+  tx: UserTx,
+  ctx: ActorContext,
+  config: AppConfig,
+  now: Date,
+  input: GoalCreateInput,
+  opts: { toolInvocationId?: string | null; tdeeKcal?: number | null; allowConfirmedActivate?: boolean } = {},
+): Promise<GoalWriteResult> {
+  assertEnergyFloor(input.energy_kcal);
+  validateKindPayload(input.kind, input);
+  const profile = await getProfileInfo(tx);
+  const today = todayFor(profile, now);
+  const effectiveFrom = input.effective_from ?? (input.mode === 'propose' ? addDays(today, 1) : today);
+  const facts = await progressFacts(tx, today, profile.weekStart);
+  const notes = safetyNotes(input, facts.latestWeightKg);
+  // Only the user (or an explicitly confirmed MCP two-call confirmation) can activate directly; unconfirmed assistant writes stay proposals.
+  const mode = ctx.actor === 'user' || opts.allowConfirmedActivate ? input.mode : 'propose';
+  const metric = input.kind === 'body_measurement' ? (input.measurement_metric ?? '') : '';
+  const current = await findActiveMatch(tx, input.kind, metric);
   // Always insert as 'proposed' first: the active-goal exclusion constraint is checked per statement, so the current goal
   // must be superseded (in activate()) before this row turns active.
   const id = await insertGoal(tx, ctx, input.kind, input, effectiveFrom, 'proposed', input.rationale ?? null, {
@@ -324,11 +438,21 @@ export async function createGoal(tx: UserTx, ctx: ActorContext, config: AppConfi
     toolInvocationId: opts.toolInvocationId ?? null,
   });
   const row = (await loadGoalRows(tx, `id = $2`, [id]))[0]!;
+  const comparison = comparisonFor(row, current, opts.tdeeKcal ?? null);
   if (mode === 'activate') {
     await activate(tx, row);
-    await audit(tx, ctx, { action: 'goal.activated', entityType: 'goal', entityId: id, metadata: { kind: input.kind, effective_from: effectiveFrom } });
+    await audit(tx, ctx, {
+      action: 'goal.activated',
+      entityType: 'goal',
+      entityId: id,
+      metadata: {
+        kind: input.kind,
+        effective_from: effectiveFrom,
+        ...(opts.allowConfirmedActivate && ctx.actor !== 'user' ? { confirmed_via: 'mcp_second_call' } : {}),
+      },
+    });
     const fresh = (await loadGoalRows(tx, `id = $2`, [id]))[0]!;
-    return { goal: toGoalDto(fresh, facts), status: 'active', approve_url: null, safety_notes: notes, comparison: null };
+    return { goal: toGoalDto(fresh, facts), status: 'active', approve_url: null, safety_notes: notes, comparison };
   }
   const url = goalApproveUrl(config, id);
   await insertNotification(tx, {
@@ -342,11 +466,19 @@ export async function createGoal(tx: UserTx, ctx: ActorContext, config: AppConfi
     dedupeKey: `goal-proposal:${id}`,
   });
   await audit(tx, ctx, { action: 'goal.proposed', entityType: 'goal', entityId: id, metadata: { kind: input.kind, effective_from: effectiveFrom } });
-  return { goal: toGoalDto(row, facts), status: 'proposed', approve_url: url, safety_notes: notes, comparison: comparisonFor(row, current, opts.tdeeKcal ?? null) };
+  return { goal: toGoalDto(row, facts), status: 'proposed', approve_url: url, safety_notes: notes, comparison };
 }
 
-export async function decideGoal(tx: UserTx, ctx: ActorContext, goalId: string, input: GoalDecisionInput): Promise<GoalDto> {
-  if (ctx.actor !== 'user') throw Errors.forbidden('Only the account owner can decide goal proposals inside Tidemark');
+export async function decideGoal(
+  tx: UserTx,
+  ctx: ActorContext,
+  goalId: string,
+  input: GoalDecisionInput,
+  opts: { allowConfirmedDecision?: boolean } = {},
+): Promise<GoalDto> {
+  if (ctx.actor !== 'user' && !opts.allowConfirmedDecision) {
+    throw Errors.forbidden('Only the account owner can decide goal proposals inside Tidemark');
+  }
   const rows = await tx.query<GoalRow>(`SELECT ${GOAL_COLS} FROM goals WHERE id = $1 AND user_id = $2 FOR UPDATE`, [goalId, tx.userId]);
   const g = rows.rows[0];
   if (!g) throw Errors.notFound('Goal');
@@ -366,7 +498,15 @@ export async function decideGoal(tx: UserTx, ctx: ActorContext, goalId: string, 
     `UPDATE tool_invocations SET status = $3 WHERE user_id = $1 AND id = (SELECT proposal_tool_invocation_id FROM goals WHERE id = $2) AND status = 'proposal_created'`,
     [tx.userId, goalId, input.decision === 'approve' ? 'committed' : 'rejected'],
   );
-  await audit(tx, ctx, { action: input.decision === 'approve' ? 'goal.activated' : 'goal.rejected', entityType: 'goal', entityId: goalId, metadata: { kind: g.kind } });
+  await audit(tx, ctx, {
+    action: input.decision === 'approve' ? 'goal.activated' : 'goal.rejected',
+    entityType: 'goal',
+    entityId: goalId,
+    metadata: {
+      kind: g.kind,
+      ...(opts.allowConfirmedDecision && ctx.actor !== 'user' ? { confirmed_via: 'mcp_second_call' } : {}),
+    },
+  });
   const fresh = (await loadGoalRows(tx, `id = $2`, [goalId]))[0]!;
   return toGoalDto(fresh);
 }

@@ -1,17 +1,23 @@
 /**
- * Cadence's own icon and motif set. 24 px grid, 1.5 px monoline strokes with round joins, and one
- * accent-filled shape per glyph (terracotta / cobalt / amber). Geometry is built from arcs and straight
- * runs so the set reads as one architectural family next to Geist.
+ * Tidemark's own icon and motif set. 24 px grid, 1.5 px monoline strokes with round joins, and one
+ * accent-filled shape per glyph. Geometry is built from arcs and straight runs so the set reads as one
+ * architectural family next to Geist. Every fill is a solid colour.
  *
- * The set is static art: nothing loops. `active` deepens the soft accent fill (0.2 → 0.35, 180 ms) to mark
- * the selected destination.
+ * The `terracotta` tone name is kept for older call sites; it resolves to the theme accent (Tide's harbour
+ * teal). `coral` is the warm brand tone.
+ *
+ * The set is static art, with one exception: `IconLiveBars`, the three-bar equaliser that marks a live
+ * session (still under reduced motion). `active` deepens the soft accent fill (0.2 → 0.35, 180 ms) to mark the
+ * selected destination.
  */
-import { useId, type ComponentType, type ReactNode, type SVGProps } from 'react';
+import type { ComponentType, ReactNode, SVGProps } from 'react';
 
-export type IconTone = 'terracotta' | 'cobalt' | 'amber' | 'gold' | 'ok' | 'ink';
+export type IconTone = 'terracotta' | 'accent' | 'coral' | 'cobalt' | 'amber' | 'gold' | 'ok' | 'ink';
 
 const TONE: Record<IconTone, string> = {
   terracotta: 'var(--accent)',
+  accent: 'var(--accent)',
+  coral: 'var(--coral)',
   cobalt: 'var(--cobalt)',
   amber: 'var(--amber)',
   gold: 'var(--gold)',
@@ -63,10 +69,13 @@ function Base({ size = 20, tone = 'terracotta', strokeWidth = 1.5, active = fals
 
 // ─────────────────────────────────────────────────────────────── brand
 
-/** The Tidemark emblem: a monolithic architectural "T" crowned by a vermilion high-water datum mark and crossed by a rising tidal crest. */
-export function CadenceMark({ size = 22, className, title }: { size?: number; /** @deprecated ignored */ live?: boolean; className?: string; title?: string }) {
-  const rawId = useId();
-  const maskId = `tm-mark-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+/**
+ * The Tidemark emblem: Tide's head (two ears, one broad skull) rising out of the water, with the high-water
+ * crest drawn across it and, below, the datum tick the tide has reached. Three flat pieces: the head in
+ * `currentColor`, the crest in the accent, the tick in coral. Eyes, nose and the channel around the crest
+ * are cut in `--bg`, so place the mark on the page canvas.
+ */
+export function TidemarkMark({ size = 22, className, title }: { size?: number; className?: string; title?: string }) {
   return (
     <svg
       width={size}
@@ -79,29 +88,25 @@ export function CadenceMark({ size = 22, className, title }: { size?: number; /*
       aria-hidden={title ? undefined : true}
       focusable="false"
     >
-      <defs>
-        <mask id={maskId}>
-          <rect width="24" height="24" fill="white" />
-          <path d="M2 17.1C6.2 17.1 8.5 13.1 13.3 12.4 16.7 11.9 18.8 11.1 21.8 9.4" stroke="black" strokeWidth={3.8} strokeLinecap="round" fill="none" />
-        </mask>
-      </defs>
-      {/* Monolithic architectural T (crossbar + stem with negative-space tidal channel) */}
-      <g fill="currentColor" mask={`url(#${maskId})`}>
-        <rect x="2.6" y="3.3" width="13.4" height="3.2" rx="0.7" />
-        <rect x="10.0" y="5.4" width="3.9" height="15.3" rx="0.7" />
-      </g>
-      {/* High-water datum mark */}
-      <rect x="17.5" y="3.3" width="3.9" height="3.2" rx="0.7" fill="var(--accent)" />
-      {/* Rising tidal crest */}
-      <path
-        d="M3 16.8C7.2 16.8 9.2 13 13.8 12.3 16.8 11.8 18.8 11.1 20.8 9.7"
-        stroke="var(--accent)"
-        strokeWidth={2.2}
-        strokeLinecap="round"
-        fill="none"
-      />
+      {/* Ears, then the broad skull */}
+      <path d="M6.3 8.3a2.3 2.3 0 1 1 2.2-3.2M17.7 8.3a2.3 2.3 0 1 0-2.2-3.2" fill="currentColor" stroke="currentColor" strokeWidth={1} strokeLinejoin="round" />
+      <path d="M4.2 17V11.5a7.8 7.2 0 0 1 15.6 0V17Z" fill="currentColor" />
+      {/* Eyes and nose: negative space */}
+      <ellipse cx="9" cy="11" rx="1.15" ry="1.5" fill="var(--bg)" />
+      <ellipse cx="15" cy="11" rx="1.15" ry="1.5" fill="var(--bg)" />
+      <path d="M10.7 13.3h2.6L12 14.9Z" fill="var(--bg)" stroke="var(--bg)" strokeWidth={0.7} strokeLinejoin="round" />
+      {/* High-water crest: a clear channel, then the wave */}
+      <path d="M1.6 18c1.75-1.8 3.45-1.8 5.2 0s3.45 1.8 5.2 0 3.45-1.8 5.2 0 3.45 1.8 5.2 0" stroke="var(--bg)" strokeWidth={5} strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M2 18c1.7-1.75 3.3-1.75 5 0s3.3 1.75 5 0 3.3-1.75 5 0 3.3 1.75 5 0" stroke="var(--accent)" strokeWidth={2.3} strokeLinecap="round" strokeLinejoin="round" />
+      {/* Datum tick: the mark the tide has reached */}
+      <path d="M8 22h8" stroke="var(--coral)" strokeWidth={2} strokeLinecap="round" />
     </svg>
   );
+}
+
+/** @deprecated Use `TidemarkMark`. Kept so older imports keep compiling; `live` is accepted and ignored. */
+export function CadenceMark({ size = 22, className, title }: { size?: number; /** @deprecated ignored */ live?: boolean; className?: string; title?: string }) {
+  return <TidemarkMark size={size} className={className} title={title} />;
 }
 
 // ─────────────────────────────────────────────────────────────── navigation
@@ -512,6 +517,124 @@ export function IconPlates(p: IconProps) {
       <circle cx="12" cy="12" r="8.6" {...SOFT} />
       <circle cx="12" cy="12" r="5" />
       <circle cx="12" cy="12" r="1.6" {...SOLID} />
+    </Base>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────── semantic minis
+
+/** Energy and fuel: a faceted flame over a base rule. */
+export function IconFuelFlame(p: IconProps) {
+  return (
+    <Base {...p}>
+      <path d="M12.4 2.8l4 5.2 1.7 5.1-2.3 4.6H8.2l-2.3-4.6 1.9-3.9 2 1.7.8-4.7Z" {...SOFT} />
+      <path d="M12.1 11.2l2.3 3.5-.9 3H10.5l-.9-3Z" {...SOLID} />
+      <path d="M6.5 21h11" />
+    </Base>
+  );
+}
+
+/** Strength: a loaded bar with hex-cut plates. */
+export function IconBarbell(p: IconProps) {
+  return (
+    <Base {...p}>
+      <path d="M1.8 12h2M9 12h6M20.2 12h2" />
+      <path d="M5.8 6.2h2.4l.9 1.5v8.6l-.9 1.5H5.8l-.9-1.5V7.7Z" {...SOLID} />
+      <path d="M15.8 6.2h2.4l.9 1.5v8.6l-.9 1.5h-2.4l-.9-1.5V7.7Z" {...SOLID} />
+      <path d="M3.3 9.2v5.6M20.7 9.2v5.6" />
+    </Base>
+  );
+}
+
+/** Body weight and trend: a scale whose readout is a wave. */
+export function IconScaleWave(p: IconProps) {
+  return (
+    <Base {...p}>
+      <rect x="3.4" y="4" width="17.2" height="16" rx="3.8" {...SOFT} />
+      <path d="M8.2 8.4h7.6" />
+      <path d="M6.8 14.2c1.3-1.5 2.6-1.5 3.9 0s2.6 1.5 3.9 0 2.6-1.5 3.9 0" {...LINE} strokeWidth={2} />
+    </Base>
+  );
+}
+
+/** Hydration: a drop carrying a tide line. */
+export function IconHydrationDrop(p: IconProps) {
+  return (
+    <Base tone="cobalt" {...p}>
+      <path d="M12 2.8c3.2 3.8 6 7 6 10.6a6 6 0 0 1-12 0c0-3.6 2.8-6.8 6-10.6Z" {...SOFT} />
+      <path d="M8.4 14.2c1.2-1.4 2.4-1.4 3.6 0s2.4 1.4 3.6 0" {...LINE} strokeWidth={2} />
+    </Base>
+  );
+}
+
+/**
+ * Live session: a three-bar equaliser. The bars rise and fall out of step (`tide-wave-bar`); under reduced
+ * motion they hold three different heights, so the glyph still reads as "live".
+ */
+export function IconLiveBars({ size = 20, tone = 'coral', title, className, style, strokeWidth: _strokeWidth, active: _active, live: _live, ...rest }: IconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      className={`ci${className ? ` ${className}` : ''}`}
+      style={{ ['--ci' as string]: TONE[tone], ...style }}
+      role={title ? 'img' : undefined}
+      aria-label={title}
+      aria-hidden={title ? undefined : true}
+      focusable="false"
+      {...rest}
+    >
+      <g fill="var(--ci)">
+        <rect className="tide-wave-bar" x="4" y="4" width="4.2" height="16" rx="1.4" />
+        <rect className="tide-wave-bar" x="9.9" y="4" width="4.2" height="16" rx="1.4" />
+        <rect className="tide-wave-bar" x="15.8" y="4" width="4.2" height="16" rx="1.4" />
+      </g>
+    </svg>
+  );
+}
+
+/** Achievements: a trophy cup set on a crest. */
+export function IconTrophyCrest(p: IconProps) {
+  return (
+    <Base tone="gold" {...p}>
+      <path d="M7.2 3.6h9.6v5.2a4.8 4.8 0 0 1-9.6 0Z" {...SOFT} />
+      <path d="M7.2 5.4H4.6v1.4a2.9 2.9 0 0 0 2.9 2.9M16.8 5.4h2.6v1.4a2.9 2.9 0 0 1-2.9 2.9M12 13.6v3.2" />
+      <path d="M7.8 20.6l1.3-3.8h5.8l1.3 3.8Z" {...SOLID} />
+      <path d="M12 5.6l.8 1.7 1.7.3-1.25 1.3.3 1.8L12 9.9l-1.55.8.3-1.8L9.5 7.6l1.7-.3Z" {...SOLID} />
+    </Base>
+  );
+}
+
+/** Logged by hand: a pointing hand tapping a field. */
+export function IconManualHand(p: IconProps) {
+  return (
+    <Base {...p}>
+      <path d="M9.2 11.6V5.4a1.6 1.6 0 0 1 3.2 0v5.2l4.5.9a2.4 2.4 0 0 1 1.9 2.7l-.6 3.7a2.8 2.8 0 0 1-2.8 2.3h-3.7a3.6 3.6 0 0 1-2.9-1.5l-3.3-4.5a1.5 1.5 0 0 1 2.2-2Z" {...SOFT} />
+      <path d="M5.4 4.6L4 3.2M9.2 2.8V1.2M3.4 8.4H1.8" {...LINE} />
+    </Base>
+  );
+}
+
+/** Written through a connected app (MCP): a plug meeting its socket. */
+export function IconMcpPlug(p: IconProps) {
+  return (
+    <Base tone="cobalt" {...p}>
+      <path d="M8.2 3v4.2M15.8 3v4.2" />
+      <path d="M5.6 7.2h12.8v3.6a6.4 6.4 0 0 1-12.8 0Z" {...SOFT} />
+      <path d="M12 17.2V21" />
+      <path d="M10 11.4l1.5 1.5 2.7-2.9" {...LINE} strokeWidth={1.8} />
+    </Base>
+  );
+}
+
+/** Done by the system (a scheduled job, a sync, a migration): a hex-nut gear. */
+export function IconSystemGear(p: IconProps) {
+  return (
+    <Base tone="ink" {...p}>
+      <path d="M12 2.6l2.3 1.8 2.9-.4 1.1 2.7 2.7 1.1-.4 2.9 1.8 2.3-1.8 2.3.4 2.9-2.7 1.1-1.1 2.7-2.9-.4-2.3 1.8-2.3-1.8-2.9.4-1.1-2.7-2.7-1.1.4-2.9L1.6 13l1.8-2.3-.4-2.9 2.7-1.1 1.1-2.7 2.9.4Z" {...SOFT} transform="translate(0 -1)" />
+      <path d="M12 8.6l3 1.7v3.4l-3 1.7-3-1.7v-3.4Z" fill="var(--accent)" stroke="var(--accent)" />
     </Base>
   );
 }

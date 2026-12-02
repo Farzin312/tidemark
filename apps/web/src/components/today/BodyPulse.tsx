@@ -9,7 +9,7 @@ import { fromKg } from '../../lib/client/training-math';
 import { energyValue, useUnits } from '../../lib/client/units';
 import { Spark } from '../charts/Spark';
 import { useCoach } from '../coach/CoachProvider';
-import { IconSpark } from '../ui/CadenceIcons';
+import { IconScaleWave, IconSpark } from '../ui/CadenceIcons';
 import { Delta, Num } from '../ui/Num';
 import { LoadError, Skeleton } from '../ui/kit';
 
@@ -20,8 +20,8 @@ const TDEE_METHOD: Record<string, string> = {
 };
 
 /**
- * Body pulse: raw weigh-ins (hollow dots) against the smoothed trend, plus the expenditure estimate.
- * Frameless — it sits on the open canvas under whatever hairline its parent draws.
+ * Body pulse: raw weigh-ins against the smoothed trend, plus the expenditure estimate. Frameless: the page
+ * decides whether it sits in a card.
  */
 export function BodyPulse({ body, progress, className }: { body: TodayDashboardDto['body'] | null; progress: ApiState<ProgressOverviewDto>; className?: string }) {
   const coach = useCoach();
@@ -47,7 +47,9 @@ export function BodyPulse({ body, progress, className }: { body: TodayDashboardD
     <div className={className}>
       <div className="grid grid-cols-[1fr_auto] items-start gap-4">
         <div className="min-w-0">
-          <p className="eyebrow">Trend weight</p>
+          <p className="eyebrow flex items-center gap-1.5">
+            <IconScaleWave size={14} tone="cobalt" strokeWidth={1.8} className="text-cobalt-ink" /> Trend weight
+          </p>
           <p className="mt-1.5 text-[32px] font-medium leading-none tracking-[-0.04em] text-ink sm:text-[38px]">
             <Num value={trendNow} decimals={1} unit={unit} estimated why="Smoothed trend (estimate)" unknownTip="Appears after your first weigh-in" className="num-display" />
           </p>
@@ -113,7 +115,7 @@ export function BodyPulse({ body, progress, className }: { body: TodayDashboardD
                 <span className="h-[2px] w-4 rounded bg-accent" aria-hidden /> Trend
               </li>
               <li className="flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full border border-ink-3" aria-hidden /> Scale
+                <span className="h-2 w-2 rotate-45 rounded-[1px] border border-ink-3" aria-hidden /> Scale
               </li>
             </ul>
           </>

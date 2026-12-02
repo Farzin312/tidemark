@@ -7,6 +7,7 @@
  * Every call is recorded in `tool_invocations`; writes are idempotent via `sync_idempotency_keys`.
  */
 import {
+  CONFIRMED_PREFERENCE_META,
   CustomExerciseInput,
   CustomFoodInput,
   ExerciseFields,
@@ -29,7 +30,7 @@ import {
   type Warning,
   type WorkoutTemplateDto,
 } from '@cadence/contracts';
-import type { UserTx } from '@cadence/db';
+import { identityRepo, type UserTx } from '@cadence/db';
 import { webUrl } from '@cadence/mcp';
 import type { ActorContext, AppDeps, InvocationInsert } from '../core';
 import {
@@ -52,14 +53,15 @@ import {
 } from '../core';
 import { AppError, Errors, toAppError } from '../errors';
 import { round, toNum } from '../util/num';
-import { addDays, weekStartOf } from '../util/time';
+import { addDays, isValidTimezone, weekStartOf } from '../util/time';
 import { getSettings } from './activity-settings-export';
-import { coachingProfileContext } from './coach-profile';
+import { coachingProfileContext, getCoachProfile } from './coach-profile';
 import { getStreaks } from './streaks';
+import { getGamificationSummary } from './gamification';
 import { deleteCardio, getCardioOverview, logCardio } from './cardio';
 import { aggregateTotals, loadMealEntries, sourceRefFromSnapshot } from './food-core';
 import { archiveCustomFood, createCustomFood, foodDetail, listCustomFoods, listFoodAliases, recentFoods, searchFoods, updateCustomFood, upsertFoodAlias } from './foods';
-import { createGoal, decideGoal, getGoalOverview } from './goals';
+import { createGoal, decideGoal, getGoalOverview, previewGoalChange, previewGoalDecision } from './goals';
 import {
   createMealFromPrepared,
   dryRun,
@@ -161,7 +163,7 @@ export async function runTool(deps: AppDeps, ctx: ActorContext, name: string, ra
       const i = input as ToolInput<'foods_search'>;
       const res = await searchFoods(deps, ctx, { q: i.query, barcode: i.barcode, preparation_state: i.preparation_state, limit: i.limit, sources: i.sources });
       const data = {
-        results: res.results.map(({ recipe_id: _r, is_owned_by_user: _o, default_portion_grams: _g, ...hit }) => hit),
+        results: res.results.map(({ recipe_id: _r, is_owned_by_user: _o, default_portion_grams: _g, history: _h, ...hit }) => hit),
         ...(res.matches ? { matches: res.matches } : {}),
         ...(res.match_quality ? { match_quality: res.match_quality } : {}),
         ...(res.external_candidates?.length ? { external_candidates: res.external_candidates } : {}),
@@ -334,9 +336,12 @@ export function proposalTitle(name: ToolName, input: Record<string, unknown>): s
     case 'body_metrics_log':
       return 'Remove a body measurement?';
     case 'goals_propose_update':
+      if (input.action === 'approve') return 'Approve and activate this goal?';
+      if (input.action === 'reject') return 'Decline this goal proposal?';
       return `Update your ${String(input.kind ?? 'goal').replace(/_/g, ' ')} goal?`;
     case 'preferences_manage':
-      if (input.action === 'set' && isConfirmedPreferenceKey(input.key)) return `Change your ${PREFERENCE_BOUNDS[input.key].label.toLowerCase()}?`;
+      if (input.action === 'update_profile') return 'Update your profile & preferences?';
+      if (input.action === 'set' && isConfirmedPreferenceKey(input.key)) return `Change your ${CONFIRMED_PREFERENCE_META[input.key].label.toLowerCase()}?`;
       return `Remember "${String(input.alias ?? '')}" as a food alias?`;
     default:
       return `Approve ${name.replace(/_/g, ' ')}?`;
@@ -436,15 +441,25 @@ function splitPreferenceKey(key: string): [string, string] {
 }
 
 function preferenceMeta(key: string): { label: string; unit: string | undefined } {
-  if (isConfirmedPreferenceKey(key)) return { label: PREFERENCE_BOUNDS[key].label, unit: PREFERENCE_BOUNDS[key].unit };
+  if (isConfirmedPreferenceKey(key)) {
+    const meta = CONFIRMED_PREFERENCE_META[key];
+    return { label: meta.label, unit: meta.unit };
+  }
   return { label: splitPreferenceKey(key)[1].replace(/_/g, ' '), unit: undefined };
 }
 
 function assertPreferenceValue(key: string, value: unknown): void {
   if (!isConfirmedPreferenceKey(key)) return;
-  const b = PREFERENCE_BOUNDS[key];
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < b.min || value > b.max) {
-    throw Errors.validation(`${key} must be a whole number of ${b.unit} between ${b.min} and ${b.max}`, 'value');
+  if (key === 'hydration.target_ml' || key === 'training.rest_timer_default_s') {
+    const b = PREFERENCE_BOUNDS[key];
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < b.min || value > b.max) {
+      throw Errors.validation(`${key} must be a whole number of ${b.unit} between ${b.min} and ${b.max}`, 'value');
+    }
+    return;
+  }
+  const res = CONFIRMED_PREFERENCE_META[key].schema.safeParse(value);
+  if (!res.success) {
+    throw Errors.validation(`${key}: ${res.error.issues[0]?.message ?? 'invalid value'}`, 'value');
   }
 }
 
@@ -456,11 +471,15 @@ export async function applyPreferenceChange(tx: UserTx, ctx: ActorContext, now: 
   assertPreferenceValue(key, value);
   const [ns, k] = splitPreferenceKey(key);
   const stored = (await getPreferenceValue<unknown>(tx, ns, k)) ?? null;
-  await tx.query(
-    `INSERT INTO preferences (user_id, namespace, key, value_json, updated_by) VALUES ($1, $2, $3, $4::jsonb, $5)
-     ON CONFLICT (user_id, namespace, key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_by = EXCLUDED.updated_by`,
-    [tx.userId, ns, k, JSON.stringify(value ?? null), ctx.actor],
-  );
+  if (value === null || value === undefined) {
+    await tx.query(`DELETE FROM preferences WHERE user_id = $1 AND namespace = $2 AND key = $3`, [tx.userId, ns, k]);
+  } else {
+    await tx.query(
+      `INSERT INTO preferences (user_id, namespace, key, value_json, updated_by) VALUES ($1, $2, $3, $4::jsonb, $5)
+       ON CONFLICT (user_id, namespace, key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_by = EXCLUDED.updated_by`,
+      [tx.userId, ns, k, JSON.stringify(value), ctx.actor],
+    );
+  }
   const { label, unit } = preferenceMeta(key);
   await audit(tx, ctx, {
     action: 'preference.update', entityType: 'preference', entityId: null,
@@ -475,6 +494,167 @@ export async function applyPreferenceChange(tx: UserTx, ctx: ActorContext, now: 
     status: 'committed', action: 'set', preferences: { [key]: value }, key, label,
     before: stored ?? PREFERENCE_DEFAULTS[key] ?? null, after: value, unit, undo,
   });
+}
+
+const PROFILE_FIELD_LABELS: Readonly<Record<string, string>> = {
+  display_name: 'Display name',
+  timezone: 'Timezone',
+  locale: 'Locale',
+  unit_system: 'Unit system',
+  body_weight_unit: 'Body weight unit',
+  load_unit: 'Load unit',
+  length_unit: 'Body measurement unit',
+  distance_unit: 'Distance unit',
+  energy_unit: 'Energy unit',
+  week_start: 'Week starts on',
+  day_boundary_minutes: 'Day ends at',
+  birth_year: 'Birth year',
+  sex_for_energy_equations: 'Sex (energy equations)',
+  height_cm: 'Height (cm)',
+  activity_level: 'Activity level',
+  onboarding_completed_at: 'Onboarding completed',
+};
+
+interface ResolvedProfileUpdate {
+  profilePatch: Record<string, unknown>;
+  prefPatch: Record<string, unknown>;
+  profileChanges: Record<string, { before: unknown; after: unknown }>;
+  preferenceChanges: Record<string, { before: unknown; after: unknown }>;
+  diff: Array<{ path: string; label: string; before: unknown; after: unknown }>;
+}
+
+async function resolveProfileUpdate(tx: UserTx, now: Date, i: ToolInput<'preferences_manage'>): Promise<ResolvedProfileUpdate> {
+  const pInput = i.profile ?? {};
+  const cInput = i.coach_profile ?? {};
+  if (typeof pInput.timezone === 'string' && !isValidTimezone(pInput.timezone)) {
+    throw Errors.validation(`Unknown IANA timezone '${pInput.timezone}'`, 'profile.timezone');
+  }
+  const current = await identityRepo.getProfile(tx);
+  if (!current) throw Errors.unauthenticated();
+  const currentFluid = (await getPreferenceValue<unknown>(tx, 'units', 'fluid_unit')) ?? null;
+  const currentCoach = await getCoachProfile(tx);
+
+  const profilePatch: Record<string, unknown> = {};
+  const prefPatch: Record<string, unknown> = {};
+  const profileFields = [
+    'display_name', 'timezone', 'locale', 'unit_system', 'body_weight_unit', 'load_unit', 'length_unit', 'distance_unit',
+    'energy_unit', 'week_start', 'day_boundary_minutes', 'birth_year', 'sex_for_energy_equations', 'height_cm', 'activity_level',
+  ] as const;
+  for (const field of profileFields) {
+    if (pInput[field] !== undefined) profilePatch[field] = pInput[field];
+  }
+  if (pInput.complete_onboarding !== undefined) {
+    profilePatch.onboarding_completed_at = pInput.complete_onboarding ? now : null;
+  }
+  // Mirror derived units when switching unit_system unless overridden in the same call.
+  const nextSystem = pInput.unit_system;
+  if ((nextSystem === 'metric' || nextSystem === 'imperial') && current.unit_system !== nextSystem) {
+    if (profilePatch.body_weight_unit === undefined) profilePatch.body_weight_unit = nextSystem === 'imperial' ? 'lb' : 'kg';
+    if (profilePatch.load_unit === undefined) profilePatch.load_unit = nextSystem === 'imperial' ? 'lb' : 'kg';
+    if (profilePatch.length_unit === undefined) profilePatch.length_unit = nextSystem === 'imperial' ? 'in' : 'cm';
+    if (profilePatch.distance_unit === undefined) profilePatch.distance_unit = nextSystem === 'imperial' ? 'mi' : 'km';
+    if (pInput.fluid_unit === undefined) prefPatch['units.fluid_unit'] = nextSystem === 'imperial' ? 'fl oz' : 'ml';
+  }
+  if (pInput.fluid_unit !== undefined) prefPatch['units.fluid_unit'] = pInput.fluid_unit;
+
+  for (const [k, v] of Object.entries(cInput)) {
+    if (v !== undefined) prefPatch[`coach_profile.${k}`] = v;
+  }
+
+  const profileChanges: Record<string, { before: unknown; after: unknown }> = {};
+  const preferenceChanges: Record<string, { before: unknown; after: unknown }> = {};
+  const diff: Array<{ path: string; label: string; before: unknown; after: unknown }> = [];
+
+  for (const [k, afterRaw] of Object.entries(profilePatch)) {
+    const rawBefore = (current as unknown as Record<string, unknown>)[k];
+    const before =
+      k === 'height_cm'
+        ? toNum(rawBefore as string | number | null)
+        : rawBefore instanceof Date
+          ? rawBefore.toISOString()
+          : (rawBefore ?? null);
+    const after = afterRaw instanceof Date ? afterRaw.toISOString() : (afterRaw ?? null);
+    const label = PROFILE_FIELD_LABELS[k] ?? k.replace(/_/g, ' ');
+    profileChanges[k] = { before, after };
+    diff.push({ path: `profile.${k}`, label, before, after });
+  }
+  for (const [flat, afterRaw] of Object.entries(prefPatch)) {
+    const before =
+      flat === 'units.fluid_unit'
+        ? currentFluid
+        : (currentCoach[flat.slice('coach_profile.'.length) as keyof typeof currentCoach] ?? null);
+    const after = afterRaw ?? null;
+    const label = CONFIRMED_PREFERENCE_META[flat as keyof typeof CONFIRMED_PREFERENCE_META]?.label ?? flat;
+    preferenceChanges[flat] = { before, after };
+    diff.push({ path: flat, label, before, after });
+  }
+  return { profilePatch, prefPatch, profileChanges, preferenceChanges, diff };
+}
+
+async function applyProfileUpdate(tx: UserTx, ctx: ActorContext, now: Date, i: ToolInput<'preferences_manage'>): Promise<Record<string, unknown>> {
+  const resolved = await resolveProfileUpdate(tx, now, i);
+  const profileKeys = Object.keys(resolved.profilePatch);
+  const updatedProfile = profileKeys.length
+    ? await identityRepo.updateProfile(tx, resolved.profilePatch as Parameters<typeof identityRepo.updateProfile>[1])
+    : (await identityRepo.getProfile(tx))!;
+  const updatedPrefs: Record<string, unknown> = {};
+  const changedPrefKeys: string[] = [];
+  for (const [flat, value] of Object.entries(resolved.prefPatch)) {
+    const [ns, k] = splitPreferenceKey(flat);
+    if (value === null || value === undefined) {
+      await tx.query(`DELETE FROM preferences WHERE user_id = $1 AND namespace = $2 AND key = $3`, [tx.userId, ns, k]);
+    } else {
+      await identityRepo.setPreference(tx, ns, k, value, ctx.actor);
+    }
+    updatedPrefs[flat] = value ?? null;
+    changedPrefKeys.push(flat);
+  }
+  if (profileKeys.length || changedPrefKeys.length) {
+    await audit(tx, ctx, {
+      action: 'settings.update',
+      entityType: 'profile',
+      entityId: null,
+      metadata: { profile_fields: profileKeys, preferences: changedPrefKeys, source: ctx.channel },
+    });
+  }
+  return {
+    status: 'committed',
+    action: 'update_profile',
+    profile: {
+      display_name: updatedProfile.display_name,
+      timezone: updatedProfile.timezone,
+      locale: updatedProfile.locale,
+      unit_system: updatedProfile.unit_system,
+      body_weight_unit: updatedProfile.body_weight_unit,
+      load_unit: updatedProfile.load_unit,
+      length_unit: updatedProfile.length_unit,
+      distance_unit: updatedProfile.distance_unit,
+      energy_unit: updatedProfile.energy_unit,
+      week_start: updatedProfile.week_start,
+      day_boundary_minutes: updatedProfile.day_boundary_minutes,
+      birth_year: updatedProfile.birth_year,
+      sex_for_energy_equations: updatedProfile.sex_for_energy_equations,
+      height_cm: toNum(updatedProfile.height_cm),
+      activity_level: updatedProfile.activity_level ?? null,
+      onboarding_completed_at: updatedProfile.onboarding_completed_at ? updatedProfile.onboarding_completed_at.toISOString() : null,
+    },
+    preferences: updatedPrefs,
+    diff: resolved.diff,
+  };
+}
+
+async function bestEffortTdeeKcal(tx: UserTx, now: Date): Promise<number | null> {
+  try {
+    const profile = await getProfileInfo(tx);
+    const weighIns = await loadWeighIns(tx);
+    if (!weighIns.length) return null;
+    const today = todayFor(profile, now);
+    const trends = weightTrends(weighIns, now, today);
+    const tdee = await computeTdee(tx, profile, now, trends, weighIns);
+    return tdee?.estimate_kcal ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** Before → after diff for an allow-listed preference write (the Tier-2 confirmation card). */
@@ -713,9 +893,38 @@ async function previewTool(deps: AppDeps, tx: UserTx, ctx: ActorContext, now: Da
       if (!m) throw Errors.notFound('Measurement');
       return { measurement_id: i.measurement_id, metric: m.metric, value_canonical: toNum(m.value_canonical), canonical_unit: m.canonical_unit, local_date: m.local_date, op: 'void' };
     }
+    case 'goals_propose_update': {
+      const i = input as ToolInput<'goals_propose_update'>;
+      const tdeeKcal = await bestEffortTdeeKcal(tx, now);
+      if (i.action === 'approve' || i.action === 'reject') {
+        const p = await previewGoalDecision(tx, deps.config, now, i.proposal_id!, i.action, { tdeeKcal });
+        return stripUndefined({ ...p });
+      }
+      const p = await previewGoalChange(tx, deps.config, now, { kind: i.kind!, effective_from: i.effective_from, rationale: i.rationale, mode: 'activate', ...i.changes! }, { tdeeKcal });
+      return stripUndefined({ ...p });
+    }
     case 'preferences_manage': {
       const i = input as ToolInput<'preferences_manage'>;
       if (i.action === 'set' && i.key) return preferencePreview(tx, i.key, i.value);
+      if (i.action === 'update_profile') {
+        const r = await resolveProfileUpdate(tx, now, i);
+        return { action: 'update_profile', diff: r.diff, profile_changes: r.profileChanges, preference_changes: r.preferenceChanges };
+      }
+      if (i.action === 'propose_alias') {
+        const food = await tx.query<{ name: string }>(
+          `SELECT name FROM foods WHERE id = $1 AND (user_id IS NULL OR user_id = $2) AND archived_at IS NULL`,
+          [i.food_id, tx.userId],
+        );
+        if (!food.rows[0]) throw Errors.notFound('Food');
+        return {
+          action: 'propose_alias',
+          alias: i.alias!,
+          food_id: i.food_id!,
+          food_name: food.rows[0].name,
+          default_grams: i.default_grams ?? null,
+          default_preparation_state: i.default_preparation_state ?? null,
+        };
+      }
       const out = await dryRun(tx, () => commitTool(deps, tx, ctx, now, name, input, opts, null));
       return { preview: out.data };
     }
@@ -1298,12 +1507,16 @@ async function commitTool(
       if (want('streaks', 'nutrition:read', 'training:read', 'metrics:read', 'goals:read')) {
         sections.streaks = await getStreaks(tx, now, profile);
       }
+      if (want('gamification', 'nutrition:read', 'training:read', 'metrics:read', 'goals:read')) {
+        sections.gamification = await getGamificationSummary(tx, now, profile);
+      }
       return { data: { range, generated_at: now.toISOString(), sections, warnings } };
     }
 
     case 'goals_get': {
       const i = input as ToolInput<'goals_get'>;
-      const g = await getGoalOverview(tx, deps.config, now);
+      const tdeeKcal = await bestEffortTdeeKcal(tx, now);
+      const g = await getGoalOverview(tx, deps.config, now, { tdeeKcal });
       const kinds = i.kinds ? new Set<string>(i.kinds) : null;
       const keep = <T extends { kind: string }>(xs: T[]) => (kinds ? xs.filter((x) => kinds.has(x.kind)) : xs);
       return {
@@ -1323,7 +1536,23 @@ async function commitTool(
             sessions_per_week: x.sessions_per_week,
             target: x.target,
           })),
-          proposals: keep(g.proposals).map((x) => ({ goal_id: x.id, kind: x.kind, effective_from: x.effective_from, energy_kcal: x.energy_kcal, rationale: x.rationale })),
+          proposals: keep(g.proposals).map((x) => ({
+            goal_id: x.id,
+            kind: x.kind,
+            effective_from: x.effective_from,
+            target_weight_kg: x.target_weight_kg,
+            target_rate_kg_per_week: x.target_rate_kg_per_week,
+            energy_kcal: x.energy_kcal,
+            protein_g: x.protein_g,
+            carbohydrate_g: x.carbohydrate_g,
+            fat_g: x.fat_g,
+            fiber_g: x.fiber_g,
+            sessions_per_week: x.sessions_per_week,
+            target: x.target,
+            rationale: x.rationale,
+            safety_notes: x.safety_notes,
+            comparison: x.comparison,
+          })),
           history: i.include_history ? keep(g.history).map((x) => ({ goal_id: x.id, kind: x.kind, status: x.status, effective_from: x.effective_from, effective_to: x.effective_to })) : undefined,
         }),
       };
@@ -1332,10 +1561,65 @@ async function commitTool(
     case 'goals_propose_update': {
       const i = input as ToolInput<'goals_propose_update'>;
       return once(async () => {
-        const r = await createGoal(tx, ctx, deps.config, now, { kind: i.kind, effective_from: i.effective_from, rationale: i.rationale, mode: 'propose', ...i.changes }, { toolInvocationId: invocationId });
+        if (i.action === 'approve' || i.action === 'reject') {
+          const allowConfirmedDecision = opts.channel === 'mcp' && typeof input.confirm_token === 'string';
+          const goal = await decideGoal(tx, ctx, i.proposal_id!, { decision: i.action }, { allowConfirmedDecision });
+          return {
+            status: 'committed',
+            data: stripUndefined({
+              status: 'committed',
+              action: i.action,
+              goal_id: goal.id,
+              proposal_id: goal.id,
+              decision: i.action,
+              goal,
+              web_url: webUrl(deps.config.publicUrl, 'goals'),
+            }),
+            affected: [{ type: 'goal', id: goal.id }],
+          };
+        }
+        const tdeeKcal = await bestEffortTdeeKcal(tx, now);
+        if (opts.channel === 'mcp' && typeof input.confirm_token === 'string') {
+          const r = await createGoal(
+            tx,
+            ctx,
+            deps.config,
+            now,
+            { kind: i.kind!, effective_from: i.effective_from, rationale: i.rationale, mode: 'activate', ...i.changes! },
+            { toolInvocationId: invocationId, tdeeKcal, allowConfirmedActivate: true },
+          );
+          return {
+            status: 'committed',
+            data: stripUndefined({
+              status: 'committed',
+              action: 'propose',
+              goal_id: r.goal.id,
+              goal: r.goal,
+              comparison: r.comparison ?? undefined,
+              safety_notes: r.safety_notes,
+              web_url: webUrl(deps.config.publicUrl, 'goals'),
+            }),
+            affected: [{ type: 'goal', id: r.goal.id }],
+          };
+        }
+        const r = await createGoal(
+          tx,
+          ctx,
+          deps.config,
+          now,
+          { kind: i.kind!, effective_from: i.effective_from, rationale: i.rationale, mode: 'propose', ...i.changes! },
+          { toolInvocationId: invocationId, tdeeKcal },
+        );
         return {
           status: 'proposal_created',
-          data: stripUndefined({ status: 'proposal_created', proposal_id: r.goal.id, approve_url: r.approve_url ?? approveUrl(deps.config, `/goals?proposal=${r.goal.id}`), comparison: r.comparison, safety_notes: r.safety_notes }),
+          data: stripUndefined({
+            status: 'proposal_created',
+            action: 'propose',
+            proposal_id: r.goal.id,
+            approve_url: r.approve_url ?? approveUrl(deps.config, `/goals?proposal=${r.goal.id}`),
+            comparison: r.comparison ?? undefined,
+            safety_notes: r.safety_notes,
+          }),
           affected: [{ type: 'goal', id: r.goal.id }],
         };
       });
@@ -1345,12 +1629,31 @@ async function commitTool(
       const i = input as ToolInput<'preferences_manage'>;
       if (i.action === 'get') {
         const s = await getSettings(tx, deps.config);
-        const prefs = i.keys?.length ? Object.fromEntries(Object.entries(s.preferences).filter(([k]) => i.keys!.includes(k))) : s.preferences;
+        const allowMetrics = scopeAllows(opts, 'metrics:read');
+        const allPrefs = Object.fromEntries(
+          Object.entries(s.preferences).filter(([k]) => allowMetrics || k !== 'coach_profile.injuries_or_notes'),
+        );
+        const prefs = i.keys?.length ? Object.fromEntries(Object.entries(allPrefs).filter(([k]) => i.keys!.includes(k))) : allPrefs;
         const p = s.profile;
         return {
           data: {
             status: 'ok',
-            profile: { timezone: p.timezone, locale: p.locale, unit_system: p.unit_system, body_weight_unit: p.body_weight_unit, load_unit: p.load_unit, energy_unit: p.energy_unit, day_boundary_minutes: p.day_boundary_minutes },
+            profile: stripUndefined({
+              display_name: p.display_name,
+              timezone: p.timezone,
+              locale: p.locale,
+              unit_system: p.unit_system,
+              body_weight_unit: p.body_weight_unit,
+              load_unit: p.load_unit,
+              length_unit: p.length_unit,
+              distance_unit: p.distance_unit,
+              energy_unit: p.energy_unit,
+              week_start: p.week_start,
+              day_boundary_minutes: p.day_boundary_minutes,
+              activity_level: p.activity_level,
+              onboarding_completed_at: p.onboarding_completed_at,
+              ...(allowMetrics ? { birth_year: p.birth_year, sex_for_energy_equations: p.sex_for_energy_equations, height_cm: p.height_cm } : {}),
+            }),
             preferences: prefs,
           },
         };
@@ -1367,10 +1670,13 @@ async function commitTool(
           },
         };
       }
+      if (i.action === 'update_profile') {
+        return once(async () => ({ data: await applyProfileUpdate(tx, ctx, now, i), affected: [{ type: 'profile', id: tx.userId }] }));
+      }
       if (i.action === 'set') {
         return once(async () => ({ data: await applyPreferenceChange(tx, ctx, now, i.key!, i.value) }));
       }
-      // propose_alias (agent: Tier 1 after an explicit "remember that…"; MCP proposals are approved via decideInvocation)
+      // propose_alias (agent: Tier 1 after an explicit "remember that…"; MCP: Tier 2 preview → user approval → confirm_token)
       return once(async () => {
         await upsertFoodAlias(tx, ctx, {
           alias: i.alias!, food_id: i.food_id!, default_grams: i.default_grams, default_preparation_state: i.default_preparation_state,

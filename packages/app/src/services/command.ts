@@ -307,13 +307,19 @@ export async function confirmCommand(deps: CommandDeps, ctx: ActorContext, input
 /** Human confirmation line for an approved pending change. */
 function confirmedMessage(toolName: ToolName, result: Record<string, unknown> | null): string {
   const r = result ?? {};
+  if (toolName === 'preferences_manage' && r.action === 'update_profile') {
+    const n = Array.isArray(r.diff) ? r.diff.length : 0;
+    return `Saved profile${n ? ` (${n} setting${n === 1 ? '' : 's'})` : ''}.`;
+  }
   if (toolName === 'preferences_manage' && typeof r.key === 'string') {
     const unit = typeof r.unit === 'string' ? ` ${r.unit}` : '';
     const label = typeof r.label === 'string' ? r.label : r.key;
-    const before = r.before === null || r.before === undefined ? '—' : `${String(r.before)}${unit}`;
-    return `Saved: ${label} ${before} → ${String(r.after)}${unit}.`;
+    const before = r.before === null || r.before === undefined ? '—' : Array.isArray(r.before) ? r.before.join(', ') : `${String(r.before)}${unit}`;
+    const after = r.after === null || r.after === undefined ? '—' : Array.isArray(r.after) ? r.after.join(', ') : `${String(r.after)}${unit}`;
+    return `Saved: ${label} ${before} → ${after}.`;
   }
   if (toolName === 'goals_propose_update' && typeof r.goal_id === 'string') {
+    if (r.decision === 'reject') return 'Goal proposal declined.';
     const kind = (r.goal as { kind?: string } | undefined)?.kind;
     return `Goal approved${kind ? `: ${kind.replace(/_/g, ' ')}` : ''}. It is now active.`;
   }

@@ -3,6 +3,7 @@
 import { ClipboardPaste, Loader2, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { api, isQueued, notifyDataChanged, runUndo, type UndoAction } from '../../lib/client/api';
+import { playSound } from '../../lib/client/sound';
 import { useUnits, displayToKg, kgToDisplay, displayToCm, cmToDisplay, type Units, type BodyWeightUnit, type LengthUnit } from '../../lib/client/units';
 import { addDays, fmtDate, fmtTrim, localDate, toNumber } from '../../lib/client/format';
 import type { QuickAction } from '../../lib/client/quicklog';
@@ -105,6 +106,7 @@ export function Backfill({ onSaved }: { onSaved?: () => void }) {
           if (res.plausibility === 'unusual_jump') jumps += 1;
         }
       }
+      playSound('log');
       notifyDataChanged();
       const days = new Set(entries.map((e) => e.row.date)).size;
       toast.push({
@@ -212,7 +214,7 @@ export function Backfill({ onSaved }: { onSaved?: () => void }) {
         <div className="animate-enter mt-3 rounded-xl border border-dashed border-line-strong p-3">
           <label className="block">
             <span className="label">Date, weight ({units.body_weight_unit}), waist ({units.length_unit}), body fat (%), resting HR (bpm). Use “-” to skip.</span>
-            <textarea className="input num min-h-[96px] py-2 text-[13px]" placeholder={`${addDays(today, -2)} ${fmtTrim(kgToDisplay(78.4, units.body_weight_unit), 2)} ${fmtTrim(cmToDisplay(82, units.length_unit), 1)} - 57\n${addDays(today, -1)} ${fmtTrim(kgToDisplay(78.1, units.body_weight_unit), 2)} - - 58`} value={pasteText} onChange={(e) => setPasteText(e.target.value)} />
+            <textarea className="input num min-h-[96px] py-2 text-base sm:text-[13px]" placeholder={`${addDays(today, -2)} ${fmtTrim(kgToDisplay(78.4, units.body_weight_unit), 2)} ${fmtTrim(cmToDisplay(82, units.length_unit), 1)} - 57\n${addDays(today, -1)} ${fmtTrim(kgToDisplay(78.1, units.body_weight_unit), 2)} - - 58`} value={pasteText} onChange={(e) => setPasteText(e.target.value)} />
           </label>
           <div className="mt-2 flex justify-end gap-2">
             <button type="button" className="btn btn-quiet btn-sm" onClick={() => setPasteOpen(false)}>
@@ -228,7 +230,7 @@ export function Backfill({ onSaved }: { onSaved?: () => void }) {
       {/* Mobile stacked 2×2 cards (zero horizontal scroll at 360px) */}
       <div className="mt-4 space-y-3 sm:hidden">
         {rows.map((row, i) => (
-          <div key={i} className="rounded-xl border border-line bg-surface/40 p-3">
+          <div key={i} className="card p-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 flex-1 items-center gap-2">
                 <input className="input input-sm num flex-1" type="date" max={today} aria-label={`Row ${i + 1} date`} value={row.date} onChange={(e) => setDate(i, e.target.value)} />
@@ -265,7 +267,7 @@ export function Backfill({ onSaved }: { onSaved?: () => void }) {
       </div>
 
       {/* Desktop spreadsheet table */}
-      <div className="mt-4 hidden sm:block">
+      <div className="mt-4 hidden rounded-xl border border-line bg-elevated p-3 sm:block">
         <table className="w-full border-separate border-spacing-y-1.5">
           <thead>
             <tr className="text-left text-[10.5px] font-bold uppercase tracking-[0.1em] text-ink-3">

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState, type FormEvent } from 'react';
 import { AuthFrame, AuthNotice, GoogleG, OrDivider, PasswordInput, useAuthStatus } from '../../../components/auth/AuthFrame';
+import { TideAvatar } from '../../../components/mascot/TideMascot';
 import { cx, Field, InlineError } from '../../../components/ui/kit';
 import { api, ApiError, type AuthStatusDto } from '../../../lib/client/api';
 
@@ -99,8 +100,11 @@ export function SetupClient({ initialStatus, token: linkToken, email: linkEmail 
 
   return (
     <AuthFrame env={status.env}>
-      <h2 className="display text-[28px] text-ink sm:text-[32px]">{invite ? 'Join with an invite' : 'Create owner account'}</h2>
-      <p className="mt-2 text-[14px] leading-snug text-ink-3">
+      <div className="flex items-center gap-3">
+        <TideAvatar stage="rookie" mood="encouraging" size={44} className="shrink-0" />
+        <h2 className="display min-w-0 text-[26px] leading-[1.05] text-ink sm:text-[30px]">{invite ? 'Join with an invite' : 'Create owner account'}</h2>
+      </div>
+      <p className="mt-3 text-[14px] leading-snug text-ink-3">
         {invite ? (inviteApplied ? 'Your invite is applied. Choose how you sign in.' : 'Enter the invite token shared by your administrator.') : 'The first account owns this instance.'}
       </p>
 

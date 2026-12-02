@@ -5,6 +5,7 @@ import { getProfileInfo, todayFor } from '../core';
 import { addDays, weekStartOf } from '../util/time';
 import { listActivity, unreadInboxCount } from './activity-settings-export';
 import { weekCardioTotals } from './cardio';
+import { getGamificationSummary } from './gamification';
 import { activeGoals } from './goals';
 import { getNutritionDay, remainingMacros } from './nutrition';
 import { bodySnapshot } from './progress';
@@ -33,6 +34,13 @@ export async function getToday(tx: UserTx, now: Date, date?: string): Promise<To
   const streaks = await getStreaks(tx, now, profile, date === undefined ? frequencyGoal?.sessions_per_week ?? null : undefined);
   const cardio = await weekCardioTotals(tx, weekFrom, weekTo);
   const a = active.rows[0];
+  // Gamification is always "as of now"; reuse today's goals/streaks/body trend only when this dashboard is for today.
+  const isToday = today === todayFor(profile, now);
+  const gamification = await getGamificationSummary(tx, now, profile, {
+    ratePerWeekKg: body.ratePerWeek,
+    trendKg: body.trendKg,
+    ...(isToday ? { goals, streaks } : {}),
+  });
 
   const warnings: Warning[] = [...day.warnings];
   if (!body.latest) warnings.push({ code: 'ESTIMATE_LOW_CONFIDENCE', message: 'No weigh-ins yet: body trend and TDEE are unavailable.' });
@@ -66,6 +74,7 @@ export async function getToday(tx: UserTx, now: Date, date?: string): Promise<To
     cardio: { week_count: cardio.count, week_moving_s: cardio.moving_s, week_distance_m: cardio.distance_m },
     goals,
     streaks,
+    gamification,
     inbox_unread_count: await unreadInboxCount(tx, now),
     recent_activity: await listActivity(tx, now, { limit: 8 }),
     warnings,

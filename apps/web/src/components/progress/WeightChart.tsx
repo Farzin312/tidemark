@@ -1,7 +1,7 @@
 'use client';
 
 import { Plus } from 'lucide-react';
-import { useId, useMemo, useState, type CSSProperties } from 'react';
+import { useMemo, useState, type CSSProperties } from 'react';
 import type { ProgressOverviewDto } from '../../lib/client/api';
 import { useUnits, displayToKg, kgToDisplay, weightDeltaUnit } from '../../lib/client/units';
 import { daysBetween, fmtDate, fmtTrim } from '../../lib/client/format';
@@ -19,11 +19,10 @@ const LAYERS: { key: Layer; label: string; tip: string }[] = [
 ];
 
 /**
- * Responsive weight chart: Kalman trend + confidence band + soft gradient wash + EWMA + raw weigh-ins.
- * Matches viewBox width 1:1 to measured CSS pixels so labels stay crisp and dots remain circular on phones.
+ * Responsive weight chart: Kalman trend + confidence band + flat area fill + EWMA + raw weigh-ins.
+ * Matches viewBox width 1:1 to measured CSS pixels so labels stay crisp and individual readings remain distinct on phones.
  */
 export function WeightChart({ weight, onOpenLog }: { weight: ProgressOverviewDto['weight']; onOpenLog?: () => void }) {
-  const gradId = useId();
   const [wrapRef, measuredW] = useContainerWidth<HTMLDivElement>(880);
   const [on, setOn] = useState<Record<Layer, boolean>>({ band: true, ewma: true, raw: true });
   const units = useUnits();
@@ -55,18 +54,20 @@ export function WeightChart({ weight, onOpenLog }: { weight: ProgressOverviewDto
 
   if (!model) {
     return (
-      <EmptyState
-        title="Two weigh-ins start a trend"
-        action={
-          onOpenLog ? (
-            <button type="button" className="btn btn-primary btn-sm tactile" onClick={onOpenLog}>
-              <Plus size={14} /> Log measurement
-            </button>
-          ) : undefined
-        }
-      >
-        Log your weight or backfill a few days to see the Kalman trend.
-      </EmptyState>
+      <div ref={wrapRef}>
+        <EmptyState
+          title="Two weigh-ins start a trend"
+          action={
+            onOpenLog ? (
+              <button type="button" className="btn btn-primary btn-sm tactile" onClick={onOpenLog}>
+                <Plus size={14} /> Log measurement
+              </button>
+            ) : undefined
+          }
+        >
+          Log your weight or backfill a few days to see the Kalman trend.
+        </EmptyState>
+      </div>
     );
   }
 
@@ -91,9 +92,9 @@ export function WeightChart({ weight, onOpenLog }: { weight: ProgressOverviewDto
   const rate = weight.rate_per_week;
 
   return (
-    <div>
+    <div ref={wrapRef}>
       <div className="mb-3 space-y-4">
-        <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+        <dl className="grid grid-cols-2 gap-3 rounded-xl bg-surface p-3 @4xl/progress:grid-cols-4">
           <div>
             <dt className="eyebrow !text-[10px]">Trend now</dt>
             <dd className="mt-1 text-[20px] font-semibold leading-none text-ink sm:text-[22px]">
@@ -143,7 +144,7 @@ export function WeightChart({ weight, onOpenLog }: { weight: ProgressOverviewDto
         </div>
       </div>
 
-      <div ref={wrapRef} className="w-full">
+      <div className="w-full">
         <ScrubChart
           width={W}
           height={H}
@@ -185,12 +186,6 @@ export function WeightChart({ weight, onOpenLog }: { weight: ProgressOverviewDto
             const ax = at ? x(at.date) : 0;
             return (
               <>
-                <defs>
-                  <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.16" />
-                    <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
-                  </linearGradient>
-                </defs>
                 {ticks.map((t) => (
                   <g key={t}>
                     <line x1={pad.l} x2={W - pad.r} y1={tickY(t)} y2={tickY(t)} stroke="var(--line)" strokeWidth={1} strokeDasharray="2 6" />
@@ -208,7 +203,7 @@ export function WeightChart({ weight, onOpenLog }: { weight: ProgressOverviewDto
                     </text>
                   ) : null;
                 })}
-                <path d={trendArea} fill={`url(#${gradId})`} />
+                <path d={trendArea} fill="var(--accent)" fillOpacity={0.10} />
                 {on.band && upper.length === trend.length && lower.length === trend.length ? <path d={bandPath(upper, lower)} fill="var(--accent)" opacity={0.12} /> : null}
                 {on.ewma && ewmaPts.length > 1 ? <path d={linePath(ewmaPts)} fill="none" stroke="var(--cobalt)" strokeWidth={1.6} strokeDasharray="5 5" strokeLinecap="round" /> : null}
                 <path
@@ -234,18 +229,15 @@ export function WeightChart({ weight, onOpenLog }: { weight: ProgressOverviewDto
                           <line x1={ox - 4} y1={oy + 4} x2={ox + 4} y2={oy - 4} />
                         </g>
                       ) : (
-                        <g key={o.measured_at}>
-                          {hot ? <circle cx={ox} cy={oy} r={7.5} fill="var(--ink)" opacity={0.14} /> : null}
-                          <circle cx={ox} cy={oy} r={compact ? 2.8 : 3.3} fill="var(--bg)" stroke={hot ? 'var(--ink)' : 'var(--ink-2)'} strokeWidth={1.5} />
-                        </g>
+                        <rect key={o.measured_at} x={ox - 3} y={oy - 3} width={6} height={6} rx={1}
+                          fill={hot ? 'var(--ink)' : 'var(--elevated)'} stroke="var(--ink-2)" strokeWidth={1.5} />
                       );
                     })
                   : null}
                 {at ? (
                   <g>
                     <line x1={ax} x2={ax} y1={pad.t} y2={H - pad.b} stroke="var(--ink)" strokeWidth={1} opacity={0.35} />
-                    <circle cx={ax} cy={y(at.value)} r={10} fill="var(--accent)" opacity={0.2} />
-                    <circle cx={ax} cy={y(at.value)} r={4.8} fill="var(--accent)" stroke="var(--bg)" strokeWidth={2} />
+                    <rect x={ax - 4} y={y(at.value) - 4} width={8} height={8} rx={1} fill="var(--accent)" stroke="var(--bg)" strokeWidth={2} />
                   </g>
                 ) : null}
               </>
@@ -262,7 +254,7 @@ function Swatch({ kind }: { kind: Layer }) {
     <svg width={18} height={10} viewBox="0 0 18 10" aria-hidden>
       {kind === 'band' ? <rect x={0} y={1} width={18} height={8} rx={2} fill="var(--accent)" opacity={0.3} /> : null}
       {kind === 'ewma' ? <line x1={1} x2={17} y1={5} y2={5} stroke="var(--cobalt)" strokeWidth={2} strokeDasharray="4 3" strokeLinecap="round" /> : null}
-      {kind === 'raw' ? <circle cx={9} cy={5} r={3.2} fill="none" stroke="currentColor" strokeWidth={1.6} /> : null}
+      {kind === 'raw' ? <rect x={6} y={2} width={6} height={6} rx={1} fill="none" stroke="currentColor" strokeWidth={1.6} /> : null}
     </svg>
   );
 }

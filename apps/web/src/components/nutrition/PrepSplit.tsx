@@ -6,6 +6,7 @@ import type { MealSlot, RecipeDto } from '@cadence/contracts';
 import { api, notifyDataChanged, type MealInput } from '../../lib/client/api';
 import { addDays, fmtDate, SLOT_LABEL, toNumber, weekdayShort } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
+import { playSound } from '../../lib/client/sound';
 import { useUnits } from '../../lib/client/units';
 import { TotalNum, Num } from '../ui/Num';
 import { cx, EmptyState, InlineError, LoadError, Segmented, Skeleton } from '../ui/kit';
@@ -55,6 +56,7 @@ export function PrepSplit({ startDate, onCommitted }: { startDate: string; onCom
     setError(null);
     try {
       await api.meals.bulk(meals);
+      playSound('log');
       setDone(meals.length);
       notifyDataChanged();
       onCommitted?.(meals.length);
@@ -68,13 +70,13 @@ export function PrepSplit({ startDate, onCommitted }: { startDate: string; onCom
   if (recipes.initial) return <Skeleton className="h-28 w-full" />;
   if (recipes.error && !recipes.data) return <LoadError error={recipes.error} what="your recipes" onRetry={recipes.reload} compact />;
   if (!recipes.data || recipes.data.length === 0 || !recipe) {
-    return <EmptyState title="No recipes yet">Create one with Recipe, then split it across days here.</EmptyState>;
+    return <EmptyState title="No recipes yet">Create one under Recipes &amp; Shortcuts, then split it across days here.</EmptyState>;
   }
   if (done !== null) {
     return (
-      <div className="animate-enter flex items-center gap-2.5 rounded-2xl border border-line bg-surface px-4 py-3.5">
-        <span className="grid h-7 w-7 place-items-center rounded-full bg-ok text-bg">
-          <Check size={15} strokeWidth={3} />
+      <div className="animate-enter flex items-center gap-3 rounded-2xl border border-line bg-surface px-4 py-3.5">
+        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-ok/35 bg-ok-soft text-ok">
+          <Check size={16} strokeWidth={2.75} aria-hidden />
         </span>
         <p className="text-[14px] font-semibold text-ink">
           {recipe.name} added to <span className="num">{done}</span> day{done === 1 ? '' : 's'}
@@ -96,15 +98,15 @@ export function PrepSplit({ startDate, onCommitted }: { startDate: string; onCom
         </select>
       </label>
 
-      <div className="panel-sunk grid grid-cols-2 gap-x-4 gap-y-2 px-4 py-3 text-[13px] sm:grid-cols-4">
+      <div className="panel-sunk grid grid-cols-2 gap-x-4 gap-y-2.5 px-4 py-3.5 text-[13px] sm:grid-cols-4">
         <Stat label="Raw" value={<Num value={recipe.total_raw_weight_g} unit="g" />} />
         <Stat label="Cooked" value={<Num value={recipe.total_cooked_weight_g} unit="g" unknownTip="No cooked weight measured" />} />
         <Stat label="Loss" value={<Num value={recipe.moisture_loss_pct} decimals={1} unit="%" unknownTip="Needs a cooked weight" />} />
         <Stat label="Serving" value={<Num value={recipe.serving_grams} unit="g" unknownTip="No gram weight per serving" />} />
         <Stat label={units.energy_unit} value={<TotalNum totals={recipe.per_serving} code="energy_kcal" />} />
-        <Stat label="Protein" value={<TotalNum totals={recipe.per_serving} code="protein_g" unit="g" />} />
-        <Stat label="Carbs" value={<TotalNum totals={recipe.per_serving} code="carbohydrate_g" unit="g" />} />
-        <Stat label="Fat" value={<TotalNum totals={recipe.per_serving} code="fat_g" unit="g" />} />
+        <Stat label="Protein" labelTone="text-accent-ink" value={<TotalNum totals={recipe.per_serving} code="protein_g" unit="g" />} />
+        <Stat label="Carbs" labelTone="text-coral-ink" value={<TotalNum totals={recipe.per_serving} code="carbohydrate_g" unit="g" />} />
+        <Stat label="Fat" labelTone="text-gold-ink" value={<TotalNum totals={recipe.per_serving} code="fat_g" unit="g" />} />
       </div>
 
       <div>
@@ -126,7 +128,9 @@ export function PrepSplit({ startDate, onCommitted }: { startDate: string; onCom
                 aria-label={fmtDate(d)}
                 className={cx(
                   'min-h-[52px] min-w-0 rounded-xl border px-1 py-1.5 text-center transition-colors duration-150',
-                  on ? 'border-accent bg-accent text-on-accent' : 'border-line text-ink-2 hover:border-ink-3',
+                  on
+                    ? 'border-accent bg-accent text-on-accent shadow-[0_2px_0_var(--accent-lip)]'
+                    : 'border-line bg-elevated text-ink-2 hover:border-line-strong hover:text-ink',
                 )}
               >
                 <span className={cx('block text-[10px] font-semibold uppercase tracking-[0.08em]', on ? 'text-on-accent' : 'text-ink-3')}>{weekdayShort(d)}</span>
@@ -140,7 +144,7 @@ export function PrepSplit({ startDate, onCommitted }: { startDate: string; onCom
       <div className="flex flex-wrap items-end gap-4">
         <div>
           <span className="label">Slot</span>
-          <Segmented label="Meal slot" value={slot} onChange={setSlot} options={SLOTS.map((s) => ({ value: s, label: SLOT_LABEL[s] ?? s }))} size="sm" />
+          <Segmented label="Meal slot" value={slot} onChange={setSlot} tone="accent" options={SLOTS.map((s) => ({ value: s, label: SLOT_LABEL[s] ?? s }))} size="sm" />
         </div>
         <label>
           <span className="label">Servings each</span>
@@ -155,7 +159,7 @@ export function PrepSplit({ startDate, onCommitted }: { startDate: string; onCom
             <span className="num">{leftover}</span> left
           </span>
         ) : (
-          <span className="font-semibold text-attn">
+          <span className="font-semibold text-gold-ink">
             <span className="num">{Math.abs(leftover)}</span> over one batch
           </span>
         )}
@@ -170,10 +174,10 @@ export function PrepSplit({ startDate, onCommitted }: { startDate: string; onCom
   );
 }
 
-function Stat({ label, value }: { label: string; value: React.ReactNode }) {
+function Stat({ label, value, labelTone }: { label: string; value: React.ReactNode; labelTone?: string }) {
   return (
     <div>
-      <p className="eyebrow !text-[10px]">{label}</p>
+      <p className={cx('eyebrow !text-[10px]', labelTone)}>{label}</p>
       <p className="mt-0.5 text-[15px] font-semibold text-ink">{value}</p>
     </div>
   );

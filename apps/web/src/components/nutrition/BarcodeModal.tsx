@@ -6,11 +6,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MealSlot } from '@cadence/contracts';
 import { api, isQueued, notifyDataChanged, type FoodSearchResult, type VisionLabel } from '../../lib/client/api';
 import { fmt, fmtDate, SLOT_LABEL, slotForHour, toNumber } from '../../lib/client/format';
+import { playSound } from '../../lib/client/sound';
+import { energyValue, useUnits } from '../../lib/client/units';
 import { AttachButton, useVisionRun, usePhotoAttachment, VisionGateNotice, VisionResultCard, VisionSummary } from '../coach/VisionAttach';
 import { IconSpark } from '../ui/CadenceIcons';
 import { Num } from '../ui/Num';
 import { cx, Field, InlineError, SectionHead, Segmented, Sheet, ViewTabs } from '../ui/kit';
 import { useToast } from '../ui/Toast';
+import { preferredGrams } from './FoodSearch';
 import { SourceChip } from './StagingList';
 
 interface DetectedCode {
@@ -132,8 +135,8 @@ function PhotoTab({ kind, date, slot, onClose }: { kind: 'meal' | 'label'; date:
             <img src={photo.url} alt="Selected photo" className="absolute inset-0 h-full w-full object-contain" />
             {working ? (
               <span className="absolute inset-0 grid place-items-center bg-bg/55" role="status">
-                <span className="flex items-center gap-2 rounded-full bg-elevated px-3 py-1.5 text-[12.5px] font-semibold text-ink">
-                  <Loader2 size={14} className="animate-spin" aria-hidden /> {copy.working}
+                <span className="flex items-center gap-2 rounded-xl border border-line bg-elevated px-3.5 py-2 text-[12.5px] font-semibold text-ink">
+                  <Loader2 size={14} className="animate-spin text-accent-ink" aria-hidden /> {copy.working}
                 </span>
               </span>
             ) : null}
@@ -161,7 +164,7 @@ function PhotoTab({ kind, date, slot, onClose }: { kind: 'meal' | 'label'; date:
         ) : null}
       </div>
       {attachment.refusal ? (
-        <p role="alert" className="text-[12px] text-attn">
+        <p role="alert" className="text-[12px] text-gold-ink">
           {attachment.refusal}
         </p>
       ) : null}
@@ -177,7 +180,7 @@ function PhotoTab({ kind, date, slot, onClose }: { kind: 'meal' | 'label'; date:
           <Field label="Note · optional" className="min-w-[180px] flex-1">
             <input className="input" value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} placeholder={copy.note} disabled={working} />
           </Field>
-          <button type="submit" className="btn btn-primary tactile" disabled={working}>
+          <button type="submit" className="btn btn-primary" disabled={working}>
             {working ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <IconSpark size={15} tone="ink" />} {copy.action}
           </button>
         </form>
@@ -220,12 +223,12 @@ function BarcodeTab({ date, slot }: { date: string; slot?: MealSlot }) {
     setLookup({ status: 'loading', code: value });
     setShowForm(false);
     try {
-      const foods = await api.foods.search({ barcode: value });
+      const foods = await api.foods.search({ barcode: value, ...(slot ? { meal_slot: slot } : {}) });
       setLookup(foods.length > 0 ? { status: 'found', code: value, foods } : { status: 'missing', code: value });
     } catch (error) {
       setLookup({ status: 'error', code: value, error });
     }
-  }, []);
+  }, [slot]);
 
   const onDetected = useCallback(
     (value: string) => {
@@ -276,7 +279,7 @@ function BarcodeTab({ date, slot }: { date: string; slot?: MealSlot }) {
           </button>
         </section>
       ) : lookup.status === 'missing' ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-line-strong pl-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line border-l-[3px] border-l-accent bg-surface/65 p-3.5">
           <p className="text-[13.5px] font-semibold text-ink">
             No match for <span className="num">{lookup.code}</span>
           </p>
@@ -380,8 +383,8 @@ function Scanner({ active, onDetected }: { active: boolean; onDetected: (code: s
         {on ? (
           <>
             <video ref={videoRef} className="absolute inset-0 h-full w-full object-cover" muted playsInline />
-            <span className="pointer-events-none absolute inset-x-[12%] top-1/2 h-[2px] -translate-y-1/2 bg-accent shadow-[0_0_14px_2px_var(--accent)]" aria-hidden />
-            <span className="pointer-events-none absolute inset-[14%] rounded-xl border-2 border-bg/70" aria-hidden />
+            <span className="pointer-events-none absolute inset-x-[12%] top-1/2 h-[2px] -translate-y-1/2 bg-coral" aria-hidden />
+            <span className="pointer-events-none absolute inset-[14%] rounded-xl border-2 border-bg/80" aria-hidden />
           </>
         ) : (
           <div className="px-6 text-center">
@@ -395,7 +398,7 @@ function Scanner({ active, onDetected }: { active: boolean; onDetected: (code: s
           {on ? <CameraOff size={14} aria-hidden /> : <Camera size={14} aria-hidden />} {on ? 'Stop camera' : 'Start camera'}
         </button>
         {notice ? (
-          <p role="alert" className="min-w-0 flex-1 text-[12px] leading-snug text-attn">
+          <p role="alert" className="min-w-0 flex-1 text-[12px] leading-snug text-gold-ink">
             {notice}
           </p>
         ) : null}
@@ -406,7 +409,8 @@ function Scanner({ active, onDetected }: { active: boolean; onDetected: (code: s
 
 function FoundFood({ food, date, slot: defaultSlot }: { food: FoodSearchResult; date: string; slot?: MealSlot }) {
   const toast = useToast();
-  const [grams, setGrams] = useState<number | null>(food.default_portion ? Math.round(food.default_portion.gram_weight) : 100);
+  const units = useUnits();
+  const [grams, setGrams] = useState<number | null>(() => preferredGrams(food));
   const [slot, setSlot] = useState<MealSlot>(() => defaultSlot ?? slotForHour(new Date().getHours()));
   const [busy, setBusy] = useState(false);
   const scale = (v: number | null) => (v === null || grams === null ? null : (v * grams) / 100);
@@ -416,6 +420,7 @@ function FoundFood({ food, date, slot: defaultSlot }: { food: FoodSearchResult; 
     setBusy(true);
     try {
       const res = await api.meals.create({ logged_date: date, meal_slot: slot, items: [{ food_id: food.food_id, quantity: grams, unit: 'g' }] });
+      playSound('log');
       if (isQueued(res)) toast.push({ title: 'Queued', detail: 'Syncs when online', tone: 'attn' });
       else {
         notifyDataChanged();
@@ -439,17 +444,17 @@ function FoundFood({ food, date, slot: defaultSlot }: { food: FoodSearchResult; 
         {food.untrusted_text ? <span className="chip chip-attn" data-tip="Name and brand from a community database" data-tip-align="right">community</span> : null}
       </div>
       <p className="mt-1.5 flex flex-wrap gap-x-3 text-[12.5px] text-ink-2">
-        <span>
-          <Num value={scale(food.per_100g.energy_kcal)} unit="kcal" />
+        <span className="font-semibold text-ink">
+          <Num value={energyValue(scale(food.per_100g.energy_kcal), units)} unit={units.energy_unit} />
         </span>
         <span>
-          P <Num value={scale(food.per_100g.protein_g)} decimals={1} />
+          <span className="font-semibold text-accent-ink">P</span> <Num value={scale(food.per_100g.protein_g)} decimals={1} />
         </span>
         <span>
-          C <Num value={scale(food.per_100g.carbohydrate_g)} decimals={1} />
+          <span className="font-semibold text-coral-ink">C</span> <Num value={scale(food.per_100g.carbohydrate_g)} decimals={1} />
         </span>
         <span>
-          F <Num value={scale(food.per_100g.fat_g)} decimals={1} />
+          <span className="font-semibold text-gold-ink">F</span> <Num value={scale(food.per_100g.fat_g)} decimals={1} />
         </span>
         <span className="text-ink-3">
           for <span className="num">{grams ?? '—'}</span> g
@@ -531,6 +536,7 @@ function LabelForm({ barcode, date, slot, initial }: { barcode: string; date: st
         per_100g,
         ...(serving && serving > 0 ? { serving: { label: 'serving', gram_weight: serving } } : {}),
       });
+      playSound('log');
       notifyDataChanged();
       toast.push({ title: `“${food.name}” saved`, detail: `${filled} of ${LABEL_FIELDS.length} label values`, tone: 'ok' });
       setSaved({
@@ -587,6 +593,7 @@ function LabelForm({ barcode, date, slot, initial }: { barcode: string; date: st
             label="Label basis"
             value={basis}
             onChange={setBasis}
+            tone="accent"
             options={[
               { value: 'per_100g', label: 'Per 100 g' },
               { value: 'per_serving', label: 'Per serving' },
@@ -601,7 +608,7 @@ function LabelForm({ barcode, date, slot, initial }: { barcode: string; date: st
           </span>
         </label>
       </div>
-      {basis === 'per_serving' && factor === null ? <p className="mt-1.5 text-[11.5px] text-attn">Enter the serving size in grams.</p> : null}
+      {basis === 'per_serving' && factor === null ? <p className="mt-1.5 text-[11.5px] text-gold-ink">Enter the serving size in grams.</p> : null}
 
       <p className="mt-4 text-[12px] text-ink-3">Enter values from the label (leave blank if unlisted).</p>
       <div className="mt-2 grid grid-cols-1 gap-x-6 gap-y-2.5 sm:grid-cols-2">
@@ -624,7 +631,7 @@ function LabelForm({ barcode, date, slot, initial }: { barcode: string; date: st
       </div>
 
       {check && check.atwaterKcal !== null && check.energyKcal !== null ? (
-        <p className={cx('mt-3 text-[12px] leading-snug', check.infoBadge || check.zeroDenominatorMismatch ? 'text-attn' : 'text-ink-3')}>
+        <p className={cx('mt-3 text-[12px] leading-snug', check.infoBadge || check.zeroDenominatorMismatch ? 'text-gold-ink' : 'text-ink-3')}>
           Atwater check: <span className="num">{fmt(check.atwaterKcal)}</span> vs <span className="num">{fmt(check.energyKcal)}</span> kcal
           {check.energy_discrepancy_pct !== null ? (
             <>

@@ -317,3 +317,56 @@ describe('idempotent meal writes', () => {
     expect(await counts(user)).toEqual({ entries: 2, items: 2, revisions: 2, keys: 1 });
   });
 });
+
+describe('external import and personal history ranking', () => {
+  it('imports a chosen USDA catalogue food idempotently (cached by FDC id) and audits it', async () => {
+    const user = await account();
+    const { rows } = await pool.query<{ food_id: string; external_id: string }>(
+      `SELECT s.food_id, s.external_id FROM food_sources s JOIN foods f ON f.id = s.food_id
+        WHERE s.source_type LIKE 'usda_%' AND f.name = $1 LIMIT 1`, [CHICKEN],
+    );
+    const seeded = rows[0]!;
+    const before = await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM foods');
+    const imported = await api.importExternalFood(user, { source: 'usda', external_id: seeded.external_id });
+    expect(imported).toMatchObject({ id: seeded.food_id, name: CHICKEN });
+    expect((await api.importExternalFood(user, { source: 'usda', external_id: seeded.external_id })).id).toBe(seeded.food_id);
+    expect((await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM foods')).rows[0]!.n).toBe(before.rows[0]!.n);
+    const audit = await pool.query<{ action: string; entity_id: string }>(
+      "SELECT action, entity_id FROM audit_events WHERE user_id = $1 AND action = 'food.imported'", [user],
+    );
+    expect(audit.rows).toEqual([
+      { action: 'food.imported', entity_id: seeded.food_id },
+      { action: 'food.imported', entity_id: seeded.food_id },
+    ]);
+    // Uncached ids need a configured source (offline instance here); malformed input is rejected.
+    await expect(api.importExternalFood(user, { source: 'usda', external_id: '999999999' })).rejects.toMatchObject({ status: 422 });
+    await expect(api.importExternalFood(user, { source: 'open_food_facts', external_id: '0000000000000' })).rejects.toMatchObject({ status: 422 });
+    await expect(Promise.resolve().then(() => api.importExternalFood(user, { source: 'myfitnesspal', external_id: '1' }))).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('boosts the food the user actually logs, attaches usual grams, and ignores deleted history', async () => {
+    const user = await account();
+    const alpha = await api.createFood(user, { name: 'Fixture skyr alpha', preparation_state: 'as_packaged', per_100g: { energy_kcal: 60, protein_g: 11 } });
+    const beta = await api.createFood(user, { name: 'Fixture skyr betaa', preparation_state: 'as_packaged', per_100g: { energy_kcal: 62, protein_g: 11 } });
+    const baseline = await api.searchFoods(user, { q: 'fixture skyr' });
+    const ids = baseline.results.map((r) => r.food_id);
+    expect(ids).toEqual(expect.arrayContaining([alpha.id, beta.id]));
+    expect(baseline.results.find((r) => r.food_id === beta.id)).not.toHaveProperty('history');
+    // Without history the tie falls to the stable id order; log the *other* one so the boost must reorder.
+    const later = ids.indexOf(alpha.id) < ids.indexOf(beta.id) ? beta : alpha;
+    for (const [i, grams] of [150, 200, 200].entries()) {
+      await api.createMeal(user, { logged_date: today, meal_slot: 'breakfast', items: [{ food_id: later.id, quantity: grams, unit: 'g' }] }, `hist-${i}-${randomUUID()}`);
+    }
+    const deleted = await api.createMeal(user, { logged_date: today, meal_slot: 'snack', items: [{ food_id: later === alpha ? beta.id : alpha.id, quantity: 100, unit: 'g' }] });
+    await api.deleteMeal(user, deleted.entry.id, { expected_revision: String(deleted.entry.revision_number) });
+
+    const boosted = await api.searchFoods(user, { q: 'fixture skyr', meal_slot: 'breakfast' });
+    expect(boosted.results[0]).toMatchObject({ food_id: later.id, history: { use_count: 3, last_grams: 200, typical_grams: 200 } });
+    const other = boosted.results.find((r) => r.food_id !== later.id && (r.food_id === alpha.id || r.food_id === beta.id));
+    expect(other).not.toHaveProperty('history');
+    expect(boosted.results[0]!.match.score).toBeGreaterThan(other!.match.score);
+    // Typos still find it, and recent foods carry the same history metadata.
+    expect((await api.searchFoods(user, { q: 'fixtur skyr' })).results.map((r) => r.food_id)).toContain(later.id);
+    expect((await api.recentFoods(user, { meal_slot: 'breakfast' })).results[0]).toMatchObject({ food_id: later.id, history: { use_count: 3 } });
+  });
+});

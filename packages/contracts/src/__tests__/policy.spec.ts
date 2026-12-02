@@ -213,6 +213,12 @@ describe('tool catalogue', () => {
     expect(requiredScopesFor('preferences_manage', { action: 'get' }).allOf).toEqual(['profile:read']);
     expect(requiredScopesFor('preferences_manage', { action: 'propose_alias' }).allOf).toEqual(['nutrition:write']);
     expect(requiredScopesFor('progress_summary', {}).anyOf).toEqual(['nutrition:read', 'metrics:read', 'training:read', 'goals:read', 'profile:read']);
+    const progress = parseToolInput('progress_summary', { sections: ['gamification', 'streaks'] });
+    expect(progress.success).toBe(true);
+    const defaults = parseToolInput('progress_summary', {});
+    expect(defaults.success && defaults.data.sections).toContain('gamification');
+    expect(parseToolInput('progress_summary', { sections: ['gamification', 'gamification'] }).success).toBe(false);
+    expect(parseToolInput('progress_summary', { sections: ['badges'] }).success).toBe(false);
     expect(requiredScopesFor('meals_commit_log', {}).allOf).toEqual(['nutrition:write']);
   });
 });
@@ -247,10 +253,30 @@ describe('base tiers', () => {
     const sets = parsed('workout_log_sets', VALID.workout_log_sets);
     expect(TOOLS.workout_log_sets.baseTier(sets, mcp, f)).toBe(1);
     expect(TOOLS.workout_log_sets.baseTier(sets, mcp, { ...f, targetSessionCompleted: true })).toBe(2);
-    expect(TOOLS.goals_propose_update.baseTier(parsed('goals_propose_update', VALID.goals_propose_update), mcp, f)).toBe(3);
+    // MCP: two-call confirm activates a goal; in-app agent goal proposals stay Tier 3 (approved inline).
+    const goalPropose = parsed('goals_propose_update', VALID.goals_propose_update);
+    expect(TOOLS.goals_propose_update.baseTier(goalPropose, mcp, f)).toBe(2);
+    expect(TOOLS.goals_propose_update.baseTier(goalPropose, agent, f)).toBe(3);
+    for (const action of ['approve', 'reject'] as const) {
+      const decide = parsed('goals_propose_update', { action, proposal_id: U1, idempotency_key: IDEM });
+      expect(TOOLS.goals_propose_update.baseTier(decide, mcp, f), action).toBe(2);
+      expect(TOOLS.goals_propose_update.baseTier(decide, agent, f), action).toBe(2);
+    }
+    // propose_alias: MCP previews and saves with confirm_token (Tier 2); the in-app agent saves after "remember that…" (Tier 1).
     const alias = parsed('preferences_manage', { action: 'propose_alias', alias: 'my rice', food_id: U1, idempotency_key: IDEM });
-    expect(TOOLS.preferences_manage.baseTier(alias, mcp, f)).toBe(3);
+    expect(TOOLS.preferences_manage.baseTier(alias, mcp, f)).toBe(2);
     expect(TOOLS.preferences_manage.baseTier(alias, agent, f)).toBe(1);
+    expect(effectiveTier(TOOLS.preferences_manage, alias, mcp, f)).toBe(2);
+    expect(parseToolInput('preferences_manage', { action: 'propose_alias', alias: 'my rice', food_id: U1, idempotency_key: IDEM, confirm_token: CF }).success).toBe(true);
+    expect(parseToolInput('preferences_manage', { action: 'get', confirm_token: CF }).success).toBe(false);
+    // Deletes stay Tier 3 and are never downgraded, even with every B-02 guard satisfied.
+    const allGuards = { ...f, sameRunSelfCorrection: true, autoExecuteTier1: true };
+    const deleteEntry = parsed('meals_revise', { meal_entry_id: U1, expected_revision: 1, changes: [{ op: 'delete_entry' }] });
+    const deleteCardio = parsed('cardio_log', { op: 'delete', cardio_activity_id: U1 });
+    for (const ch of [mcp, agent]) {
+      expect(effectiveTier(TOOLS.meals_revise, deleteEntry, ch, allGuards)).toBe(3);
+      expect(effectiveTier(TOOLS.cardio_log, deleteCardio, ch, allGuards)).toBe(3);
+    }
     expect(TOOLS.cardio_log.baseTier(parsed('cardio_log', VALID.cardio_log), mcp, f)).toBe(1);
     expect(TOOLS.cardio_log.baseTier(parsed('cardio_log', { op: 'update', cardio_activity_id: U1 }), mcp, f)).toBe(2);
     expect(TOOLS.cardio_log.baseTier(parsed('cardio_log', { op: 'delete', cardio_activity_id: U1 }), mcp, f)).toBe(3);
@@ -264,9 +290,90 @@ describe('preferences_manage allow-list, bounds and tiers', () => {
   const set = (key: string, value: unknown) => parseToolInput('preferences_manage', { action: 'set', key, value, idempotency_key: IDEM });
 
   it('keeps agent.*, notifications.*, security and unit keys UI-only', () => {
-    for (const key of ['agent.auto_execute_tier1', 'notifications.daily_digest', 'security.mfa_required', 'units.fluid_unit', 'ui.units', 'training.rest_timer_s']) {
+    for (const key of [
+      'agent.auto_execute_tier1', 'notifications.daily_digest', 'security.mfa_required', 'ui.units', 'ui.sound_effects', 'ui.mascot_enabled', 'training.rest_timer_s',
+    ]) {
       expect(set(key, true).success, key).toBe(false);
     }
+  });
+
+  it.each([
+    ['units.fluid_unit', 'ml', true],
+    ['units.fluid_unit', 'fl oz', true],
+    ['units.fluid_unit', 'oz', false],
+    ['units.fluid_unit', true, false],
+    ['coach_profile.goal_focus', 'lean_bulk', true],
+    ['coach_profile.goal_focus', null, true],
+    ['coach_profile.goal_focus', 'shred', false],
+    ['coach_profile.dietary_preferences', ['vegetarian', 'high protein'], true],
+    ['coach_profile.dietary_preferences', Array.from({ length: 13 }, (_, i) => `pref ${i}`), false],
+    ['coach_profile.dietary_preferences', [''], false],
+    ['coach_profile.dietary_notes', 'x'.repeat(500), true],
+    ['coach_profile.dietary_notes', 'x'.repeat(501), false],
+    ['coach_profile.training_equipment', 'home dumbbells', true],
+    ['coach_profile.training_equipment', '', false],
+    ['coach_profile.training_days_per_week', 1, true],
+    ['coach_profile.training_days_per_week', 7, true],
+    ['coach_profile.training_days_per_week', 0, false],
+    ['coach_profile.training_days_per_week', 8, false],
+    ['coach_profile.training_days_per_week', 3.5, false],
+    ['coach_profile.injuries_or_notes', 'left knee', true],
+    ['coach_profile.injuries_or_notes', 'x'.repeat(501), false],
+  ])('confirmed key %s = %j → valid %s', (key, value, ok) => {
+    expect(set(key, value).success).toBe(ok);
+  });
+
+  it('units.fluid_unit and coach_profile.* are Tier-2 confirmed on both channels with per-field scopes', () => {
+    const parsed = (key: string, value: unknown) => {
+      const r = set(key, value);
+      if (!r.success) throw new Error(JSON.stringify(r.issues));
+      return r.data;
+    };
+    const cases: Array<[string, unknown, string]> = [
+      ['units.fluid_unit', 'fl oz', 'nutrition:write'],
+      ['coach_profile.goal_focus', 'recomp', 'nutrition:write'],
+      ['coach_profile.dietary_preferences', ['vegan'], 'nutrition:write'],
+      ['coach_profile.dietary_notes', 'no dairy', 'nutrition:write'],
+      ['coach_profile.training_equipment', 'barbell', 'training:write'],
+      ['coach_profile.training_days_per_week', 4, 'training:write'],
+      ['coach_profile.injuries_or_notes', 'shoulder', 'metrics:write'],
+    ];
+    for (const [key, value, scope] of cases) {
+      for (const ch of [mcp, agent]) expect(TOOLS.preferences_manage.baseTier(parsed(key, value), ch, f), key).toBe(2);
+      expect(effectiveTier(TOOLS.preferences_manage, parsed(key, value), agent, { ...f, autoExecuteTier1: true }), key).toBe(2);
+      expect(requiredScopesFor('preferences_manage', { action: 'set', key, value }).allOf, key).toEqual([scope]);
+    }
+  });
+
+  it('update_profile is Tier 2 on every channel and needs exactly the per-field write scopes', () => {
+    const upd = (body: Record<string, unknown>) => {
+      const r = parseToolInput('preferences_manage', { action: 'update_profile', idempotency_key: IDEM, ...body });
+      if (!r.success) throw new Error(JSON.stringify(r.issues));
+      return r.data;
+    };
+    const units = upd({ profile: { unit_system: 'imperial', body_weight_unit: 'lb' } });
+    for (const ch of [mcp, agent]) expect(TOOLS.preferences_manage.baseTier(units, ch, f)).toBe(2);
+    expect(requiredScopesFor('preferences_manage', units).allOf).toEqual(['nutrition:write']);
+    expect(requiredScopesFor('preferences_manage', upd({ profile: { height_cm: 180, birth_year: 1990 } })).allOf).toEqual(['metrics:write']);
+    expect(requiredScopesFor('preferences_manage', upd({ profile: { load_unit: 'lb' } })).allOf).toEqual(['training:write']);
+    expect(requiredScopesFor('preferences_manage', upd({ coach_profile: { injuries_or_notes: 'knee' } })).allOf).toEqual(['metrics:write']);
+    expect(
+      requiredScopesFor('preferences_manage', upd({ profile: { timezone: 'Europe/London', sex_for_energy_equations: 'female' }, coach_profile: { training_days_per_week: 3 } })).allOf,
+    ).toEqual(['nutrition:write', 'training:write', 'metrics:write']);
+    expect(requiredScopesFor('preferences_manage', { action: 'get' }).allOf).toEqual(['profile:read']);
+    // Bounds and the at-least-one-field rule.
+    for (const bad of [
+      { profile: {} },
+      { profile: { height_cm: 49 } },
+      { profile: { height_cm: 273 } },
+      { profile: { birth_year: 1899 } },
+      { profile: { day_boundary_minutes: 361 } },
+      { coach_profile: { training_days_per_week: 8 } },
+      { profile: { unit_system: 'imperial' }, extra: true },
+    ]) {
+      expect(parseToolInput('preferences_manage', { action: 'update_profile', idempotency_key: IDEM, ...bad }).success, JSON.stringify(bad)).toBe(false);
+    }
+    expect(parseToolInput('preferences_manage', { action: 'update_profile', profile: { unit_system: 'metric' } }).success).toBe(false); // idempotency_key
   });
 
   it.each([

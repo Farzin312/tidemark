@@ -6,16 +6,17 @@ import { api, notifyDataChanged, type ExportKind } from '../../lib/client/api';
 import { addDays, fmtRelative, localDate } from '../../lib/client/format';
 import { useOnline, useOutbox } from '../../lib/client/hooks';
 import { outbox, OUTBOX_DB } from '../../lib/client/outbox';
+import { IconCardio, IconFuel, IconScale, IconTrain, type CadenceIcon, type IconTone } from '../ui/CadenceIcons';
 import { useToast } from '../ui/Toast';
 import { cx, Field } from '../ui/kit';
 
 // ─────────────────────────────────────────────────────────────── export
 
-const KINDS: { kind: ExportKind; label: string; note: string }[] = [
-  { kind: 'meals', label: 'Meals', note: 'Items, grams & nutrients' },
-  { kind: 'workouts', label: 'Workouts', note: 'Sets, loads, RIR & e1RM' },
-  { kind: 'body', label: 'Body', note: 'Weigh-ins & measurements' },
-  { kind: 'cardio', label: 'Cardio', note: 'Distance, duration & HR' },
+const KINDS: { kind: ExportKind; label: string; note: string; icon: CadenceIcon; tone: IconTone }[] = [
+  { kind: 'meals', label: 'Meals', note: 'Items, grams & nutrients', icon: IconFuel, tone: 'accent' },
+  { kind: 'workouts', label: 'Workouts', note: 'Sets, loads, RIR & e1RM', icon: IconTrain, tone: 'coral' },
+  { kind: 'body', label: 'Body', note: 'Weigh-ins & measurements', icon: IconScale, tone: 'cobalt' },
+  { kind: 'cardio', label: 'Cardio', note: 'Distance, duration & HR', icon: IconCardio, tone: 'gold' },
 ];
 
 export function ExportPanel() {
@@ -70,10 +71,13 @@ export function ExportPanel() {
       </div>
       {bad ? <p className="mt-2 text-[12px] text-err">“From” is after “To”.</p> : null}
 
-      <ul className="mt-5 divide-y divide-line border-y border-line">
+      <ul className="mt-5 grid gap-2 sm:grid-cols-2">
         {KINDS.map((k) => (
-          <li key={k.kind} className="flex items-center justify-between gap-3 py-3">
-            <span className="min-w-0">
+          <li key={k.kind} className="flex items-center gap-3 rounded-xl border border-line bg-surface px-3.5 py-3">
+            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-line bg-elevated">
+              <k.icon size={18} tone={k.tone} />
+            </span>
+            <span className="min-w-0 flex-1">
               <span className="block text-[13.5px] font-medium text-ink">{k.label}</span>
               <span className="block text-[12px] text-ink-3">{k.note}</span>
             </span>
@@ -90,7 +94,7 @@ export function ExportPanel() {
         ))}
       </ul>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line py-4">
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
         <span className="min-w-0">
           <span className="block text-[13.5px] font-medium text-ink">Full backup</span>
           <span className="block max-w-[54ch] text-[12px] leading-snug text-ink-3">Everything as JSON: meals, workouts, body, cardio, goals, recipes. Keys and passwords excluded.</span>

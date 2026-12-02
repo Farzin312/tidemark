@@ -7,7 +7,9 @@ import { api, notifyDataChanged, type CustomFoodInput, type FoodSearchResult } f
 import { ESTIMATED_TIP, isEstimatedFood } from '../../lib/client/foods';
 import { fmt, toNumber } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
+import { playSound } from '../../lib/client/sound';
 import { macrosFor, type MacroLine } from '../../lib/client/staging';
+import { energyValue, useUnits } from '../../lib/client/units';
 import { Num } from '../ui/Num';
 import { EmptyState, Field, InlineError, LoadError, Segmented, Sheet, SkeletonRows } from '../ui/kit';
 import { useToast } from '../ui/Toast';
@@ -32,6 +34,7 @@ type FieldCode = (typeof FIELDS)[number]['code'];
  */
 export function CustomFoodsManager() {
   const toast = useToast();
+  const units = useUnits();
   const foods = useApi('foods:custom', (s) => api.foods.listCustom(s));
   const [editing, setEditing] = useState<FoodSearchResult | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -63,7 +66,7 @@ export function CustomFoodsManager() {
 
   return (
     <div>
-      <p className="py-4 text-[12.5px] leading-snug text-ink-3">Foods you added yourself — label entries and quick estimates. Fix a value once and every future log uses it.</p>
+      <p className="pb-3 text-[12.5px] leading-snug text-ink-3">Foods you added yourself — label entries and quick estimates. Fix a value once and every future log uses it.</p>
 
       {foods.initial ? (
         <SkeletonRows rows={3} />
@@ -81,7 +84,7 @@ export function CustomFoodsManager() {
             const m: MacroLine = portion ? macrosFor(food.per_100g as MacroLine, portion.gram_weight) : (food.per_100g as MacroLine);
             const armed = confirming === food.food_id;
             return (
-              <li key={food.food_id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2.5">
+              <li key={food.food_id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-3">
                 <div className="min-w-0 flex-1 basis-[220px]">
                   <p className="flex min-w-0 items-center gap-1.5">
                     <span className="truncate text-[14px] font-semibold tracking-[-0.01em] text-ink">
@@ -93,8 +96,8 @@ export function CustomFoodsManager() {
                         <span aria-hidden>~</span> Est.
                       </span>
                     ) : (
-                      <span className="chip !h-[18px] shrink-0 !px-1.5 !text-[10px]" data-tip="Your own entry">
-                        Custom
+                      <span className="chip chip-coral !h-[18px] shrink-0 !px-1.5 !text-[10px]" data-tip="Your own entry">
+                        My Food
                       </span>
                     )}
                   </p>
@@ -108,17 +111,17 @@ export function CustomFoodsManager() {
                         'per 100 g'
                       )}
                     </span>
-                    <span className="text-ink-2">
-                      <Num value={m.energy_kcal} unit="kcal" estimated={estimated && m.energy_kcal !== null} why={ESTIMATED_TIP} />
+                    <span className="font-semibold text-ink">
+                      <Num value={energyValue(m.energy_kcal, units)} unit={units.energy_unit} estimated={estimated && m.energy_kcal !== null} why={ESTIMATED_TIP} />
                     </span>
                     <span>
-                      P <Num value={m.protein_g} decimals={0} estimated={estimated && m.protein_g !== null} why={ESTIMATED_TIP} />
+                      <span className="font-semibold text-accent-ink">P</span> <Num value={m.protein_g} decimals={0} estimated={estimated && m.protein_g !== null} why={ESTIMATED_TIP} />
                     </span>
                     <span>
-                      C <Num value={m.carbohydrate_g} decimals={0} estimated={estimated && m.carbohydrate_g !== null} why={ESTIMATED_TIP} />
+                      <span className="font-semibold text-coral-ink">C</span> <Num value={m.carbohydrate_g} decimals={0} estimated={estimated && m.carbohydrate_g !== null} why={ESTIMATED_TIP} />
                     </span>
                     <span>
-                      F <Num value={m.fat_g} decimals={0} estimated={estimated && m.fat_g !== null} why={ESTIMATED_TIP} />
+                      <span className="font-semibold text-gold-ink">F</span> <Num value={m.fat_g} decimals={0} estimated={estimated && m.fat_g !== null} why={ESTIMATED_TIP} />
                     </span>
                   </p>
                 </div>
@@ -259,6 +262,7 @@ function CustomFoodEditor({ food, onClose }: { food: FoodSearchResult; onClose: 
     };
     try {
       await api.foods.update(food.food_id, patch);
+      playSound('log');
       // Refreshes this list and every other reader of the food.
       notifyDataChanged();
       toast.push({ title: `“${patch.name}” updated`, detail: 'Past diary entries stay unchanged', tone: 'ok' });
@@ -321,6 +325,7 @@ function CustomFoodEditor({ food, onClose }: { food: FoodSearchResult; onClose: 
                 size="sm"
                 value={form.basis}
                 onChange={switchBasis}
+                tone="accent"
                 options={[
                   { value: 'per_serving', label: 'Per serving', tip: 'Values for one serving (needs its grams)' },
                   { value: 'per_100g', label: 'Per 100 g' },
@@ -341,7 +346,7 @@ function CustomFoodEditor({ food, onClose }: { food: FoodSearchResult; onClose: 
               ))}
             </div>
             <p className="mt-2 text-[11.5px] text-ink-3">Leave a field blank when it isn&apos;t known — it stays “—”, never 0.</p>
-            {form.basis === 'per_serving' && !hasServing ? <p className="mt-1 text-[11.5px] text-attn">Per-serving values need a serving name and its grams.</p> : null}
+            {form.basis === 'per_serving' && !hasServing ? <p className="mt-1 text-[11.5px] text-gold-ink">Per-serving values need a serving name and its grams.</p> : null}
           </section>
 
           <label className="flex min-h-[44px] cursor-pointer items-center gap-3 border-t border-line pt-4 text-[13px] text-ink-2 sm:min-h-0">

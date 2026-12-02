@@ -58,11 +58,10 @@ export default function CoachPage() {
       </header>
 
       <div className="flex flex-1 flex-col">
-        {empty ? <CoachEmptyState className="pb-8 pt-6 sm:pt-8" /> : <CoachThread className="pb-6 pt-4" />}
+        {empty ? <CoachEmptyState className="pb-12 pt-4 sm:pb-8 sm:pt-8" /> : <CoachThread className="pb-6 pt-4" />}
       </div>
 
-      <div className="sticky bottom-[calc(3.75rem+env(safe-area-inset-bottom))] z-20 bg-bg pb-3 pt-1 md:bottom-0 md:pb-5">
-        <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-full h-8" style={{ background: 'linear-gradient(to top, var(--bg), transparent)' }} />
+      <div className="sticky bottom-[calc(3.75rem+env(safe-area-inset-bottom))] z-20 border-t border-line bg-bg pb-3 pt-3 md:bottom-0 md:pb-5">
         <CoachComposer variant="page" />
       </div>
     </div>

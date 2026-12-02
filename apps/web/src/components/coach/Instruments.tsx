@@ -1,6 +1,6 @@
 'use client';
 
-import { Loader2, Search } from 'lucide-react';
+import { Check, HelpCircle, Loader2, Minus, Search } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import { NUTRIENT_REGISTRY, type NutrientCode } from '@cadence/domain';
 import { api, type FoodSearchResult } from '../../lib/client/api';
@@ -145,7 +145,13 @@ function MacroGap({ seed }: { seed: string }) {
           <ul className="mt-3 divide-y divide-line border-y border-line">
             {ranked.map(({ food, grams, kcal, fits }) => (
               <li key={food.food_id} className="flex items-center gap-3 py-2">
-                <span className={cx('h-2 w-2 shrink-0 rounded-full', fits === true ? 'bg-ok' : fits === false ? 'border border-ink-3' : 'hatch')} aria-hidden />
+                {fits === true ? (
+                  <Check size={15} strokeWidth={2.4} className="shrink-0 text-ok" aria-label="Fits your remaining energy" />
+                ) : fits === false ? (
+                  <Minus size={15} strokeWidth={2.4} className="shrink-0 text-attn" aria-label="Goes over your remaining energy" />
+                ) : (
+                  <HelpCircle size={15} strokeWidth={2} className="shrink-0 text-ink-3" aria-label="Fit unknown" />
+                )}
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[13px] font-medium text-ink">{food.name}</p>
                   <p className="text-[11.5px] text-ink-3">

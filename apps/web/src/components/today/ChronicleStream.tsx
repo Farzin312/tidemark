@@ -15,11 +15,14 @@ import { cx, Segmented } from '../ui/kit';
 
 type Lens = 'all' | 'fuel' | 'train' | 'body';
 type Kind = Exclude<Lens, 'all'>;
+type Tint = Kind | 'water';
 
 interface Ev {
   id: string;
   at: number;
   lens: Kind;
+  /** Badge colour on the spine when it differs from the lens (water files under fuel but reads cobalt). */
+  tint?: Tint;
   icon: (props: IconProps) => ReactNode;
   kicker: string;
   title: string;
@@ -92,7 +95,7 @@ const FEED_ROWS: Record<string, { lens: Kind; icon: (props: IconProps) => ReactN
 /**
  * Chronicle shell — the day as a vertical timeline. Finished logs sit above the NOW line as expandable
  * receipts; what is still open sits below it on dashed rules. Nothing below the line is ever "late".
- * Every row is a hairline on the canvas: no cards on the spine. Water, weight and cardio read in the user's
+ * Every row is a hairline on the canvas, keyed on the spine by a rounded domain badge (never a bullet dot). Water, weight and cardio read in the user's
  * units (`useUnits()`); `onPour` writes a quick pour directly, with `onLog` as the typed fallback.
  */
 export function ChronicleStream({
@@ -139,7 +142,7 @@ export function ChronicleStream({
 
       <ol className="relative">
         {/* spine */}
-        <span className="pointer-events-none absolute bottom-0 left-[53px] top-0 w-px bg-line-strong sm:left-[85px]" aria-hidden />
+        <span className="pointer-events-none absolute bottom-0 left-[58px] top-0 w-px bg-line-strong sm:left-[90px]" aria-hidden />
 
         {shownEvents.length === 0 ? (
           <Row time="" node="empty">
@@ -150,7 +153,7 @@ export function ChronicleStream({
         {shownEvents.map((e) => {
           const isOpen = open === e.id;
           return (
-            <Row key={e.id} time={fmtTime(new Date(e.at).toISOString())} node="done">
+            <Row key={e.id} time={fmtTime(new Date(e.at).toISOString())} node="done" tint={e.tint ?? e.lens} icon={e.icon}>
               <div className="border-b border-line py-3.5">
                 {e.detail ? (
                   <button type="button" className="flex min-h-11 w-full items-start gap-3 text-left" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : e.id)}>
@@ -162,7 +165,7 @@ export function ChronicleStream({
                     <EventBody e={e} />
                   </div>
                 )}
-                {isOpen && e.detail ? <div className="animate-enter mt-3 sm:ml-[27px]">{e.detail}</div> : null}
+                {isOpen && e.detail ? <div className="animate-enter mt-3">{e.detail}</div> : null}
               </div>
             </Row>
           );
@@ -170,22 +173,22 @@ export function ChronicleStream({
 
         {/* NOW horizon */}
         {isToday ? (
-          <li className="relative grid grid-cols-[44px_18px_1fr] items-center gap-0 py-3 sm:grid-cols-[74px_22px_1fr]" aria-label={`Now, ${pad2(d.getHours())}:${pad2(d.getMinutes())}`}>
-            <span className="num pr-1.5 text-right text-[11px] font-bold text-cobalt sm:pr-2 sm:text-[12.5px]">
+          <li className="relative grid grid-cols-[44px_28px_1fr] items-center gap-0 py-3 sm:grid-cols-[74px_32px_1fr]" aria-label={`Now, ${pad2(d.getHours())}:${pad2(d.getMinutes())}`}>
+            <span className="num pr-1.5 text-right text-[11px] font-bold text-cobalt-ink sm:pr-2 sm:text-[12.5px]">
               {pad2(d.getHours())}:{pad2(d.getMinutes())}
             </span>
             <span className="relative z-10 grid place-items-center">
-              <span className="now-dot" />
+              <span className="h-[3px] w-3.5 rounded-[1px] bg-cobalt" aria-hidden />
             </span>
-            <span className="flex items-center gap-3">
+            <span className="flex items-center gap-2.5">
               <span className="now-line flex-1" />
-              <span className="text-[10.5px] font-extrabold uppercase tracking-[0.22em] text-cobalt">Now</span>
+              <span className="rounded-md bg-cobalt px-2 py-[3px] text-[10px] font-extrabold uppercase leading-none tracking-[0.18em] text-elevated">Now</span>
             </span>
           </li>
         ) : (
-          <li className="grid grid-cols-[44px_18px_1fr] items-center py-3 sm:grid-cols-[74px_22px_1fr]">
+          <li className="grid grid-cols-[44px_28px_1fr] items-center py-3 sm:grid-cols-[74px_32px_1fr]">
             <span />
-            <span className="relative z-10 mx-auto h-2 w-2 rounded-full bg-ink-3" />
+            <span className="relative z-10 mx-auto h-[3px] w-3 rounded-[1px] bg-ink-3" aria-hidden />
             <span className="eyebrow">{isFuture ? 'Ahead' : 'End of day'}</span>
           </li>
         )}
@@ -214,7 +217,6 @@ export function ChronicleStream({
 function EventBody({ e }: { e: Ev }) {
   return (
     <>
-      <span className="mt-[1px] shrink-0 text-ink-2">{e.icon({ size: 19 })}</span>
       <span className="min-w-0 flex-1">
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span className="eyebrow !text-[10px]">{e.kicker}</span>
@@ -227,15 +229,28 @@ function EventBody({ e }: { e: Ev }) {
   );
 }
 
-function Row({ time, node, children }: { time: string; node: 'done' | 'open' | 'empty'; children: ReactNode }) {
+/** Domain badge tones on the spine: fuel coral, training gold, body cobalt. Solid soft fills, never a dot. */
+const BADGE: Record<Tint, { tile: string; tone: IconProps['tone']; ink: string }> = {
+  fuel: { tile: 'border-coral/35 bg-coral-soft', tone: 'coral', ink: 'text-coral-ink' },
+  train: { tile: 'border-gold/35 bg-gold-soft', tone: 'gold', ink: 'text-gold-ink' },
+  body: { tile: 'border-cobalt/35 bg-cobalt-soft', tone: 'cobalt', ink: 'text-cobalt-ink' },
+  water: { tile: 'border-cobalt/35 bg-cobalt-soft', tone: 'cobalt', ink: 'text-cobalt-ink' },
+};
+
+function Row({ time, node, tint, icon, children }: { time: string; node: 'done' | 'open' | 'empty'; tint?: Tint; icon?: Ev['icon']; children: ReactNode }) {
+  const badge = tint ? BADGE[tint] : null;
   return (
-    <li className="relative grid grid-cols-[44px_18px_1fr] sm:grid-cols-[74px_22px_1fr]">
+    <li className="relative grid grid-cols-[44px_28px_1fr] sm:grid-cols-[74px_32px_1fr]">
       <span className="num pr-1.5 pt-[18px] text-right text-[11px] text-ink-3 sm:pr-2 sm:pt-[17px] sm:text-[12px]">{time}</span>
-      <span className="relative z-10 flex justify-center pt-[21px]">
-        {node === 'done' ? (
-          <span className="h-[9px] w-[9px] rounded-full bg-ink ring-4 ring-bg" />
+      <span className="relative z-10 flex justify-center pt-[14px]">
+        {node === 'done' && badge && icon ? (
+          <span className={cx('grid h-6 w-6 place-items-center rounded-lg border outline outline-4 outline-bg', badge.tile, badge.ink)} aria-hidden>
+            {icon({ size: 15, tone: badge.tone, strokeWidth: 1.8 })}
+          </span>
+        ) : node === 'done' ? (
+          <span className="mt-[7px] h-[3px] w-3 rounded-[1px] bg-ink" aria-hidden />
         ) : node === 'open' ? (
-          <span className="h-[9px] w-[9px] rounded-full border border-ink-3 bg-bg ring-4 ring-bg" />
+          <span className="mt-[3px] h-3 w-3 rounded-[3px] border border-dashed border-ink-3 bg-bg outline outline-4 outline-bg" aria-hidden />
         ) : null}
       </span>
       <div className="min-w-0 pl-1.5 sm:pl-2">{children}</div>
@@ -329,6 +344,7 @@ function buildEvents(dash: TodayDashboardDto, hydration: HydrationDay | null, ca
       id: `water-${h.id}`,
       at,
       lens: 'fuel',
+      tint: 'water',
       icon: (p) => <IconDrop {...p} />,
       kicker: h.kind === 'electrolyte' ? 'Electrolytes' : 'Water',
       title: formatFluid(h.amount_ml, units),

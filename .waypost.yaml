@@ -101,7 +101,7 @@ components:
     root: packages/contracts
     kind: package
     language: typescript
-    description: "@cadence/contracts — Shared Zod schemas, 19 MCP/agent tool contracts, tier policy, and REST DTOs"
+    description: "@cadence/contracts — Shared Zod schemas, 24 MCP/agent tool contracts, tier policy, and REST DTOs"
     entrypoints:
       - packages/contracts/src/index.ts
     depends_on: [cadence-domain]

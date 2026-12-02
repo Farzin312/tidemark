@@ -1,11 +1,15 @@
 'use client';
 
-import { Check, Loader2 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Check, ChevronRight, Loader2, Music2, ShieldCheck, Volume2, VolumeX } from 'lucide-react';
+import Link from 'next/link';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import type { GamificationSummaryDto } from '@cadence/contracts';
+import type { MascotStage } from '@cadence/domain';
 import { api, notifyDataChanged, type ServerCoachMode, type SettingsPatch, type SettingsView } from '../../../lib/client/api';
-import { toNumber } from '../../../lib/client/format';
+import { fmtDate, localDate, toNumber } from '../../../lib/client/format';
 import { useApi } from '../../../lib/client/hooks';
 import { setPrefs, usePrefs, type Shell, type Theme } from '../../../lib/client/prefs';
+import { isSoundEnabled, playSound, setSoundEnabled, subscribeSoundPreference, syncSoundPreference } from '../../../lib/client/sound';
 import {
   FLUID_UNIT_PREF,
   fluidDisplayToMl,
@@ -22,40 +26,48 @@ import { ACTIVITY_LEVELS, cmToFtIn, ftInToCm } from '../../../components/setting
 import { CoachProfilePanel, RerunOnboarding } from '../../../components/settings/CoachProfile';
 import { AiPermissionsPanel, McpConnect, McpPanel, ModelsPanel, Switch } from '../../../components/settings/Connections';
 import { ExportPanel, OutboxInspector } from '../../../components/settings/DataPanels';
+import { TideAvatar } from '../../../components/mascot/TideMascot';
 import { useSession } from '../../../components/shell/ShellFrame';
+import { IconCoach, IconMcpPlug, IconNutritionist, IconReceipts, IconShield, IconSpark, IconToday, type CadenceIcon, type IconTone } from '../../../components/ui/CadenceIcons';
 import { useToast } from '../../../components/ui/Toast';
-import { cx, Field, Kbd, LoadError, PageHeader, Segmented, SkeletonRows, ViewTabs } from '../../../components/ui/kit';
+import { cx, Field, Kbd, LoadError, PageHeader, Segmented, Skeleton, SkeletonRows } from '../../../components/ui/kit';
 
 type Profile = SettingsView['profile'];
 
 /**
- * Settings is organized into six scannable categories under one horizontal ViewTabs bar across both desktop
- * and mobile — never a double sidebar and never an endless wall of unrelated controls.
+ * Settings is seven categories. Desktop: a sticky left rail beside one category of tactile card groups.
+ * Phones: a sticky row of full-width pill tabs over the same cards. Exactly one category renders at a time,
+ * and the open category lives in the URL hash (`/settings#models`).
  */
-type Category = 'profile' | 'units' | 'coach' | 'apps' | 'data' | 'account';
+type Category = 'profile' | 'appearance' | 'coach' | 'models' | 'apps' | 'data' | 'account';
 
-const CATEGORIES: { id: Category; label: string }[] = [
-  { id: 'profile', label: 'Profile & Context' },
-  { id: 'units', label: 'Units & Display' },
-  { id: 'coach', label: 'Coach & Models' },
-  { id: 'apps', label: 'Connected Apps' },
-  { id: 'data', label: 'Data & Offline' },
-  { id: 'account', label: 'Account' },
+const CATEGORIES: { id: Category; label: string; short: string; blurb: string; icon: CadenceIcon; tone: IconTone }[] = [
+  { id: 'profile', label: 'Profile & Units', short: 'Profile', blurb: 'Body stats, units, water target and setup.', icon: IconToday, tone: 'accent' },
+  { id: 'appearance', label: 'Appearance & Sound', short: 'Appearance', blurb: 'Theme, layout, sounds and Tide.', icon: IconSpark, tone: 'gold' },
+  { id: 'coach', label: 'Coaching Profile', short: 'Coaching', blurb: 'Goal focus, training context, Coach behavior.', icon: IconCoach, tone: 'accent' },
+  { id: 'models', label: 'AI Models & Consent', short: 'Models', blurb: 'Optional models, photo and voice consent.', icon: IconNutritionist, tone: 'cobalt' },
+  { id: 'apps', label: 'Connected Apps', short: 'Apps', blurb: 'ChatGPT, Claude and other MCP clients.', icon: IconMcpPlug, tone: 'cobalt' },
+  { id: 'data', label: 'Data & Export', short: 'Data', blurb: 'CSV and JSON export, offline outbox.', icon: IconReceipts, tone: 'ink' },
+  { id: 'account', label: 'Account & Team', short: 'Account', blurb: 'Security, install, invites and members.', icon: IconShield, tone: 'ink' },
 ];
 
 /**
- * Every legacy hash and deep-link anchor resolves to its owning category and smoothly scrolls to the section.
+ * Every older hash and deep-link anchor resolves to its owning category and scrolls to the section.
  */
 const LEGACY_ANCHORS: Record<string, { category: Category; anchor?: string }> = {
   general: { category: 'profile' },
-  'coaching-context': { category: 'profile', anchor: 'coaching-context' },
+  units: { category: 'profile', anchor: 'units' },
+  hydration: { category: 'profile', anchor: 'units' },
   onboarding: { category: 'profile', anchor: 'onboarding' },
-  hydration: { category: 'units', anchor: 'hydration' },
-  appearance: { category: 'units', anchor: 'appearance' },
-  display: { category: 'units', anchor: 'appearance' },
+  display: { category: 'appearance' },
+  theme: { category: 'appearance', anchor: 'theme' },
+  sound: { category: 'appearance', anchor: 'sound' },
+  companion: { category: 'appearance', anchor: 'companion' },
+  mascot: { category: 'appearance', anchor: 'companion' },
+  training: { category: 'appearance', anchor: 'training-defaults' },
+  'coaching-context': { category: 'coach', anchor: 'coaching-context' },
   'coach-preferences': { category: 'coach', anchor: 'coach-preferences' },
-  models: { category: 'coach', anchor: 'models' },
-  permissions: { category: 'coach', anchor: 'permissions' },
+  permissions: { category: 'models', anchor: 'permissions' },
   mcp: { category: 'apps', anchor: 'mcp' },
   clients: { category: 'apps', anchor: 'clients' },
   export: { category: 'data', anchor: 'export' },
@@ -120,6 +132,12 @@ export default function SettingsPage() {
     return () => window.removeEventListener('hashchange', read);
   }, []);
 
+  // The server's `ui.sound_effects` is the account-wide choice: mirror it onto this device when settings load.
+  const soundPref = data?.preferences['ui.sound_effects'];
+  useEffect(() => {
+    syncSoundPreference(soundPref);
+  }, [soundPref]);
+
   useEffect(() => {
     if (!savedGroup) return;
     const id = window.setTimeout(() => setSavedGroup(null), 2800);
@@ -158,8 +176,10 @@ export default function SettingsPage() {
   const isOwner = data?.account.role === 'owner';
   const isAdmin = data ? isOwner || data.account.role === 'admin' : false;
   const active: Category = route.category;
-  const activeLabel = CATEGORIES.find((c) => c.id === active)?.label ?? 'Settings';
+  const activeMeta = CATEGORIES.find((c) => c.id === active) ?? CATEGORIES[0]!;
   const units = data ? unitsFromSettings(data) : null;
+  const wantsTide = active === 'profile' || active === 'appearance';
+  const tide = useApi(data && wantsTide ? 'settings:tide' : null, (signal) => api.gamification.get(signal));
 
   // Section anchors: once the category has rendered, scroll smoothly to the requested section.
   const anchor = data ? route.anchor : null;
@@ -173,146 +193,197 @@ export default function SettingsPage() {
 
   return (
     <div className="min-w-0">
-      <PageHeader
-        title="Settings"
-      />
+      <PageHeader title="Settings" lede="Everything here works without a model. Changes save to your account unless marked as this device only." />
 
       {settings.initial ? (
         <SkeletonRows rows={6} />
       ) : !data || !units ? (
         <LoadError error={settings.error} what="your settings" onRetry={settings.reload} />
       ) : (
-        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-y-6">
-          {/* Unified horizontal ViewTabs bar across both desktop and mobile */}
-          <div className="sticky top-[calc(3.5rem+env(safe-area-inset-top))] z-20 -mx-4 min-w-0 overflow-x-clip bg-bg/92 px-4 backdrop-blur-md md:-mx-6 md:px-6 lg:-mx-10 lg:px-10">
-            <ViewTabs label="Settings categories" value={active} onChange={select} options={CATEGORIES.map((c) => ({ value: c.id, label: c.label }))} />
-          </div>
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-x-8 gap-y-5 md:grid-cols-[208px_minmax(0,1fr)] lg:grid-cols-[232px_minmax(0,1fr)]">
+          {/* Phones: one sticky row of pill tabs that scrolls sideways (never wraps). */}
+          <nav aria-label="Settings categories" className="sticky top-[calc(3.5rem+env(safe-area-inset-top))] z-20 -mx-4 min-w-0 border-b border-line bg-bg py-2.5 md:hidden">
+            {/* Padding lives on the scroller, so pills scroll cleanly out to the screen edge instead of clipping at a 16px gutter. */}
+            <ul className="scroll-quiet flex scroll-px-4 gap-1.5 overflow-x-auto px-4">
+              {CATEGORIES.map((c) => (
+                <li key={c.id} className="shrink-0">
+                  <button type="button" className="pill" data-tone="accent" data-on={c.id === active} aria-current={c.id === active ? 'page' : undefined} onClick={() => select(c.id)}>
+                    <c.icon size={14} tone={c.id === active ? c.tone : 'ink'} className="shrink-0" />
+                    {c.short}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </nav>
 
-          {/* Keep Profile & Context mounted across tab switches so unsaved form edits are preserved. */}
-          <div role="tabpanel" aria-label="Profile & Context" hidden={active !== 'profile'} className="animate-enter min-w-0 max-w-[840px]">
-            <Group title="Profile" sub="Who you are, and the inputs behind your starting energy estimate.">
-              <ProfileForm key={`${data.account.user_id}:${data.profile.length_unit}`} profile={data.profile} busy={isSaving('profile')} onSave={(patch) => save('profile', patch, 'Profile saved', 'profile')} />
-            </Group>
-            <Group id="coaching-context" title="Coaching context" sub="What the Coach knows about your goal, training and food. It reaches any model or assistant app you connect.">
-              <CoachProfilePanel preferences={data.preferences} busy={isSaving('coach_profile')} onSave={(patch) => save('coach_profile', patch, 'Coaching context saved', 'coach_profile')} />
-            </Group>
-            <Group id="onboarding" title="Setup guide">
-              <RerunOnboarding />
-            </Group>
-          </div>
+          {/* Desktop: a sticky left rail. */}
+          <nav aria-label="Settings categories" className="hidden md:block">
+            <ul className="sticky top-[calc(4.5rem+env(safe-area-inset-top))] space-y-1">
+              {CATEGORIES.map((c) => {
+                const on = c.id === active;
+                return (
+                  <li key={c.id}>
+                    <button
+                      type="button"
+                      aria-current={on ? 'page' : undefined}
+                      onClick={() => select(c.id)}
+                      className={cx(
+                        'flex min-h-11 w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 text-left text-[13.5px] font-medium transition-[background-color,border-color,color] duration-150',
+                        on ? 'border-line bg-elevated text-ink shadow-[var(--shadow-lip)]' : 'border-transparent text-ink-2 hover:bg-surface hover:text-ink',
+                      )}
+                    >
+                      <span className={cx('grid h-7 w-7 shrink-0 place-items-center rounded-lg', on ? 'bg-accent-soft' : 'bg-surface')}>
+                        <c.icon size={16} tone={on ? c.tone : 'ink'} active={on} />
+                      </span>
+                      <span className="min-w-0 truncate">{c.label}</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </nav>
 
-          {active !== 'profile' ? (
-          <div role="tabpanel" aria-label={activeLabel} key={active} className="animate-enter min-w-0 max-w-[840px]">
-            {active === 'units' ? (
-              <>
-                <Group
-                  title="Units & hydration"
-                  sub="Unit switches auto-save and apply immediately across Today, Nutrition, Training, Cardio, Progress and Goals. Select Save to update your daily water target."
-                  aside={<AutoSaveStatus busy={savingKeys.some((k) => k.startsWith('unit') && k !== 'unit_water')} saved={savedGroup === 'units'} />}
-                >
-                  <UnitsPanel
-                    profile={data.profile}
+          <div className="min-w-0 max-w-[820px]">
+            <header className="mb-4 flex items-center gap-3">
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-line bg-elevated shadow-[var(--shadow-lip)]">
+                <activeMeta.icon size={20} tone={activeMeta.tone} />
+              </span>
+              <div className="min-w-0">
+                <h2 className="text-[19px] font-semibold leading-tight tracking-[-0.02em] text-ink">{activeMeta.label}</h2>
+                <p className="mt-0.5 text-[12.5px] leading-snug text-ink-3">{activeMeta.blurb}</p>
+              </div>
+            </header>
+
+            {/* Profile and Coaching stay mounted across switches so unsaved form edits are preserved. */}
+            <div role="region" aria-label="Profile & Units" hidden={active !== 'profile'} className="animate-enter min-w-0 space-y-5">
+              <TidePreview tide={tide.data} loading={tide.loading} mascotOn={data.preferences['ui.mascot_enabled'] !== false} displayName={data.profile.display_name} onboarded={data.profile.onboarding_completed_at ?? null} />
+              <Group title="Profile" sub="Who you are, and the inputs behind your starting energy estimate.">
+                <ProfileForm key={`${data.account.user_id}:${data.profile.length_unit}`} profile={data.profile} busy={isSaving('profile')} onSave={(patch) => save('profile', patch, 'Profile saved', 'profile')} />
+              </Group>
+              <Group
+                id="units"
+                title="Units & hydration"
+                sub="Unit switches auto-save and apply at once across Today, Nutrition, Training, Cardio, Progress and Goals. Select Save to update your daily water target."
+                aside={<AutoSaveStatus busy={savingKeys.some((k) => k.startsWith('unit') && k !== 'unit_water')} saved={savedGroup === 'units'} />}
+              >
+                <UnitsPanel profile={data.profile} preferences={data.preferences} units={units} saving={saving} onSave={(key, patch, label) => save(key, patch, label, 'units')} />
+              </Group>
+              <Group id="onboarding" title="Setup guide" aside={<OnboardingStatus completedAt={data.profile.onboarding_completed_at ?? null} />}>
+                <RerunOnboarding />
+              </Group>
+            </div>
+
+            <div role="region" aria-label="Coaching Profile" hidden={active !== 'coach'} className="animate-enter min-w-0 space-y-5">
+              <Group id="coaching-context" title="Coaching context" sub="What the Coach knows about your goal, training and food. It reaches any model or assistant app you connect.">
+                <CoachProfilePanel preferences={data.preferences} busy={isSaving('coach_profile')} onSave={(patch) => save('coach_profile', patch, 'Coaching context saved', 'coach_profile')} />
+              </Group>
+              <Group
+                id="coach-preferences"
+                title="Coach behavior"
+                sub="How the Coach behaves when you ask or quick-log."
+                aside={<AutoSaveStatus busy={saving === 'coach_mode' || saving === 'coach_auto'} saved={savedGroup === 'coach'} />}
+              >
+                <CoachPanel preferences={data.preferences} saving={saving} onSave={(key, patch, label) => void save(key, patch, label, 'coach')} />
+              </Group>
+            </div>
+
+            {active !== 'profile' && active !== 'coach' ? (
+              <div role="region" aria-label={activeMeta.label} key={active} className="animate-enter min-w-0 space-y-5">
+                {active === 'appearance' ? (
+                  <AppearancePanel
                     preferences={data.preferences}
-                    units={units}
+                    stage={tide.data?.mascot.stage ?? 'steady'}
                     saving={saving}
-                    onSave={(key, patch, label) => save(key, patch, label, 'units')}
+                    savedGroup={savedGroup}
+                    onSave={(key, patch, label) => save(key, patch, label, 'appearance')}
                   />
-                </Group>
-                <Group id="appearance" title="Appearance & display" sub="Theme, Today layout and keyboard shortcuts on this device.">
-                  <AppearancePanel onMirror={(ui) => void api.settings.patch({ ui }).catch(() => undefined)} />
-                </Group>
-              </>
-            ) : null}
+                ) : null}
 
-            {active === 'coach' ? (
-              <>
-                <p className="mb-6 border-l-2 border-line-strong pl-3.5 text-[13px] leading-snug text-ink-2">
-                  <strong className="font-semibold text-ink">100% manual &amp; local by default.</strong> Every meal, set, workout, cardio session, measurement and local calculator works with zero AI models connected. Adding a model below is strictly optional.
-                </p>
-                <Group
-                  id="coach-preferences"
-                  title="Coach behavior"
-                  sub="How the Coach behaves when you ask or quick-log."
-                  aside={<AutoSaveStatus busy={saving === 'coach_mode' || saving === 'coach_auto'} saved={savedGroup === 'coach'} />}
-                >
-                  <CoachPanel preferences={data.preferences} saving={saving} onSave={(key, patch, label) => void save(key, patch, label, 'coach')} />
-                </Group>
-                <Group id="models" title="AI models" sub="Optional bring-your-own-model connections for chat, photo drafts and voice.">
-                  <ModelsPanel />
-                </Group>
-                <Group id="permissions" title="Remote AI permissions" sub="What may be sent to a third-party model. Local models never need these.">
-                  <AiPermissionsPanel />
-                </Group>
-              </>
-            ) : null}
-
-            {active === 'apps' ? (
-              <>
-                <Group id="mcp" title="Connect ChatGPT or Claude (MCP)" sub="Talk to your own Tidemark data from an assistant you already pay for.">
-                  <McpConnect publicUrl={data.instance.public_url} multiUser={data.instance.mode === 'multi_user'} />
-                </Group>
-                <Group id="clients" title="Authorized clients" sub="MCP clients that can read or log on your behalf.">
-                  <McpPanel publicUrl={data.instance.public_url} />
-                </Group>
-              </>
-            ) : null}
-
-            {active === 'data' ? (
-              <>
-                <Group id="export" title="Export" sub="Your data, in open formats.">
-                  <ExportPanel />
-                </Group>
-                <Group id="offline" title="Offline outbox" sub="Changes made offline wait here until they sync.">
-                  <OutboxInspector />
-                </Group>
-              </>
-            ) : null}
-
-            {active === 'account' ? (
-              <>
-                <Group id="security" title="Account & security">
-                  <AccountSecurity
-                    account={data.account}
-                    username={session.user?.username ?? null}
-                    isDemo={session.user?.is_demo === true}
-                    onChanged={() => {
-                      session.reload();
-                      settings.reload();
-                    }}
-                  />
-                </Group>
-                <Group id="install" title="Install Tidemark on your phone" sub="Full screen, one tap from your Home Screen, with offline logging.">
-                  <InstallPanel />
-                </Group>
-                <Group id="about" title="About this instance">
-                  <AboutPanel data={data} />
-                </Group>
-                {isAdmin ? (
+                {active === 'models' ? (
                   <>
-                    <Group id="invites" title="Team & invites" sub={isOwner ? 'Invite a member or an admin. Each link works once.' : 'Invite a member. Each link works once.'}>
-                      <div className="mb-5">
-                        <AccessSummary instance={data.instance} />
-                      </div>
-                      <InvitesPanel instance={data.instance} isOwner={isOwner} />
+                    <p className="flex items-start gap-2.5 rounded-xl border border-line bg-surface px-4 py-3 text-[13px] leading-snug text-ink-2">
+                      <ShieldCheck size={16} className="mt-px shrink-0 text-ok" aria-hidden />
+                      <span>
+                        <strong className="font-semibold text-ink">100% manual &amp; local by default.</strong> Every meal, set, workout, cardio session, measurement and local calculator works with zero AI models connected. Adding a model is optional.
+                      </span>
+                    </p>
+                    <Group id="models" title="AI models" sub="Optional bring-your-own-model connections for chat, photo drafts and voice.">
+                      <ModelsPanel />
                     </Group>
-                    {isOwner ? (
-                      <Group id="members" title="Members" sub="Everyone with an account on this instance.">
-                        <MembersPanel currentUserId={data.account.user_id} />
-                      </Group>
-                    ) : null}
+                    <Group id="permissions" title="Remote AI permissions" sub="Vision and speech-to-text consent: what may be sent to a third-party model. Local models never need these.">
+                      <AiPermissionsPanel />
+                    </Group>
                   </>
                 ) : null}
-              </>
+
+                {active === 'apps' ? (
+                  <>
+                    <Group id="mcp" title="Connect ChatGPT or Claude (MCP)" sub="Talk to your own Tidemark data from an assistant you already pay for.">
+                      <McpConnect publicUrl={data.instance.public_url} multiUser={data.instance.mode === 'multi_user'} />
+                    </Group>
+                    <Group id="clients" title="Authorized clients" sub="OAuth clients that can read or log on your behalf. Revoke any of them at once.">
+                      <McpPanel publicUrl={data.instance.public_url} />
+                    </Group>
+                  </>
+                ) : null}
+
+                {active === 'data' ? (
+                  <>
+                    <Group id="export" title="Export" sub="Your data, in open formats.">
+                      <ExportPanel />
+                    </Group>
+                    <Group id="offline" title="Offline outbox" sub="Changes made offline wait here until they sync.">
+                      <OutboxInspector />
+                    </Group>
+                  </>
+                ) : null}
+
+                {active === 'account' ? (
+                  <>
+                    <Group id="security" title="Account & security">
+                      <AccountSecurity
+                        account={data.account}
+                        username={session.user?.username ?? null}
+                        isDemo={session.user?.is_demo === true}
+                        onChanged={() => {
+                          session.reload();
+                          settings.reload();
+                        }}
+                      />
+                    </Group>
+                    <Group id="install" title="Install Tidemark on your phone" sub="Full screen, one tap from your Home Screen, with offline logging.">
+                      <InstallPanel />
+                    </Group>
+                    {isAdmin ? (
+                      <>
+                        <Group id="invites" title="Team & invites" sub={isOwner ? 'Invite a member or an admin. Each link works once.' : 'Invite a member. Each link works once.'}>
+                          <div className="mb-5">
+                            <AccessSummary instance={data.instance} />
+                          </div>
+                          <InvitesPanel instance={data.instance} isOwner={isOwner} />
+                        </Group>
+                        {isOwner ? (
+                          <Group id="members" title="Members" sub="Everyone with an account on this instance.">
+                            <MembersPanel currentUserId={data.account.user_id} />
+                          </Group>
+                        ) : null}
+                      </>
+                    ) : null}
+                    <Group id="about" title="About this instance">
+                      <AboutPanel data={data} />
+                    </Group>
+                  </>
+                ) : null}
+              </div>
             ) : null}
           </div>
-          ) : null}
         </div>
       )}
     </div>
   );
 }
 
-/** Quiet live sync status for auto-saving setting bands. */
+/** Quiet live sync status for auto-saving setting groups. */
 function AutoSaveStatus({ busy, saved, idleLabel = 'Auto-saves' }: { busy: boolean; saved: boolean; idleLabel?: string }) {
   return (
     <span aria-live="polite" className="inline-flex items-center gap-1.5 text-[12px]">
@@ -331,19 +402,59 @@ function AutoSaveStatus({ busy, saved, idleLabel = 'Auto-saves' }: { busy: boole
   );
 }
 
-/** One titled band inside a category. Bands are separated by a hairline only — never framed. */
+/** One titled group inside a category: a tactile elevated card. Cards never nest. */
 function Group({ id, title, sub, aside, children }: { id?: string; title: string; sub?: string; aside?: ReactNode; children: ReactNode }) {
   return (
-    <section id={id} aria-label={title} className="band min-w-0 scroll-mt-32 py-8 first:border-t-0 first:pt-0 last:pb-0">
+    <section id={id} aria-label={title} className="card min-w-0 scroll-mt-36 p-4 sm:p-6">
       <header className="mb-5 flex flex-wrap items-start justify-between gap-x-4 gap-y-1.5">
         <div className="min-w-0">
-          <h2 className="text-[16px] font-semibold tracking-[-0.015em] text-ink">{title}</h2>
-          {sub ? <p className="mt-0.5 text-[12.5px] leading-snug text-ink-3">{sub}</p> : null}
+          <h3 className="text-[16px] font-semibold tracking-[-0.015em] text-ink">{title}</h3>
+          {sub ? <p className="mt-0.5 max-w-[62ch] text-[12.5px] leading-snug text-ink-3">{sub}</p> : null}
         </div>
         {aside ? <div className="shrink-0 pt-0.5">{aside}</div> : null}
       </header>
       {children}
     </section>
+  );
+}
+
+/** Setup guide state in one chip: finished (with the date) or still open on Today. */
+function OnboardingStatus({ completedAt }: { completedAt: string | null }) {
+  return completedAt ? (
+    <span className="chip chip-ok">
+      <Check size={11} aria-hidden /> Finished {fmtDate(localDate(new Date(completedAt)), { weekday: false })}
+    </span>
+  ) : (
+    <span className="chip chip-attn">Open on Today</span>
+  );
+}
+
+/** Tide's preview pill at the top of Profile: who Tide is for you right now, and a link to the full story. */
+function TidePreview({ tide, loading, mascotOn, displayName, onboarded }: { tide: GamificationSummaryDto | null; loading: boolean; mascotOn: boolean; displayName: string | null; onboarded: string | null }) {
+  const level = tide?.level;
+  return (
+    <div className="card flex min-w-0 items-center gap-3.5 p-3.5 sm:p-4">
+      {mascotOn ? <TideAvatar stage={tide?.mascot.stage ?? 'rookie'} mood={tide?.mascot.mood ?? 'idle'} size={52} className="shrink-0" /> : null}
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-[15px] font-semibold tracking-[-0.01em] text-ink">{displayName ?? 'Your profile'}</p>
+        <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-ink-3">
+          {level ? (
+            <>
+              <span className="chip chip-accent">
+                <span className="num">Lv {level.level}</span>
+              </span>
+              <span className="truncate">{level.rank_title}</span>
+            </>
+          ) : loading ? (
+            <Skeleton className="h-4 w-28" />
+          ) : null}
+          {!onboarded ? <span className="text-attn">Setup guide still open</span> : null}
+        </p>
+      </div>
+      <Link href="/progress" className="btn btn-sm tactile shrink-0">
+        Tide <ChevronRight size={14} aria-hidden />
+      </Link>
+    </div>
   );
 }
 
@@ -886,68 +997,231 @@ function UnitRow({ label, hint, children }: { label: string; hint?: string; chil
   );
 }
 
-// ─────────────────────────────────────────────────────────────── appearance
+// ─────────────────────────────────────────────────────────────── appearance, sound & companion
 
-function AppearancePanel({ onMirror }: { onMirror: (ui: { shell?: Shell; theme?: Theme }) => void }) {
+type ThemeChoice = Theme | 'system';
+
+const THEMES: { value: ThemeChoice; label: string; note: string }[] = [
+  { value: 'light', label: 'Light', note: '#F7FAFA' },
+  { value: 'dark', label: 'Dark', note: '#0B1315' },
+  { value: 'system', label: 'System', note: 'Matches OS' },
+];
+
+/** Flat swatches of each canvas: bg, card, ink line, teal accent and coral. Solid fills only. */
+const SWATCH = {
+  light: { bg: '#F7FAFA', card: '#FFFFFF', line: '#D5E2E1', ink: '#0F1F21', accent: '#0D7A6F', coral: '#D94E2A' },
+  dark: { bg: '#0B1315', card: '#121E21', line: '#223539', ink: '#F0F7F7', accent: '#2DD4BF', coral: '#FB714E' },
+} as const;
+
+function ThemeSwatch({ theme }: { theme: Theme }) {
+  const c = SWATCH[theme];
+  return (
+    <>
+      <rect width={100} height={60} fill={c.bg} />
+      <rect x={8} y={8} width={84} height={44} rx={6} fill={c.card} stroke={c.line} />
+      <rect x={15} y={15} width={34} height={5} rx={2} fill={c.ink} />
+      <rect x={15} y={24} width={52} height={4} rx={2} fill={c.line} />
+      <rect x={15} y={38} width={24} height={8} rx={3} fill={c.accent} />
+      <rect x={43} y={38} width={14} height={8} rx={3} fill={c.coral} />
+    </>
+  );
+}
+
+const PREFS_KEY = 'cadence.prefs.v1';
+
+/** "System" keeps no theme on this device, so every load (and the boot script) follows the OS again. */
+function forgetDeviceTheme(): void {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(PREFS_KEY) ?? '{}') as Record<string, unknown>;
+    delete raw.theme;
+    window.localStorage.setItem(PREFS_KEY, JSON.stringify(raw));
+  } catch {
+    /* storage blocked: the resolved theme still applies for this session */
+  }
+}
+
+const REST_DEFAULTS = [60, 90, 120, 180] as const;
+
+function AppearancePanel({
+  preferences,
+  stage,
+  saving,
+  savedGroup,
+  onSave,
+}: {
+  preferences: SettingsView['preferences'];
+  stage: MascotStage;
+  saving: string | null;
+  savedGroup: string | null;
+  onSave: (key: string, patch: SettingsPatch, label: string) => Promise<boolean>;
+}) {
   const prefs = usePrefs();
-  const [saved, setSaved] = useState(false);
+  const soundOn = useSyncExternalStore(subscribeSoundPreference, isSoundEnabled, () => true);
+  const mascotOn = preferences['ui.mascot_enabled'] !== false;
+  const themeChoice: ThemeChoice = preferences['ui.theme'] === 'system' ? 'system' : prefs.theme;
+  const restDefault = typeof preferences['training.rest_timer_default_s'] === 'number' ? (preferences['training.rest_timer_default_s'] as number) : null;
 
+  // While "System" is chosen, follow the OS live on this page too.
   useEffect(() => {
-    if (!saved) return;
-    const id = window.setTimeout(() => setSaved(false), 2400);
-    return () => window.clearTimeout(id);
-  }, [saved]);
+    if (themeChoice !== 'system') return;
+    const media = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (!media) return;
+    const follow = () => {
+      setPrefs({ theme: media.matches ? 'dark' : 'light' });
+      forgetDeviceTheme();
+    };
+    media.addEventListener('change', follow);
+    return () => media.removeEventListener('change', follow);
+  }, [themeChoice]);
 
+  const pickTheme = (choice: ThemeChoice) => {
+    if (choice === 'system') {
+      setPrefs({ theme: window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light' });
+      forgetDeviceTheme();
+    } else {
+      setPrefs({ theme: choice });
+    }
+    void onSave('ui_theme', { ui: { theme: choice } }, `${choice === 'system' ? 'System' : choice === 'dark' ? 'Dark' : 'Light'} theme`);
+  };
   const pickShell = (shell: Shell) => {
     setPrefs({ shell });
-    setSaved(true);
-    onMirror({ shell });
+    void onSave('ui_shell', { ui: { shell } }, `${shell === 'chronicle' ? 'Chronicle' : 'Atelier'} layout`);
   };
-  const pickTheme = (theme: Theme) => {
-    setPrefs({ theme });
-    setSaved(true);
-    onMirror({ theme });
+  const setSound = (next: boolean) => {
+    const before = isSoundEnabled();
+    setSoundEnabled(next);
+    if (next) playSound('tap');
+    void onSave('ui_sound', { ui: { sound_effects: next } }, next ? 'Sound effects on' : 'Sound effects off').then((ok) => {
+      if (!ok) setSoundEnabled(before);
+    });
   };
 
   return (
-    <div className="min-w-0">
-      <div className="mb-2 flex items-center justify-between gap-3">
-        <span className="label !mb-0">Today layout</span>
-        <AutoSaveStatus busy={false} saved={saved} idleLabel="Saved on this device" />
-      </div>
-      <div role="radiogroup" aria-label="Layout shell" className="grid min-w-0 gap-3 sm:grid-cols-2">
-        <ShellCard on={prefs.shell === 'atelier'} name="Atelier" blurb="One horizon, then a view at a time." onPick={() => pickShell('atelier')}>
-          <rect x={6} y={6} width={50} height={22} rx={4} fill="currentColor" opacity={0.75} />
-          <rect x={60} y={6} width={34} height={22} rx={4} fill="currentColor" opacity={0.3} />
-          <rect x={6} y={32} width={27} height={22} rx={4} fill="currentColor" opacity={0.3} />
-          <rect x={37} y={32} width={27} height={22} rx={4} fill="currentColor" opacity={0.3} />
-          <rect x={68} y={32} width={26} height={22} rx={4} fill="currentColor" opacity={0.5} />
-        </ShellCard>
-        <ShellCard on={prefs.shell === 'chronicle'} name="Chronicle" blurb="Vertical day stream with a NOW horizon." onPick={() => pickShell('chronicle')}>
-          <line x1={18} y1={4} x2={18} y2={56} stroke="currentColor" strokeWidth={1.5} opacity={0.35} />
-          {[8, 21, 34, 47].map((y, i) => (
-            <g key={y}>
-              <circle cx={18} cy={y + 4} r={3} fill="currentColor" opacity={i === 2 ? 1 : 0.5} />
-              <rect x={28} y={y} width={i === 2 ? 62 : 48 - i * 4} height={8} rx={3} fill="currentColor" opacity={i === 2 ? 0.75 : 0.3} />
-            </g>
-          ))}
-        </ShellCard>
-      </div>
+    <>
+      <Group id="theme" title="Visual theme" sub="Flat coastal palette in both themes: solid fills and AA contrast throughout." aside={<AutoSaveStatus busy={saving === 'ui_theme' || saving === 'ui_shell'} saved={savedGroup === 'appearance'} />}>
+        <div role="radiogroup" aria-label="Theme" className="grid min-w-0 grid-cols-3 gap-2 sm:gap-3">
+          {THEMES.map((t) => {
+            const on = themeChoice === t.value;
+            return (
+              <button
+                key={t.value}
+                type="button"
+                role="radio"
+                aria-checked={on}
+                onClick={() => pickTheme(t.value)}
+                className={cx('tactile min-w-0 rounded-xl border p-2 text-left transition-colors sm:p-2.5', on ? 'border-accent bg-accent-soft' : 'border-line bg-elevated hover:border-line-strong')}
+              >
+                <svg viewBox="0 0 100 60" className="block aspect-[5/3] w-full overflow-hidden rounded-lg border border-line" aria-hidden>
+                  {t.value === 'system' ? (
+                    <>
+                      <ThemeSwatch theme="light" />
+                      <svg x={50} y={0} width={50} height={60} viewBox="50 0 50 60">
+                        <ThemeSwatch theme="dark" />
+                      </svg>
+                      <line x1={50} y1={0} x2={50} y2={60} stroke="#83A0A2" strokeWidth={1} />
+                    </>
+                  ) : (
+                    <ThemeSwatch theme={t.value} />
+                  )}
+                </svg>
+                <span className="mt-2 flex items-center gap-1.5 text-[13.5px] font-semibold text-ink">
+                  {on ? <Check size={14} strokeWidth={2.6} className="shrink-0 text-accent-ink" aria-hidden /> : null}
+                  {t.label}
+                </span>
+                <span className="num mt-0.5 block text-[11px] leading-snug text-ink-3 [overflow-wrap:anywhere]">{t.note}</span>
+              </button>
+            );
+          })}
+        </div>
 
-      <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
-        <p className="text-[13.5px] font-medium text-ink">Theme</p>
-        <Segmented
-          label="Theme"
-          value={prefs.theme}
-          onChange={pickTheme}
-          options={[
-            { value: 'light', label: 'Light' },
-            { value: 'dark', label: 'Dark' },
-          ]}
-        />
-      </div>
+        <p className="label mt-6">Today layout</p>
+        <div role="radiogroup" aria-label="Layout shell" className="grid min-w-0 gap-3 sm:grid-cols-2">
+          <ShellCard on={prefs.shell === 'atelier'} name="Atelier" blurb="One horizon, then a view at a time." onPick={() => pickShell('atelier')}>
+            <rect x={6} y={6} width={50} height={22} rx={4} fill="currentColor" opacity={0.75} />
+            <rect x={60} y={6} width={34} height={22} rx={4} fill="currentColor" opacity={0.3} />
+            <rect x={6} y={32} width={27} height={22} rx={4} fill="currentColor" opacity={0.3} />
+            <rect x={37} y={32} width={27} height={22} rx={4} fill="currentColor" opacity={0.3} />
+            <rect x={68} y={32} width={26} height={22} rx={4} fill="currentColor" opacity={0.5} />
+          </ShellCard>
+          <ShellCard on={prefs.shell === 'chronicle'} name="Chronicle" blurb="Vertical day stream with a NOW horizon." onPick={() => pickShell('chronicle')}>
+            <line x1={18} y1={4} x2={18} y2={56} stroke="currentColor" strokeWidth={1.5} opacity={0.35} />
+            {[8, 21, 34, 47].map((y, i) => (
+              <g key={y}>
+                <rect x={14} y={y + 1} width={8} height={6} rx={1.5} fill="currentColor" opacity={i === 2 ? 1 : 0.5} />
+                <rect x={28} y={y} width={i === 2 ? 62 : 48 - i * 4} height={8} rx={3} fill="currentColor" opacity={i === 2 ? 0.75 : 0.3} />
+              </g>
+            ))}
+          </ShellCard>
+        </div>
+      </Group>
 
-      <details className="mt-5 hidden border-t border-line pt-4 sm:block">
+      <Group id="sound" title="Sound effects" sub="Short, quiet chimes for logs, PRs, medals and approvals. Synthesised on this device: nothing is downloaded." aside={<AutoSaveStatus busy={saving === 'ui_sound'} saved={false} />}>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-line bg-surface">
+              {soundOn ? <Volume2 size={18} className="text-accent-ink" aria-hidden /> : <VolumeX size={18} className="text-ink-3" aria-hidden />}
+            </span>
+            <div className="min-w-0">
+              <p id="sound-label" className="text-[13.5px] font-medium text-ink">
+                Play sound effects
+              </p>
+              <p id="sound-desc" className="mt-0.5 text-[12px] leading-snug text-ink-3">
+                {soundOn ? 'On for this account. Your device volume still applies.' : 'Off. Tidemark stays silent.'}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button type="button" className="btn btn-sm tactile" disabled={!soundOn} onClick={() => playSound('medal')} title={soundOn ? 'Play the medal chime' : 'Turn sound effects on first'}>
+              <Music2 size={14} aria-hidden /> Test chime
+            </button>
+            <Switch on={soundOn} disabled={saving === 'ui_sound'} labelledBy="sound-label" describedBy="sound-desc" onChange={setSound} />
+          </div>
+        </div>
+      </Group>
+
+      <Group id="companion" title="Tide companion" sub="Tide the otter cheers you on in Coach, Progress and celebrations. Tide grows stronger with your consistency, never rounder or thinner." aside={<AutoSaveStatus busy={saving === 'ui_mascot'} saved={false} />}>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <TideAvatar stage={stage} mood={mascotOn ? 'celebrating' : 'idle'} size={48} className={cx('shrink-0 transition-opacity', !mascotOn && 'opacity-40')} />
+            <div className="min-w-0">
+              <p id="mascot-label" className="text-[13.5px] font-medium text-ink">
+                Show Tide
+              </p>
+              <p id="mascot-desc" className="mt-0.5 text-[12px] leading-snug text-ink-3">
+                {mascotOn ? 'Tide appears beside your progress.' : 'Hidden. Rings, medals and streaks still count.'}
+              </p>
+            </div>
+          </div>
+          <Switch
+            on={mascotOn}
+            disabled={saving === 'ui_mascot'}
+            labelledBy="mascot-label"
+            describedBy="mascot-desc"
+            onChange={(next) => {
+              if (next) playSound('tap');
+              void onSave('ui_mascot', { ui: { mascot_enabled: next } }, next ? 'Tide is back' : 'Tide hidden');
+            }}
+          />
+        </div>
+      </Group>
+
+      <Group id="training-defaults" title="Training defaults" sub="Fluid unit lives under Profile & Units. The rest default is stored with your account so the Coach and connected apps can use it." aside={<AutoSaveStatus busy={saving === 'rest_default'} saved={false} />}>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5">
+          <div className="min-w-0">
+            <p className="text-[13.5px] font-medium text-ink">Default rest between sets</p>
+            <p className="mt-0.5 text-[12px] leading-snug text-ink-3">{restDefault === null ? 'Not set.' : `${restDefault} s`}</p>
+          </div>
+          <Segmented
+            label="Default rest between sets"
+            size="sm"
+            value={restDefault !== null && (REST_DEFAULTS as readonly number[]).includes(restDefault) ? String(restDefault) : null}
+            onChange={(v) => void onSave('rest_default', { preferences: { 'training.rest_timer_default_s': Number(v) } }, `Default rest ${v} s`)}
+            options={REST_DEFAULTS.map((n) => ({ value: String(n), label: `${n}s` }))}
+          />
+        </div>
+      </Group>
+
+      <details className="card hidden p-4 sm:block sm:p-6">
         <summary className="eyebrow link-target flex w-full cursor-pointer list-none items-center justify-between">
           <span>Keyboard shortcuts</span>
           <span className="text-[11.5px] font-medium normal-case tracking-normal text-ink-3">Show</span>
@@ -963,7 +1237,7 @@ function AppearancePanel({ onMirror }: { onMirror: (ui: { shell?: Shell; theme?:
           <Shortcut keys={['Space']}>Select muscle or plate</Shortcut>
         </dl>
       </details>
-    </div>
+    </>
   );
 }
 
@@ -974,7 +1248,7 @@ function ShellCard({ on, name, blurb, onPick, children }: { on: boolean; name: s
       role="radio"
       aria-checked={on}
       onClick={onPick}
-      className={cx('tactile flex w-full min-w-0 items-center gap-3.5 rounded-xl border px-3.5 py-3 text-left transition-colors', on ? 'border-accent bg-accent-soft/40' : 'border-line/80 hover:border-line-strong')}
+      className={cx('tactile flex w-full min-w-0 items-center gap-3.5 rounded-xl border px-3.5 py-3 text-left transition-colors', on ? 'border-accent bg-accent-soft' : 'border-line bg-elevated hover:border-line-strong')}
     >
       <svg viewBox="0 0 100 60" className={cx('h-[50px] w-[82px] shrink-0 rounded-lg bg-surface sm:h-[54px] sm:w-[90px]', on ? 'text-accent' : 'text-ink-3')} aria-hidden>
         {children}
