@@ -1,7 +1,7 @@
 # Waypost v1 repository contract. See https://github.com/Farzin312/waypost
 schema_version: "1"
 name: cadence
-extends: builtin:app-ts@1.1.0
+extends: builtin:app-ui@1.2.0
 description: Tidemark — Open-source, self-hostable, AI-native fitness, nutrition, and training instrument.
 
 policy:
@@ -31,6 +31,10 @@ policy:
     - "packages/mcp/**"
     - "packages/food-sources/src/egress.ts"
     - "scripts/check-bundle-secrets.mjs"
+    - "ui/contract.v1.yaml"
+    - ".waypost-ui.baseline.json"
+    - ".waypost.guard-baseline.json"
+    - ".github/dependabot.yml"
 
 boundaries:
   enabled: true
@@ -85,6 +89,75 @@ boundaries:
       public_entrypoints:
         - packages/crypto/src/index.ts
       reason: Cryptographic helpers must only be imported through the server-only @cadence/crypto barrel.
+
+agents_policy:
+  mode: enforce
+  max_skills: 8
+  max_agents: 4
+  max_skill_lines: 160
+  max_description_chars: 320
+  max_auto_entries: 4
+  canonical_skills_dir: .agents/skills
+  canonical_agents_dir: .agents/agents
+
+skills:
+  - id: tidemark-architecture-waypost
+    source: repo
+    kind: crutch
+    review_after: "2027-03-01"
+    trigger: on-demand
+    components: [cadence-monorepo]
+    description: Monorepo identity, execution spine, and boundary orientation; restates enforced boundaries and pins era-specific model routing, so prune once boundaries and routing skills cover it.
+  - id: tidemark-domain-math
+    source: repo
+    kind: invariant
+    trigger: auto
+    paths: ["packages/domain/**", "fixtures/domain/**"]
+    components: [cadence-domain]
+  - id: tidemark-ai-coach-mcp
+    source: repo
+    kind: invariant
+    trigger: auto
+    paths: ["packages/contracts/**", "packages/agent/**", "packages/mcp/**", "fixtures/agent-evals/**", "scripts/eval-ai.ts"]
+    components: [cadence-contracts, cadence-agent, cadence-mcp]
+  - id: tidemark-ui-design-system
+    source: repo
+    kind: invariant
+    trigger: auto
+    paths: ["apps/web/src/app/**", "apps/web/src/components/**", "apps/web/src/lib/client/**", "apps/web/public/**", "ui/**"]
+  - id: tidemark-security-deploy
+    source: repo
+    kind: invariant
+    trigger: on-demand
+    components: [cadence-crypto, cadence-db]
+    paths: ["packages/crypto/**", "packages/db/migrations/**", "packages/app/src/auth.ts", "apps/web/src/middleware.ts", "Dockerfile", "docker-compose.yml", "vercel.json", ".env*.example"]
+
+guard_policy:
+  mode: ratchet
+  baseline: .waypost.guard-baseline.json
+  env_hygiene: true
+  ignore_paths:
+    - "node_modules/**"
+    - "**/.next/**"
+    - "coverage/**"
+    - "dist/**"
+    - "reports/**"
+    - "package-lock.json"
+  security:
+    enabled: true
+    secrets: true
+    unsafe_sinks: true
+    sql_interpolation: true
+    client_env_leak: true
+  database:
+    enabled: true
+    migration_paths: ["packages/db/migrations/**"]
+    immutable_migrations: true
+    block_destructive_ddl: true
+  scalability:
+    enabled: true
+    warn_file_lines: 450
+    max_file_lines: 700
 
 components:
   - id: cadence-domain
@@ -213,7 +286,7 @@ components:
   - id: cadence-monorepo
     root: .
     kind: config
-    description: Root workspace manifests, Docker Compose, Waypost policy, and CI workflows
+    description: Root workspace manifests, Docker Compose, Waypost policy and baselines, UI contract, and CI workflows
     paths:
       - package.json
       - package-lock.json
@@ -232,6 +305,9 @@ components:
       - .agents/**
       - .waypost.yaml
       - .waypost.lock
+      - .waypost.guard-baseline.json
+      - .waypost-ui.baseline.json
+      - ui/**
       - .github/**
 
 rules:
@@ -333,3 +409,19 @@ checks:
     timeout_seconds: 300
     requires_bin: npm
     paths: ["apps/web/**", "packages/**", "scripts/check-bundle-secrets.mjs", "package.json"]
+  - id: ui-static
+    description: Static UI contract verification (tokens, shells, art slots, gradients) with the waypost-ui baseline ratchet; reads WAYPOST_BASE_SHA for the CI policy floor.
+    command: waypost-ui static --dir . --contract ui/contract.v1.yaml
+    report: .waypost/ui-static.findings.json
+    serial: false
+    required: true
+    timeout_seconds: 120
+    requires_bin: waypost-ui
+    paths:
+      - "ui/contract.v1.yaml"
+      - ".waypost-ui.baseline.json"
+      - "apps/web/src/**/*.css"
+      - "apps/web/src/**/*.ts"
+      - "apps/web/src/**/*.tsx"
+      - "apps/web/public/**/*.svg"
+      - "apps/web/package.json"

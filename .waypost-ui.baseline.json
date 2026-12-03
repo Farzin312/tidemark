@@ -1,0 +1,3083 @@
+{
+  "schema_version": "1",
+  "entries": [
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/activity/page.tsx",
+      "fingerprint": "0c2bb916f9f50460",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/activity/page.tsx",
+      "fingerprint": "31e6a962d72945ce",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/activity/page.tsx",
+      "fingerprint": "a5787be846e28515",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/activity/page.tsx",
+      "fingerprint": "e45394197242fa01",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/cardio/page.tsx",
+      "fingerprint": "044d3a12d9413fbc",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/cardio/page.tsx",
+      "fingerprint": "260d72c476412cbf",
+      "count": 7
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/cardio/page.tsx",
+      "fingerprint": "27e62d8a1ccc3d9f",
+      "count": 6
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/cardio/page.tsx",
+      "fingerprint": "3ae3fc803ab0cb32",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/cardio/page.tsx",
+      "fingerprint": "58dd9c65e477c57c",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/cardio/page.tsx",
+      "fingerprint": "5df0459a7b1269fb",
+      "count": 6
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/cardio/page.tsx",
+      "fingerprint": "724025692345736c",
+      "count": 15
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/cardio/page.tsx",
+      "fingerprint": "9ab2376481638aec",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/cardio/page.tsx",
+      "fingerprint": "b568d3b7c0bec0b6",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/cardio/page.tsx",
+      "fingerprint": "cec76f58d7c79583",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/cardio/page.tsx",
+      "fingerprint": "dc29c92c6497fa58",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/cardio/page.tsx",
+      "fingerprint": "e89eb8fd1e984700",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/cardio/page.tsx",
+      "fingerprint": "f1075d72d7353f8a",
+      "count": 5
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/cardio/page.tsx",
+      "fingerprint": "ffc671d53a67dc6e",
+      "count": 1
+    },
+    {
+      "code": "shell_chrome_outside_shell",
+      "path": "apps/web/src/app/(app)/coach/page.tsx",
+      "fingerprint": "e60364a2e2d43261",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/coach/page.tsx",
+      "fingerprint": "238653bbc9309760",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/app/(app)/coach/page.tsx",
+      "fingerprint": "84e1f06db6e0b8f4",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/goals/page.tsx",
+      "fingerprint": "780659aba1f7f823",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/goals/page.tsx",
+      "fingerprint": "9c7dd75d8e62fb09",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/nutrition/page.tsx",
+      "fingerprint": "0a88a9d14695dcc1",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/nutrition/page.tsx",
+      "fingerprint": "0f574e1c17a74bf1",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/nutrition/page.tsx",
+      "fingerprint": "1fed84e59ed5bd28",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/nutrition/page.tsx",
+      "fingerprint": "2b63e7ac1fdabdae",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/nutrition/page.tsx",
+      "fingerprint": "4dc5b212042d9450",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/nutrition/page.tsx",
+      "fingerprint": "5d5bc05a4fa7126f",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/nutrition/page.tsx",
+      "fingerprint": "7a7c7d9cb6266fb8",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/nutrition/page.tsx",
+      "fingerprint": "cfbcc924b5584f1a",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/nutrition/page.tsx",
+      "fingerprint": "d399af08e5549bdc",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/nutrition/page.tsx",
+      "fingerprint": "d713d064d300fd5a",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/nutrition/page.tsx",
+      "fingerprint": "f93c2b6a93077987",
+      "count": 6
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/progress/page.tsx",
+      "fingerprint": "046a869262d29549",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/progress/page.tsx",
+      "fingerprint": "0a5f9c04242bb56a",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/progress/page.tsx",
+      "fingerprint": "0cbab6484e7d8958",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/progress/page.tsx",
+      "fingerprint": "30cf5cbcebb0281d",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/progress/page.tsx",
+      "fingerprint": "3501fe56ae8739b4",
+      "count": 14
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/progress/page.tsx",
+      "fingerprint": "5cfc1d54af414402",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/progress/page.tsx",
+      "fingerprint": "6903c5097b860a23",
+      "count": 6
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/progress/page.tsx",
+      "fingerprint": "8d59bc65f279dea2",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/progress/page.tsx",
+      "fingerprint": "92e74e01a8bb9d28",
+      "count": 5
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/progress/page.tsx",
+      "fingerprint": "9e69e1448507761b",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/progress/page.tsx",
+      "fingerprint": "c654c647f6a728e2",
+      "count": 1
+    },
+    {
+      "code": "shell_chrome_outside_shell",
+      "path": "apps/web/src/app/(app)/settings/page.tsx",
+      "fingerprint": "035e2181ea175e94",
+      "count": 1
+    },
+    {
+      "code": "shell_chrome_outside_shell",
+      "path": "apps/web/src/app/(app)/settings/page.tsx",
+      "fingerprint": "7b7c3b2bc5cbb223",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/settings/page.tsx",
+      "fingerprint": "3dc17109a83ee2b6",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/settings/page.tsx",
+      "fingerprint": "4e40db264d518df9",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/settings/page.tsx",
+      "fingerprint": "846604e8baf5eaf2",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/settings/page.tsx",
+      "fingerprint": "96d2034073759b16",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/settings/page.tsx",
+      "fingerprint": "a080b4579681c32d",
+      "count": 19
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/settings/page.tsx",
+      "fingerprint": "e028b6b374997ca0",
+      "count": 11
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/settings/page.tsx",
+      "fingerprint": "fbd31929b31c6ba7",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/training/page.tsx",
+      "fingerprint": "502beb3c9e6a0fe2",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/training/page.tsx",
+      "fingerprint": "709478b912b06074",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/training/page.tsx",
+      "fingerprint": "733e65c28fc517c6",
+      "count": 7
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/training/page.tsx",
+      "fingerprint": "8e471d498045d562",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/training/page.tsx",
+      "fingerprint": "de6fc62544176bbd",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(app)/training/page.tsx",
+      "fingerprint": "e179bb8a1bff6804",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(auth)/login/LoginClient.tsx",
+      "fingerprint": "6066ac45f3c565c0",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(auth)/login/LoginClient.tsx",
+      "fingerprint": "7bd648c9b391e539",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(auth)/login/LoginClient.tsx",
+      "fingerprint": "c5ecfa1449c225bc",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(auth)/setup/SetupClient.tsx",
+      "fingerprint": "29f187d5b17e086c",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(auth)/setup/SetupClient.tsx",
+      "fingerprint": "45fa53826e09c9ec",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/(auth)/setup/SetupClient.tsx",
+      "fingerprint": "f0673093b88fd552",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/error.tsx",
+      "fingerprint": "11331061dbeb680d",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/error.tsx",
+      "fingerprint": "9a70f4789f23d1ac",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/error.tsx",
+      "fingerprint": "c00329a31cee1968",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/loading.tsx",
+      "fingerprint": "345b21ad6c7b064d",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/loading.tsx",
+      "fingerprint": "4998721f5f25759f",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/not-found.tsx",
+      "fingerprint": "12a0203b532ed5cd",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/not-found.tsx",
+      "fingerprint": "794d0670aa08b183",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/not-found.tsx",
+      "fingerprint": "a40ea4fe304027da",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/not-found.tsx",
+      "fingerprint": "c6493d2303565981",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/not-found.tsx",
+      "fingerprint": "f63b6678ba751215",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/not-found.tsx",
+      "fingerprint": "f7cb24f7256ec0a3",
+      "count": 1
+    },
+    {
+      "code": "shell_chrome_outside_shell",
+      "path": "apps/web/src/app/page.tsx",
+      "fingerprint": "cdeb83e0afb420b0",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/page.tsx",
+      "fingerprint": "45e95e17f1d09094",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/page.tsx",
+      "fingerprint": "4e081f802311a94f",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/page.tsx",
+      "fingerprint": "8894729d31ef9d51",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/page.tsx",
+      "fingerprint": "d4b711164ae38b9b",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/page.tsx",
+      "fingerprint": "f60fddf475f04ee6",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/app/page.tsx",
+      "fingerprint": "f9457599fddf576b",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/activity/Receipts.tsx",
+      "fingerprint": "07b988d482db89ed",
+      "count": 5
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/activity/Receipts.tsx",
+      "fingerprint": "23021452a53d95c0",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/activity/Receipts.tsx",
+      "fingerprint": "2d8a33d45853b816",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/activity/Receipts.tsx",
+      "fingerprint": "61bd622a0e140cad",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/activity/Receipts.tsx",
+      "fingerprint": "69b20359f875ce04",
+      "count": 2
+    },
+    {
+      "code": "tsx_inline_style_color",
+      "path": "apps/web/src/components/auth/AuthFrame.tsx",
+      "fingerprint": "08656b18d1ec53a5",
+      "count": 1
+    },
+    {
+      "code": "tsx_inline_style_color",
+      "path": "apps/web/src/components/auth/AuthFrame.tsx",
+      "fingerprint": "4527c536b845f687",
+      "count": 1
+    },
+    {
+      "code": "tsx_inline_style_color",
+      "path": "apps/web/src/components/auth/AuthFrame.tsx",
+      "fingerprint": "4b3ea4a19202c829",
+      "count": 1
+    },
+    {
+      "code": "tsx_inline_style_color",
+      "path": "apps/web/src/components/auth/AuthFrame.tsx",
+      "fingerprint": "6d31620b808242ce",
+      "count": 1
+    },
+    {
+      "code": "tsx_inline_style_color",
+      "path": "apps/web/src/components/auth/AuthFrame.tsx",
+      "fingerprint": "6d6356458e70e4e0",
+      "count": 1
+    },
+    {
+      "code": "tsx_inline_style_color",
+      "path": "apps/web/src/components/auth/AuthFrame.tsx",
+      "fingerprint": "8ec397c93306cfd3",
+      "count": 1
+    },
+    {
+      "code": "tsx_inline_style_color",
+      "path": "apps/web/src/components/auth/AuthFrame.tsx",
+      "fingerprint": "96f331e6f277011f",
+      "count": 1
+    },
+    {
+      "code": "tsx_inline_style_color",
+      "path": "apps/web/src/components/auth/AuthFrame.tsx",
+      "fingerprint": "97bf7c0aac1b5fd1",
+      "count": 1
+    },
+    {
+      "code": "tsx_inline_style_color",
+      "path": "apps/web/src/components/auth/AuthFrame.tsx",
+      "fingerprint": "b2f52a8d6fcbbc8a",
+      "count": 1
+    },
+    {
+      "code": "tsx_inline_style_color",
+      "path": "apps/web/src/components/auth/AuthFrame.tsx",
+      "fingerprint": "d4c7b8584acbd1f3",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/auth/AuthFrame.tsx",
+      "fingerprint": "0bf36d96eed8a845",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/auth/AuthFrame.tsx",
+      "fingerprint": "2dfab6ce1df3def6",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/auth/AuthFrame.tsx",
+      "fingerprint": "3ce04cf252f377ac",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/auth/AuthFrame.tsx",
+      "fingerprint": "474217b5e09bdbe3",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/auth/AuthFrame.tsx",
+      "fingerprint": "527b3e456df7e9e4",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/auth/AuthFrame.tsx",
+      "fingerprint": "578b8b9931fda737",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/auth/AuthFrame.tsx",
+      "fingerprint": "a6cb448e381e2642",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/auth/AuthFrame.tsx",
+      "fingerprint": "b277a0df495d234b",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/auth/AuthFrame.tsx",
+      "fingerprint": "c4fb4e1988d6727c",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/auth/AuthFrame.tsx",
+      "fingerprint": "52b7cb659f494f72",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/auth/AuthFrame.tsx",
+      "fingerprint": "c6f41a92750c2313",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/AutoLogToggle.tsx",
+      "fingerprint": "9dd312ee883b5ac0",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/Cards.tsx",
+      "fingerprint": "00b771315ba348c5",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/Cards.tsx",
+      "fingerprint": "17aa6363b33b0b14",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/Cards.tsx",
+      "fingerprint": "2c064817f2d0375d",
+      "count": 11
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/Cards.tsx",
+      "fingerprint": "3fbbb9bfddfa8644",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/Cards.tsx",
+      "fingerprint": "aa9a850ec17d08f5",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/Cards.tsx",
+      "fingerprint": "de933f17cf51b724",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_color",
+      "path": "apps/web/src/components/coach/CoachComposer.tsx",
+      "fingerprint": "22b58083a15f3d36",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/CoachComposer.tsx",
+      "fingerprint": "0e0b02c7e6eddfe8",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/CoachComposer.tsx",
+      "fingerprint": "2ea0903ae251d55d",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/CoachComposer.tsx",
+      "fingerprint": "30e13ba0f452ac88",
+      "count": 6
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/CoachComposer.tsx",
+      "fingerprint": "80565e35846bddeb",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/CoachComposer.tsx",
+      "fingerprint": "bb748b9ddd75a038",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/CoachComposer.tsx",
+      "fingerprint": "c7d8e93456b91eb2",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/CoachDrawer.tsx",
+      "fingerprint": "45a51dd9dc9143b0",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/CoachDrawer.tsx",
+      "fingerprint": "81700a278cc7b9f6",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/coach/CoachDrawer.tsx",
+      "fingerprint": "af6641f46163208d",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/CoachThread.tsx",
+      "fingerprint": "0f850c4705b1bb1e",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/CoachThread.tsx",
+      "fingerprint": "174ed3aca9d0411d",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/CoachThread.tsx",
+      "fingerprint": "33b6fdd35f716cba",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/CoachThread.tsx",
+      "fingerprint": "4325ca925442ee1f",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/CoachThread.tsx",
+      "fingerprint": "4f668edf0806331c",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/CoachThread.tsx",
+      "fingerprint": "7e7af8ddb21597d1",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/CoachThread.tsx",
+      "fingerprint": "ace6ce85af98449f",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/CoachThread.tsx",
+      "fingerprint": "d42148d352d51b5f",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/coach/CoachThread.tsx",
+      "fingerprint": "5753b43e8b7eea48",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/InstrumentFrame.tsx",
+      "fingerprint": "0006712d37b9a4cb",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/Instruments.tsx",
+      "fingerprint": "062ce987d686fc50",
+      "count": 8
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/Instruments.tsx",
+      "fingerprint": "2d7f6103bfb1a93f",
+      "count": 15
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/Instruments.tsx",
+      "fingerprint": "6dd5dc1ad6da0f75",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/Instruments.tsx",
+      "fingerprint": "b4aeed9110265270",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/Markdown.tsx",
+      "fingerprint": "a0dd2f9d60af2677",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/Playful.tsx",
+      "fingerprint": "486891e671bba9c2",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/Playful.tsx",
+      "fingerprint": "4dc43afca88b7a2b",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/Playful.tsx",
+      "fingerprint": "9c10cfdce80bacf1",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/Playful.tsx",
+      "fingerprint": "b288531add067909",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/Playful.tsx",
+      "fingerprint": "e492dcf656d7a33b",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/coach/Playful.tsx",
+      "fingerprint": "15d35d2a935bc7d7",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/QuickLogBar.tsx",
+      "fingerprint": "2165757e8f3da0a8",
+      "count": 7
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/QuickLogBar.tsx",
+      "fingerprint": "2bff1053f558373a",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/QuickLogBar.tsx",
+      "fingerprint": "8ba4239356777838",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/QuickLogBar.tsx",
+      "fingerprint": "9a68c388f30bc751",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/QuickLogBar.tsx",
+      "fingerprint": "a482d9829e4be850",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/coach/QuickLogBar.tsx",
+      "fingerprint": "d979ef1305d3fa38",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/VisionAttach.tsx",
+      "fingerprint": "78d3ae87391ac6bb",
+      "count": 9
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/VisionAttach.tsx",
+      "fingerprint": "78f78bfc418787a9",
+      "count": 12
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/VisionAttach.tsx",
+      "fingerprint": "af2b58d4c958f7f8",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/VisionAttach.tsx",
+      "fingerprint": "b791855f14c13d61",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/VoiceCallOverlay.tsx",
+      "fingerprint": "59e0367b8dce2b8e",
+      "count": 5
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/VoiceCallOverlay.tsx",
+      "fingerprint": "b44d699613acc625",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/VoiceCallOverlay.tsx",
+      "fingerprint": "ed91bd91379d96d7",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/VoiceRecorder.tsx",
+      "fingerprint": "57470685704c29b1",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/VoiceRecorder.tsx",
+      "fingerprint": "785d50d4d1850d9e",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/VoiceRecorder.tsx",
+      "fingerprint": "a69798d7bd9235de",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/coach/VoiceRecorder.tsx",
+      "fingerprint": "e7056a55e94b8183",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_color",
+      "path": "apps/web/src/components/gamification/AchievementsHub.tsx",
+      "fingerprint": "7208e38618bcd637",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_color",
+      "path": "apps/web/src/components/gamification/AchievementsHub.tsx",
+      "fingerprint": "f02920e1928dc86b",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/gamification/AchievementsHub.tsx",
+      "fingerprint": "b717ea33df72c987",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/gamification/CompanionStudio.tsx",
+      "fingerprint": "0afc4674bc307096",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/gamification/TideCompanionCard.tsx",
+      "fingerprint": "2a8727555372b7a0",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/gamification/TideCompanionCard.tsx",
+      "fingerprint": "9ff17eb3bec605e0",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/GoalCards.tsx",
+      "fingerprint": "68974c95e315e9a2",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/GoalCards.tsx",
+      "fingerprint": "6fb22729491c50ba",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/GoalCards.tsx",
+      "fingerprint": "8de97191d8b22e44",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/GoalCards.tsx",
+      "fingerprint": "bb9e293c01a06aca",
+      "count": 5
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/GoalCards.tsx",
+      "fingerprint": "c4c36c4289693aa3",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/GoalCards.tsx",
+      "fingerprint": "c5d56b0c53a6db24",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/GoalCards.tsx",
+      "fingerprint": "c97387ed18de6a1a",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/GoalCards.tsx",
+      "fingerprint": "e5e91d2925c355db",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/GoalCards.tsx",
+      "fingerprint": "ed0f94dbf7953f5c",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/GoalCards.tsx",
+      "fingerprint": "f1236c056e6fb936",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/MacroBuilder.tsx",
+      "fingerprint": "09971cb9069551f2",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/MacroBuilder.tsx",
+      "fingerprint": "375fcba49a11729c",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/MacroBuilder.tsx",
+      "fingerprint": "4a5b31f35bc03839",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/MacroBuilder.tsx",
+      "fingerprint": "5ef135f616fe2977",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/MacroBuilder.tsx",
+      "fingerprint": "6dbfeb9060bb6722",
+      "count": 6
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/MacroBuilder.tsx",
+      "fingerprint": "9624bb9b432a9cb6",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/MacroBuilder.tsx",
+      "fingerprint": "a2094ff19a6e9124",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/MacroBuilder.tsx",
+      "fingerprint": "a4e28228ade9a769",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/MacroBuilder.tsx",
+      "fingerprint": "b30858d2057882ee",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/goals/MacroBuilder.tsx",
+      "fingerprint": "07c2f7038f600c44",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/WeightCone.tsx",
+      "fingerprint": "027c909ef79026a4",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/WeightCone.tsx",
+      "fingerprint": "0bce4d2803b6d338",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/WeightCone.tsx",
+      "fingerprint": "24c31e5cf4cf33e7",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/WeightCone.tsx",
+      "fingerprint": "327e70a3db125bc4",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/WeightCone.tsx",
+      "fingerprint": "49e8bf2e182284f2",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/WeightCone.tsx",
+      "fingerprint": "69b34a956f2d9f35",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/WeightCone.tsx",
+      "fingerprint": "6c87673208dfd601",
+      "count": 6
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/WeightCone.tsx",
+      "fingerprint": "8d5aa8ade74fd739",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/WeightCone.tsx",
+      "fingerprint": "b3a41688d10312b1",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/goals/WeightCone.tsx",
+      "fingerprint": "d0c74cdcda771506",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/AddFoodSheet.tsx",
+      "fingerprint": "182204ca03f63b62",
+      "count": 5
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/AddFoodSheet.tsx",
+      "fingerprint": "18a6253be7526d6a",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/AddFoodSheet.tsx",
+      "fingerprint": "48f4bfc059a9646f",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/AddFoodSheet.tsx",
+      "fingerprint": "4db7f21c9f584e5d",
+      "count": 5
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/AddFoodSheet.tsx",
+      "fingerprint": "92c0837699799944",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/AddFoodSheet.tsx",
+      "fingerprint": "d3048b941e3983db",
+      "count": 5
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/AliasManager.tsx",
+      "fingerprint": "0775ad9609f47173",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/AliasManager.tsx",
+      "fingerprint": "3c3de3b38fb70685",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/AliasManager.tsx",
+      "fingerprint": "82c1fb70e321a724",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/AliasManager.tsx",
+      "fingerprint": "d22b81b24e635608",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/AliasManager.tsx",
+      "fingerprint": "f9cfeb88be9f87c4",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/BarcodeModal.tsx",
+      "fingerprint": "024f0641f9d08964",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/BarcodeModal.tsx",
+      "fingerprint": "11fe17f6a247c7a6",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/BarcodeModal.tsx",
+      "fingerprint": "37efb964143cf3a1",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/BarcodeModal.tsx",
+      "fingerprint": "4b9ce81eff374d8a",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/BarcodeModal.tsx",
+      "fingerprint": "978ebcf11a81f015",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/BarcodeModal.tsx",
+      "fingerprint": "bf001018066eba92",
+      "count": 8
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/BarcodeModal.tsx",
+      "fingerprint": "ccbf566c9c9ddf77",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/BarcodeModal.tsx",
+      "fingerprint": "e82ff1aecc12e749",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/BulkStudio.tsx",
+      "fingerprint": "13b0db11541bc6b8",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/BulkStudio.tsx",
+      "fingerprint": "630328ea49a3eb93",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/BulkStudio.tsx",
+      "fingerprint": "8f2dc19de07ff130",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/BulkStudio.tsx",
+      "fingerprint": "be72543183b20379",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/BulkStudio.tsx",
+      "fingerprint": "f6a67530ec625d47",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/nutrition/BulkStudio.tsx",
+      "fingerprint": "1de2fd4aaba53ee2",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/CustomFoodsManager.tsx",
+      "fingerprint": "2dbce30eaf243cbe",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/CustomFoodsManager.tsx",
+      "fingerprint": "913bcd3308650c46",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/CustomFoodsManager.tsx",
+      "fingerprint": "bb8ce927b22d9a89",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/CustomFoodsManager.tsx",
+      "fingerprint": "beecf1e7a430e3e6",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/CustomFoodsManager.tsx",
+      "fingerprint": "d52e214c0136522f",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/CustomFoodsManager.tsx",
+      "fingerprint": "ec20518811f2696d",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/FoodSearch.tsx",
+      "fingerprint": "0bed0a89fc6a52c4",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/FoodSearch.tsx",
+      "fingerprint": "359b0712b2756020",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/FoodSearch.tsx",
+      "fingerprint": "5ba3f924793dff8a",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/FoodSearch.tsx",
+      "fingerprint": "60155a0f15795710",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/FoodSearch.tsx",
+      "fingerprint": "7609b840502213d5",
+      "count": 12
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/FoodSearch.tsx",
+      "fingerprint": "be46cc632c129d32",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/FoodSearch.tsx",
+      "fingerprint": "ee5081c54c8ab58c",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/FoodSearch.tsx",
+      "fingerprint": "ff6573eceee0ff96",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/MealCard.tsx",
+      "fingerprint": "5971716aa0ccb9da",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/MealCard.tsx",
+      "fingerprint": "80c5b3b92b9e9a28",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/MealCard.tsx",
+      "fingerprint": "a6786e65a177753f",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/MealCard.tsx",
+      "fingerprint": "aba4d0d29d2ab9d6",
+      "count": 9
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/MealCard.tsx",
+      "fingerprint": "b5c861d908d7a4e5",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/MealCard.tsx",
+      "fingerprint": "fcc5f21e5b619df9",
+      "count": 9
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/MicroPanel.tsx",
+      "fingerprint": "9d40ffeac15a255a",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/MicroPanel.tsx",
+      "fingerprint": "a3316f2b0234f81d",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/MicroPanel.tsx",
+      "fingerprint": "a9508092748a4643",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/MicroPanel.tsx",
+      "fingerprint": "eab8887be772ce8b",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/PrepSplit.tsx",
+      "fingerprint": "4539a316148329b4",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/PrepSplit.tsx",
+      "fingerprint": "a0ecec0cccbebdfd",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/PrepSplit.tsx",
+      "fingerprint": "aa275a9e7d3b30a6",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/PrepSplit.tsx",
+      "fingerprint": "bd120a76c4523e09",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/PrepSplit.tsx",
+      "fingerprint": "c164d9824410eecd",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/PrepSplit.tsx",
+      "fingerprint": "ddd7ea17699c3e55",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/QuickCustomFood.tsx",
+      "fingerprint": "1a04be5d4900fdcc",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/QuickCustomFood.tsx",
+      "fingerprint": "edfcdda751ac9189",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/RecipeBuilder.tsx",
+      "fingerprint": "055b4b469b37cd54",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/RecipeBuilder.tsx",
+      "fingerprint": "2fd8f241bb650b3c",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/RecipeBuilder.tsx",
+      "fingerprint": "4f011505447d77fe",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/RecipeBuilder.tsx",
+      "fingerprint": "564d1e1ca6d59d57",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/RecipeBuilder.tsx",
+      "fingerprint": "72ecbe014cee1292",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/RecipeBuilder.tsx",
+      "fingerprint": "95749303a375f4c6",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/RecipeBuilder.tsx",
+      "fingerprint": "9633aa791a1d6ce6",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/RecipeBuilder.tsx",
+      "fingerprint": "ab75ba5f6a56bc7d",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/RecipeBuilder.tsx",
+      "fingerprint": "ae64c8d3ba91ab55",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/RecipeBuilder.tsx",
+      "fingerprint": "ec0abf3ce20d45dc",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/StagingList.tsx",
+      "fingerprint": "0444fc49c899db50",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/StagingList.tsx",
+      "fingerprint": "18d3908880451a43",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/StagingList.tsx",
+      "fingerprint": "2e02a5ee2f093e88",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/StagingList.tsx",
+      "fingerprint": "73e0c24cd5ddbece",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/StagingList.tsx",
+      "fingerprint": "b7d45fc23741ec06",
+      "count": 5
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/StagingList.tsx",
+      "fingerprint": "d4443a106cded722",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/nutrition/StagingList.tsx",
+      "fingerprint": "d8d2a3b428383278",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/progress/Backfill.tsx",
+      "fingerprint": "16ecad7ce0fe0dc5",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/progress/Backfill.tsx",
+      "fingerprint": "8252e18b52db37b3",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/progress/Backfill.tsx",
+      "fingerprint": "a4115a42f2c340e9",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/progress/Backfill.tsx",
+      "fingerprint": "de25d2ca6c496cce",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/progress/MeasurementHistory.tsx",
+      "fingerprint": "975544622ebe2641",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/progress/MeasurementHistory.tsx",
+      "fingerprint": "d411b11e301ac4d7",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/progress/MeasurementHistory.tsx",
+      "fingerprint": "f216d063f6de0df9",
+      "count": 1
+    },
+    {
+      "code": "tsx_inline_style_color",
+      "path": "apps/web/src/components/progress/TdeeMath.tsx",
+      "fingerprint": "ea30f8d4a1ad198c",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/progress/TdeeMath.tsx",
+      "fingerprint": "01b9d72f68b02cc3",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/progress/TdeeMath.tsx",
+      "fingerprint": "381f5aadc7b87258",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/progress/TdeeMath.tsx",
+      "fingerprint": "7024f6321d8d8a3d",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/progress/TdeeMath.tsx",
+      "fingerprint": "78268b7fd8d6d796",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/progress/TdeeMath.tsx",
+      "fingerprint": "92024caa58ae18a5",
+      "count": 10
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/progress/TdeeMath.tsx",
+      "fingerprint": "c315024ed197089e",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/progress/TdeeMath.tsx",
+      "fingerprint": "cd35c4342ad98634",
+      "count": 7
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/progress/TdeeMath.tsx",
+      "fingerprint": "f9445e1714c0009e",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/progress/TdeeMath.tsx",
+      "fingerprint": "3cccc46bc6662c6c",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/progress/TdeeMath.tsx",
+      "fingerprint": "4a4002aee020174b",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/progress/WeightChart.tsx",
+      "fingerprint": "0ce56217867a46fc",
+      "count": 7
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/progress/WeightChart.tsx",
+      "fingerprint": "58e91328771c13cc",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/progress/WeightChart.tsx",
+      "fingerprint": "df4c2ccb61f0f9eb",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/progress/WeightChart.tsx",
+      "fingerprint": "e6fa44dc453f5105",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/progress/WeightChart.tsx",
+      "fingerprint": "ef43b07392d71e4f",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/settings/Account.tsx",
+      "fingerprint": "17478790a316feea",
+      "count": 8
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/settings/Account.tsx",
+      "fingerprint": "1d54b1e2e0971d16",
+      "count": 8
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/settings/Account.tsx",
+      "fingerprint": "1d9f85472e2da727",
+      "count": 7
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/settings/Account.tsx",
+      "fingerprint": "f91eacdc966bfb5c",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/settings/CoachProfile.tsx",
+      "fingerprint": "88d684cc96085f88",
+      "count": 5
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/settings/CoachProfile.tsx",
+      "fingerprint": "8ef580806ca1758c",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/settings/CoachProfile.tsx",
+      "fingerprint": "cce44dda28a67c4a",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/settings/Connections.tsx",
+      "fingerprint": "08a8abdef1986609",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/settings/Connections.tsx",
+      "fingerprint": "82cb66de87df947e",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/settings/Connections.tsx",
+      "fingerprint": "8d6bcff2797c3356",
+      "count": 11
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/settings/Connections.tsx",
+      "fingerprint": "a98476f70b395539",
+      "count": 5
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/settings/Connections.tsx",
+      "fingerprint": "ac3d150862c3f7ba",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/settings/Connections.tsx",
+      "fingerprint": "c72475ca4d2cdfac",
+      "count": 16
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/settings/DataPanels.tsx",
+      "fingerprint": "0c79986a467d21bd",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/settings/DataPanels.tsx",
+      "fingerprint": "1109fdeb31e245ed",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/settings/DataPanels.tsx",
+      "fingerprint": "3767307f29eeac8a",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/settings/DataPanels.tsx",
+      "fingerprint": "52ad7ff12d23c1e6",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/settings/DataPanels.tsx",
+      "fingerprint": "e975e21b34d09a91",
+      "count": 8
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/shell/ShellFrame.tsx",
+      "fingerprint": "3964f772b249abed",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/shell/ShellFrame.tsx",
+      "fingerprint": "77fff0dc4f14afab",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/shell/ShellFrame.tsx",
+      "fingerprint": "83e2b3b178161969",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/shell/ShellFrame.tsx",
+      "fingerprint": "9a873e4492033f94",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/shell/ShellFrame.tsx",
+      "fingerprint": "c8cde9cea2a32422",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/shell/ShellFrame.tsx",
+      "fingerprint": "cf25b950e8b58a0e",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/shell/ShellFrame.tsx",
+      "fingerprint": "d37ae990b4a7ca10",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/shell/ShellFrame.tsx",
+      "fingerprint": "de1c95d0557e4433",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/shell/ShellFrame.tsx",
+      "fingerprint": "e493f3470f2f0398",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/shell/ShellFrame.tsx",
+      "fingerprint": "f49b49d5fe7a0750",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/shell/ShellFrame.tsx",
+      "fingerprint": "f956c318d4f54bd7",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/shell/ShellFrame.tsx",
+      "fingerprint": "28eb1352117eb81f",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/shell/ShellFrame.tsx",
+      "fingerprint": "5ef32cf963f02538",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/shell/ShellFrame.tsx",
+      "fingerprint": "6b4377f2d658b836",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/shell/ShellFrame.tsx",
+      "fingerprint": "bb276c76ea1e8445",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/shell/ShellFrame.tsx",
+      "fingerprint": "bde60d6a75d742ce",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/shell/ShellFrame.tsx",
+      "fingerprint": "c4788bab834f17a9",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/BodyPulse.tsx",
+      "fingerprint": "5abcd56b65b1a54e",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/BodyPulse.tsx",
+      "fingerprint": "6c2cda667ef2d095",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/BodyPulse.tsx",
+      "fingerprint": "9e8c46d2482a773f",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/BodyPulse.tsx",
+      "fingerprint": "c22876056c5b66a1",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/BodyPulse.tsx",
+      "fingerprint": "e1402f422380e39e",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/BodyPulse.tsx",
+      "fingerprint": "f744733783d5e804",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/ChronicleStream.tsx",
+      "fingerprint": "14ad2afc7297c3ee",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/ChronicleStream.tsx",
+      "fingerprint": "19c910fef48945f9",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/ChronicleStream.tsx",
+      "fingerprint": "417f6f11eb9f8f39",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/ChronicleStream.tsx",
+      "fingerprint": "61596481d70670a2",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/ChronicleStream.tsx",
+      "fingerprint": "7d052135ec511038",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/ChronicleStream.tsx",
+      "fingerprint": "80aafa06d2398f26",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/ChronicleStream.tsx",
+      "fingerprint": "a1fc6b7f70482ea5",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/ChronicleStream.tsx",
+      "fingerprint": "b735e77591e409d5",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/ChronicleStream.tsx",
+      "fingerprint": "e124b16eac0a85c9",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/ChronicleStream.tsx",
+      "fingerprint": "e1d000bea1adc31d",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/today/ChronicleStream.tsx",
+      "fingerprint": "1fa8bcc1bb45ae49",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/today/ChronicleStream.tsx",
+      "fingerprint": "3ec82e08d20a7fca",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/today/ChronicleStream.tsx",
+      "fingerprint": "5cc06d68f26e66ab",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/today/ChronicleStream.tsx",
+      "fingerprint": "886a69b6802bfbac",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/today/ChronicleStream.tsx",
+      "fingerprint": "9ad3c168ad691a88",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/today/ChronicleStream.tsx",
+      "fingerprint": "c399843c4f654d70",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/DateStepper.tsx",
+      "fingerprint": "0f118e982d84ab6e",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/DateStepper.tsx",
+      "fingerprint": "35f0acfa4dca0505",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/DateStepper.tsx",
+      "fingerprint": "bb8e3335050a81f4",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/DateStepper.tsx",
+      "fingerprint": "d7c37445aae05340",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/today/DateStepper.tsx",
+      "fingerprint": "a43c88384a08f807",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/HydrationStrip.tsx",
+      "fingerprint": "515b24a121d70b3c",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/HydrationStrip.tsx",
+      "fingerprint": "57d1c56416257c3c",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/HydrationStrip.tsx",
+      "fingerprint": "b93e0ceddaa8c42c",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/HydrationStrip.tsx",
+      "fingerprint": "ee4ff2da1fd37cbb",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/MomentumStrip.tsx",
+      "fingerprint": "147ae1f501c71925",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/MomentumStrip.tsx",
+      "fingerprint": "3c8622e34a80d55f",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/OnboardingGuide.tsx",
+      "fingerprint": "1464f8e722648e3b",
+      "count": 11
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/OnboardingGuide.tsx",
+      "fingerprint": "1cf8bfd58365f0b1",
+      "count": 9
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/OnboardingGuide.tsx",
+      "fingerprint": "23260ca8bc95d59d",
+      "count": 13
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/OnboardingGuide.tsx",
+      "fingerprint": "4141e7f69aa72bd4",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/OnboardingGuide.tsx",
+      "fingerprint": "a7af1d0a8fd5d80c",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/OnboardingGuide.tsx",
+      "fingerprint": "ac157af7aa275293",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/OnboardingGuide.tsx",
+      "fingerprint": "c438f8fccc3a368a",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/OnboardingGuide.tsx",
+      "fingerprint": "e88e5a4b6dca8d13",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/StreakStrip.tsx",
+      "fingerprint": "1e3e45e5c131d4fe",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/StreakStrip.tsx",
+      "fingerprint": "2bbf902f7734e2c0",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/StreakStrip.tsx",
+      "fingerprint": "3329067d754000ca",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/StreakStrip.tsx",
+      "fingerprint": "9023618fb6ca6719",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/StreakStrip.tsx",
+      "fingerprint": "905fb1b61e9c5868",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/StreakStrip.tsx",
+      "fingerprint": "9b12f7d851c9c3c7",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/StreakStrip.tsx",
+      "fingerprint": "d7faae2e81f84076",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/StreakStrip.tsx",
+      "fingerprint": "fe2dd8e73d6ddbd7",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/today/StreakStrip.tsx",
+      "fingerprint": "7fc10ef96361d0e5",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/TrainingCard.tsx",
+      "fingerprint": "2373446a60beb79c",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/TrainingCard.tsx",
+      "fingerprint": "371f65656247cf28",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/TrainingCard.tsx",
+      "fingerprint": "788a708435fbe2ac",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/TrainingCard.tsx",
+      "fingerprint": "8afc7a8659c1870b",
+      "count": 7
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/TrainingCard.tsx",
+      "fingerprint": "9c439adbc55a0b0f",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/TrainingCard.tsx",
+      "fingerprint": "c0af7aa560a9d878",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/TrainingCard.tsx",
+      "fingerprint": "ce41d87232d4f577",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/TrainingCard.tsx",
+      "fingerprint": "d83d1c2986e9ac27",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/today/TrainingCard.tsx",
+      "fingerprint": "ec9ba2bc47750c5c",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/today/TrainingCard.tsx",
+      "fingerprint": "189e5592e8730649",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Adherence.tsx",
+      "fingerprint": "22cae2690e0f35b1",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Adherence.tsx",
+      "fingerprint": "2f4ceb22a4253c9c",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Adherence.tsx",
+      "fingerprint": "313ba243f295125a",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Adherence.tsx",
+      "fingerprint": "5916ed75eb2523af",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/LiveSession.tsx",
+      "fingerprint": "16b97f45b62984b0",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/LiveSession.tsx",
+      "fingerprint": "242c4c2c375ecdc7",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/LiveSession.tsx",
+      "fingerprint": "24410fc2cbed854c",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/LiveSession.tsx",
+      "fingerprint": "4be8b1db100ce2ff",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/LiveSession.tsx",
+      "fingerprint": "6f7586471cba1775",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/LiveSession.tsx",
+      "fingerprint": "7521531f261edc3a",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/LiveSession.tsx",
+      "fingerprint": "e10a07a6310258f4",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/LiveSession.tsx",
+      "fingerprint": "f809dadb09a27562",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/LiveSession.tsx",
+      "fingerprint": "fb7da10d79050599",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/LiveTools.tsx",
+      "fingerprint": "24ca6b1a175adaf2",
+      "count": 5
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/LiveTools.tsx",
+      "fingerprint": "2acd440e94781d72",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/LiveTools.tsx",
+      "fingerprint": "72cf10896351f21e",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/LiveTools.tsx",
+      "fingerprint": "95048cb503038adf",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/LiveTools.tsx",
+      "fingerprint": "b27c03e28c8e6bb6",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/LiveTools.tsx",
+      "fingerprint": "f53dc7e37c800c7d",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/MuscleMap.tsx",
+      "fingerprint": "74169324ab8d6a11",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/PlateLoader.tsx",
+      "fingerprint": "0003904547f7e473",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/PlateLoader.tsx",
+      "fingerprint": "6d1d3fcdf295951a",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/PlateLoader.tsx",
+      "fingerprint": "7cb99316af8ad0fc",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/PlateLoader.tsx",
+      "fingerprint": "911e9c5b612325fb",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/PlateLoader.tsx",
+      "fingerprint": "b5e194951b891a29",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/ProgramBuilder.tsx",
+      "fingerprint": "205be7263253d517",
+      "count": 10
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/ProgramBuilder.tsx",
+      "fingerprint": "5884efb448ee5f9c",
+      "count": 10
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/ProgramBuilder.tsx",
+      "fingerprint": "64db03242ec0b072",
+      "count": 10
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/ProgramBuilder.tsx",
+      "fingerprint": "79621413a5b252e5",
+      "count": 5
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/ProgramBuilder.tsx",
+      "fingerprint": "94631352f0ebaeec",
+      "count": 6
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/ProgramBuilder.tsx",
+      "fingerprint": "dd8241b49bbb144b",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/ProgramBuilder.tsx",
+      "fingerprint": "f711f79bc5ebb88f",
+      "count": 8
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/ProgramsHub.tsx",
+      "fingerprint": "03c800cf0a261a18",
+      "count": 5
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/ProgramsHub.tsx",
+      "fingerprint": "04b22cdaf652ea5c",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/ProgramsHub.tsx",
+      "fingerprint": "1610534c23d10933",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/ProgramsHub.tsx",
+      "fingerprint": "2bd7fe4a163abe28",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/ProgramsHub.tsx",
+      "fingerprint": "64435e35b34b9f20",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/ProgramsHub.tsx",
+      "fingerprint": "6aff8c227e5cabcf",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/ProgramsHub.tsx",
+      "fingerprint": "6b01a706ef87ef83",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/ProgramsHub.tsx",
+      "fingerprint": "81abd80a6b1c747f",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/ProgramsHub.tsx",
+      "fingerprint": "8e31014a395ba83c",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/ProgramsHub.tsx",
+      "fingerprint": "934de8ad896a124d",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/ProgramsHub.tsx",
+      "fingerprint": "ac217db54137c1ad",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/ProgramsHub.tsx",
+      "fingerprint": "c3ba959224c82cd9",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/ProgramsHub.tsx",
+      "fingerprint": "c61c6c42f4122683",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/ProgramsHub.tsx",
+      "fingerprint": "cdae949b76dfaa3b",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/RestTimer.tsx",
+      "fingerprint": "1db09f4922a248c1",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/RestTimer.tsx",
+      "fingerprint": "2740fdc1e1229dbd",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/RestTimer.tsx",
+      "fingerprint": "a0c2b7df3730a4ac",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/RestTimer.tsx",
+      "fingerprint": "f106553c4880f9bc",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Sections.tsx",
+      "fingerprint": "0205eace80b67079",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Sections.tsx",
+      "fingerprint": "0e3a643ba525e63a",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Sections.tsx",
+      "fingerprint": "250d8496d92148bc",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Sections.tsx",
+      "fingerprint": "37df7e6eeccd3a14",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Sections.tsx",
+      "fingerprint": "382855e5082f7cb9",
+      "count": 28
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Sections.tsx",
+      "fingerprint": "62330d783e815edb",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Sections.tsx",
+      "fingerprint": "72f3b039a5dbec8b",
+      "count": 19
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Sections.tsx",
+      "fingerprint": "74c2cf2789f87809",
+      "count": 9
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Sections.tsx",
+      "fingerprint": "85cef183ab86b85d",
+      "count": 9
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Sections.tsx",
+      "fingerprint": "9b46c556c6676f2c",
+      "count": 9
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Sections.tsx",
+      "fingerprint": "acbf4db6727d55ff",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Sections.tsx",
+      "fingerprint": "bbaf0a471a3f3b2c",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Sections.tsx",
+      "fingerprint": "c74b746a9d88e1a7",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Sections.tsx",
+      "fingerprint": "e914936b82483720",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Sections.tsx",
+      "fingerprint": "eb49f902addf5c34",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Sections.tsx",
+      "fingerprint": "ebad98b8c54ef064",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Sections.tsx",
+      "fingerprint": "ec6a793fe8138d17",
+      "count": 5
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Sections.tsx",
+      "fingerprint": "ee724a1893de1dc3",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Sections.tsx",
+      "fingerprint": "f46d82cf7837b93a",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Sections.tsx",
+      "fingerprint": "f4e0720496693edd",
+      "count": 10
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/Sections.tsx",
+      "fingerprint": "fa2e7f71d30fc957",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SessionLog.tsx",
+      "fingerprint": "15f2558976245a45",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SessionLog.tsx",
+      "fingerprint": "23b53cc64f98e808",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SessionLog.tsx",
+      "fingerprint": "429db4408548cf77",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SessionLog.tsx",
+      "fingerprint": "d21f7d48c4012c84",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SessionRecap.tsx",
+      "fingerprint": "09826cbf8010c8d6",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SessionRecap.tsx",
+      "fingerprint": "1640b5f8d026d538",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SessionRecap.tsx",
+      "fingerprint": "360f631396ab29c6",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SessionRecap.tsx",
+      "fingerprint": "39a34d8682ddc68d",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SessionRecap.tsx",
+      "fingerprint": "4e862d548856f9cb",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SessionRecap.tsx",
+      "fingerprint": "702f62e6d75b5a6f",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SessionRecap.tsx",
+      "fingerprint": "9482def063e73bc2",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SessionRecap.tsx",
+      "fingerprint": "af12f28465a5ffb4",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SessionRecap.tsx",
+      "fingerprint": "eebed0cabae38d2b",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SetEditor.tsx",
+      "fingerprint": "0f24be72b561b1b6",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SetEditor.tsx",
+      "fingerprint": "2ff3cdb11cc6d1b6",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SetLogger.tsx",
+      "fingerprint": "04ec85ce7dbf1249",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SetLogger.tsx",
+      "fingerprint": "14c0c6ea73e22498",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SetLogger.tsx",
+      "fingerprint": "14ee1bd5cdc1fa21",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SetLogger.tsx",
+      "fingerprint": "161143bb99aeb9ed",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SetLogger.tsx",
+      "fingerprint": "2da95eb9c8cc687c",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SetLogger.tsx",
+      "fingerprint": "2e36fd8a8e71f4bd",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SetLogger.tsx",
+      "fingerprint": "74de4147f9809fe5",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SetLogger.tsx",
+      "fingerprint": "869431d79f534827",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SetLogger.tsx",
+      "fingerprint": "d3650935b73eb6b7",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SetLogger.tsx",
+      "fingerprint": "d3fe90cebdf95020",
+      "count": 5
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SetStaging.tsx",
+      "fingerprint": "133fe29e794de194",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SetStaging.tsx",
+      "fingerprint": "af29638c0b24860b",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SetStaging.tsx",
+      "fingerprint": "bd9c9f15c0f9a324",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SetStaging.tsx",
+      "fingerprint": "c3f5617e3bfe0350",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/training/SetStaging.tsx",
+      "fingerprint": "f6569f8cadc3d073",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/ui/Celebrate.tsx",
+      "fingerprint": "0bb5ca84c1ea3880",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_spacing",
+      "path": "apps/web/src/components/ui/Num.tsx",
+      "fingerprint": "3f676cff71d66d69",
+      "count": 2
+    },
+    {
+      "code": "tw_arbitrary_color",
+      "path": "apps/web/src/components/ui/Toast.tsx",
+      "fingerprint": "61fe77bdce80a5cc",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/ui/Toast.tsx",
+      "fingerprint": "2c1298136df1ddd2",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/ui/Toast.tsx",
+      "fingerprint": "476a7c0041ca632f",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/ui/kit.tsx",
+      "fingerprint": "1d0caffa93a28156",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/ui/kit.tsx",
+      "fingerprint": "20b35c38e0971894",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/ui/kit.tsx",
+      "fingerprint": "24f25c54d2c1dd76",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/ui/kit.tsx",
+      "fingerprint": "2945b47b9e9938ae",
+      "count": 4
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/ui/kit.tsx",
+      "fingerprint": "5ac396bad402e404",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/ui/kit.tsx",
+      "fingerprint": "7a273d83765bcec6",
+      "count": 3
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/ui/kit.tsx",
+      "fingerprint": "7b69051f4f1231bc",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/ui/kit.tsx",
+      "fingerprint": "7e104357290a9e3c",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/ui/kit.tsx",
+      "fingerprint": "85c02fcb32d18865",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/ui/kit.tsx",
+      "fingerprint": "930e12df3562c912",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/ui/kit.tsx",
+      "fingerprint": "ba22c6f1b2cf35aa",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/ui/kit.tsx",
+      "fingerprint": "c47f4ca5d78abed0",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/ui/kit.tsx",
+      "fingerprint": "cdbfbe8665d2028a",
+      "count": 1
+    },
+    {
+      "code": "tw_arbitrary_font_size",
+      "path": "apps/web/src/components/ui/kit.tsx",
+      "fingerprint": "f5281592e1e6f062",
+      "count": 1
+    }
+  ]
+}

@@ -7,6 +7,10 @@ description: >-
 
 # Tidemark Security, Multi-User Isolation & Deployment
 
+**Use when:** touching auth, sessions, crypto, rate limits, CSRF/headers, RLS or tenant isolation, migrations, env templates, Docker/Vercel/Fly deployment, or self-hosting docs.
+
+**Skip when:** the change is UI, domain math, or MCP tool contracts with no auth, secret, tenancy, or deployment impact.
+
 ## Security Architecture
 - **Auth & Sessions (`packages/app/src/auth.ts`, `packages/crypto`):** Argon2id (19 MiB, 2 iterations, 1 lane), timing-equalized dummy hash for unknown / disabled / locked / passwordless accounts, encrypted JWE `HttpOnly`/`SameSite=Lax` cookies (`__Host-` + `Secure` in HTTPS prod) tied to `users.session_epoch`. **Sign out all devices** bumps the epoch AND revokes every `mcp_tokens` row (`user_revoked`).
 - **Brute force (MED-2 / LOW-2):** failures are counted per **(identifier, client IP)** in `auth:login_pair` (5 / 15 min, HMAC subject keyed from `CADENCE_SESSION_SECRET`, serialized with a per-pair advisory lock). The bucket is peeked BEFORE the account lookup, so real and unknown identifiers get the identical `429`; another IP is unaffected (no lockout DoS). Backstop: 25 failures from any IPs lock the account for 15 min, answered with the generic `401` (no lock oracle). `auth:login` (15 / 5 min per IP) still applies at the route.

@@ -1,0 +1,227 @@
+{
+  "schema_version": "1",
+  "entries": [
+    {
+      "code": "hardcoded_secret",
+      "path": ".github/workflows/waypost.yml",
+      "fingerprint": "450b9c4225352898581464e605bd20f1b5f5d110ff85bcaed19fe033b58109ec",
+      "count": 1
+    },
+    {
+      "code": "module_size_limit",
+      "path": "apps/web/src/app/(app)/cardio/page.tsx",
+      "fingerprint": "71bedd2d48b15656ad8670b33a95aad5447f1eb42688476bf37c7244345113c1",
+      "count": 1386
+    },
+    {
+      "code": "module_size_limit",
+      "path": "apps/web/src/app/(app)/nutrition/page.tsx",
+      "fingerprint": "636df8afd51e94df963496b98b2cb175fa71490918d83b5edfbee8b34c5fc33e",
+      "count": 705
+    },
+    {
+      "code": "module_size_limit",
+      "path": "apps/web/src/app/(app)/settings/page.tsx",
+      "fingerprint": "cb8610ddd354460246da6500b5f912354329dafa4ac9019ac5312ceba8de3b0f",
+      "count": 1366
+    },
+    {
+      "code": "module_size_limit",
+      "path": "apps/web/src/components/coach/Cards.tsx",
+      "fingerprint": "9814c8e9689a48e8daa065a7d42b2271edfac9dd76958fe179db9a275620c5c5",
+      "count": 863
+    },
+    {
+      "code": "module_size_limit",
+      "path": "apps/web/src/components/coach/VoiceCallOverlay.tsx",
+      "fingerprint": "ce8d9d0e888432dde14b48561bb0fb25d0d20dad366064b679d86146ce50491a",
+      "count": 702
+    },
+    {
+      "code": "module_size_limit",
+      "path": "apps/web/src/components/settings/Connections.tsx",
+      "fingerprint": "db2a2eff0e43f86ab4bca4e9da3b1b8c3571b75cf3aa5769a0fb7137b731cdc8",
+      "count": 864
+    },
+    {
+      "code": "module_size_limit",
+      "path": "apps/web/src/components/today/OnboardingGuide.tsx",
+      "fingerprint": "a32ea92fb53dbb5900c829d4e1064d754ebb97b2881b96acaa7d0bed43180a3b",
+      "count": 1107
+    },
+    {
+      "code": "module_size_limit",
+      "path": "apps/web/src/components/training/LiveSession.tsx",
+      "fingerprint": "d1c1090f536a8d15d1ecd5e792d21d4b79921aadfca744237c209ea484bc2008",
+      "count": 929
+    },
+    {
+      "code": "module_size_limit",
+      "path": "apps/web/src/components/training/ProgramBuilder.tsx",
+      "fingerprint": "405afb74f993923e3c6f3d76f69ac4bffae7edcd1d91d736cf4458d03537476a",
+      "count": 1623
+    },
+    {
+      "code": "module_size_limit",
+      "path": "apps/web/src/components/training/Sections.tsx",
+      "fingerprint": "e2a419b6625ac1757b2dcaa766a78245ac37da204b47d364b1ad469b81fb3999",
+      "count": 2680
+    },
+    {
+      "code": "module_size_limit",
+      "path": "apps/web/src/components/ui/kit.tsx",
+      "fingerprint": "a647c6cf3b73cccbf1ffcf8f91c59489f6b9f645cbbf323b8b0dd8166c1d1f08",
+      "count": 787
+    },
+    {
+      "code": "module_size_limit",
+      "path": "apps/web/src/lib/client/api.ts",
+      "fingerprint": "379fb03a70d29df53833c0fb2830f1538d870524dea01be36a94978fce90d9ef",
+      "count": 1617
+    },
+    {
+      "code": "module_size_limit",
+      "path": "packages/app/src/api.ts",
+      "fingerprint": "a11d12496e1c12ba5e5d8e73e23ae57b0db8020fda814d4981e47cf0e40d567b",
+      "count": 1130
+    },
+    {
+      "code": "module_size_limit",
+      "path": "packages/app/src/auth.ts",
+      "fingerprint": "6824dd7bace01f4e353efc246ee55298dbe39a20ee47bb8a159621b67e0132fa",
+      "count": 1045
+    },
+    {
+      "code": "module_size_limit",
+      "path": "packages/app/src/services/activity-settings-export.ts",
+      "fingerprint": "b47c3816a2dd589a5a066fa1befca1a5e7cf9daac87ffed53096d39a353eb181",
+      "count": 959
+    },
+    {
+      "code": "module_size_limit",
+      "path": "packages/app/src/services/coach-offline.ts",
+      "fingerprint": "7a25cc2067a651654163b95143d83e20348c4e596e5d90e7daf076426d4770e0",
+      "count": 1483
+    },
+    {
+      "code": "module_size_limit",
+      "path": "packages/app/src/services/foods.ts",
+      "fingerprint": "97eab28ebee6083bc46ca5dd660362212a600a75958d07e385ce0945c235fe58",
+      "count": 1624
+    },
+    {
+      "code": "module_size_limit",
+      "path": "packages/app/src/services/nutrition.ts",
+      "fingerprint": "040c92b75bf674ba9fb7335e1d6ad8c541a4552ca280e9aae1eb55d5f7d575b1",
+      "count": 1223
+    },
+    {
+      "code": "module_size_limit",
+      "path": "packages/app/src/services/tools.ts",
+      "fingerprint": "7ee8e0a6ffeec5eaebff80803d173989003e3dc44adb315b36775975e4990c7b",
+      "count": 1837
+    },
+    {
+      "code": "module_size_limit",
+      "path": "packages/app/src/services/training.ts",
+      "fingerprint": "9d18cc9359c82dd25e190f35e524c1656b1cf1f783583fca9818637203afafda",
+      "count": 2264
+    },
+    {
+      "code": "module_size_limit",
+      "path": "packages/contracts/src/api-dtos.ts",
+      "fingerprint": "563cffeb157675cb1fdc4aad5bc43f8ca7b5c7565fc09962a44fa0e1443d5ffe",
+      "count": 1134
+    },
+    {
+      "code": "module_size_limit",
+      "path": "packages/contracts/src/tools.ts",
+      "fingerprint": "41030f30d9956fb887e47a527607572e353b41730657cc73f7ae3fb6d1a8a2d6",
+      "count": 2008
+    },
+    {
+      "code": "module_size_limit",
+      "path": "packages/db/src/seed.ts",
+      "fingerprint": "619193107b51c0d67e1c1c7f852e37698accd140810a69a848fed20ae80e06a3",
+      "count": 1059
+    },
+    {
+      "code": "module_size_limit",
+      "path": "packages/mcp/src/oauth/service.ts",
+      "fingerprint": "9e4effc3623fff21ae88624dd37a06b83e6ef159558b25b6283255f5c07ceff8",
+      "count": 796
+    },
+    {
+      "code": "sql_interpolation",
+      "path": "packages/app/src/maintenance.ts",
+      "fingerprint": "1dad6fb08284f780c299c4fc24b37017b5e644d67e17c956845345d7f9ab3e2e",
+      "count": 1
+    },
+    {
+      "code": "sql_interpolation",
+      "path": "packages/app/src/services/activity-settings-export.ts",
+      "fingerprint": "7344da273f5aeaf819d58d7c97e7150e6fa846e90a480974400ca58bf90feef2",
+      "count": 1
+    },
+    {
+      "code": "sql_interpolation",
+      "path": "packages/app/src/services/activity-settings-export.ts",
+      "fingerprint": "abc1c379b14dcd8f6b209d7d41e173d7aea692e2f497eb53bb63f4dd5c99419c",
+      "count": 2
+    },
+    {
+      "code": "sql_interpolation",
+      "path": "packages/app/src/services/foods.ts",
+      "fingerprint": "8ac22e0b543def30c993f4b674d608ec9abd20e06c12aa7be365b086bda23c42",
+      "count": 1
+    },
+    {
+      "code": "sql_interpolation",
+      "path": "packages/app/src/services/foods.ts",
+      "fingerprint": "de6081957839377c1e03f17ac9c0726e1188fd917ecf45e2c59cd7fa5714016f",
+      "count": 2
+    },
+    {
+      "code": "sql_interpolation",
+      "path": "packages/app/src/services/recipes.ts",
+      "fingerprint": "06b57027c47fe91dd62b70ffbea4c37a13d56a9d00310176a11340ac388171e0",
+      "count": 1
+    },
+    {
+      "code": "sql_interpolation",
+      "path": "packages/db/src/seed.ts",
+      "fingerprint": "1889281c9cb291d455a5474dacea3fc4370daceca30ca237224e2dc530e48a32",
+      "count": 1
+    },
+    {
+      "code": "sql_interpolation",
+      "path": "packages/db/src/seed.ts",
+      "fingerprint": "60591163a5d00c2216aaf6ad348cfe9b0700fc2dd758d57ddf11c4646533d5c4",
+      "count": 1
+    },
+    {
+      "code": "sql_interpolation",
+      "path": "packages/db/src/seed.ts",
+      "fingerprint": "ed3b1547007444a81e0d82eb820003cd29d016381c9c6592ed8b44a711f6c3d2",
+      "count": 1
+    },
+    {
+      "code": "sql_interpolation",
+      "path": "scripts/import-usda.ts",
+      "fingerprint": "031c101246b76f161a8864fbee5203bf1f5cab7a7b4057f11f004da43ee4f2aa",
+      "count": 1
+    },
+    {
+      "code": "sql_interpolation",
+      "path": "scripts/import-usda.ts",
+      "fingerprint": "bdff55ebc515707634e58041c23ca64dd878830014b3b7524242d0f080e57698",
+      "count": 1
+    },
+    {
+      "code": "unsafe_sink",
+      "path": "apps/web/src/app/layout.tsx",
+      "fingerprint": "a7bdeb6c94e17879a660cded866c6b53cd26b7bde4a6218723948f7e1d6f3b28",
+      "count": 1
+    }
+  ]
+}

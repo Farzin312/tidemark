@@ -11,3 +11,5 @@ reports/
 .vercel
 .env*
 !.env*.example
+.waypost.local.yaml
+.waypost-ui/

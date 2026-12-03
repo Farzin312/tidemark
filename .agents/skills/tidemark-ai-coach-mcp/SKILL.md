@@ -1,14 +1,16 @@
 ---
 name: tidemark-ai-coach-mcp
 description: >-
-  Maintain and extend Tidemark's AI Coach command router, 24 MCP/agent tools and 9 OAuth scopes
-  (incl. Wave 0: log_hydration, batch exercises_search, meals_commit_log day totals, Auto-log toggle),
-  MCP onboarding/profile updates, Tier-2/Tier-3 goal proposals and approvals, the gamification
-  progress section, history/typo/barcode/external food search, OAuth 2.1 security, BYOM provider
-  adapters, taint-based risk gating, offline smart-coach parity, and the 22-case eval suite.
+  Tidemark AI Coach router, 24 MCP/agent tool contracts, 9 OAuth scopes, risk tiers, OAuth 2.1,
+  BYOM egress, vision consents, offline parity, and the 22-case eval suite. Use when editing contracts,
+  agent, mcp packages or agent-evals fixtures. Skip when styling Coach screens or changing domain math.
 ---
 
 # Tidemark AI Coach, Tool Contracts & MCP OAuth 2.1
+
+**Use when:** editing `packages/contracts/**`, `packages/agent/**`, `packages/mcp/**`, the MCP ports or Coach command router in `packages/app/**`, or `fixtures/agent-evals/**`.
+
+**Skip when:** the change is Coach UI styling only (`tidemark-ui-design-system`), pure domain math (`tidemark-domain-math`), or auth/deploy hardening outside MCP OAuth (`tidemark-security-deploy`).
 
 Tidemark supports seamless AI logging and analysis across **all** fitness domains (meals, bulk meals, revisions, hydration, strength sets/routines, cardio, body metrics, goals) whether a BYOM LLM is connected or the user is running zero-key via the offline deterministic smart coach.
 

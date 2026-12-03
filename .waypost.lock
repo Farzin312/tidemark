@@ -2,20 +2,44 @@
 lock_version: "1"
 schema_version: "1"
 resolver_version: "1"
-config_sha256: a0f7fafdae14890b92bf716003bc895ff24f41a4b392ed9bc0b5099d8e45f71c
-policy_digest: 066c3a67edfcfff4248ff59c54e47264fdad247f2d518f5d3f456e0f07aa6cd9
+config_sha256: 8b86dd37109f542c5b88f57e37e86c949355c272120fb803aa093400ff10069a
+policy_digest: 844e4fd77bca91a807533301d1b994a1e9a40eca1cfcd4f7ef8efb9af36b6467
 chain:
-    - ref: builtin:base@1.1.0
+    - ref: builtin:base@1.2.0
       source: builtin
-      version: 1.1.0
-      sha256: 1f6b643b4d68710908e839144300d678ea0c78d2edf51b7a99979ea1c7d87a45
-    - ref: builtin:app-ts@1.1.0
+      version: 1.2.0
+      sha256: f705e51f52bbe82b3974fdff65456e8594daf9cf41758a231c547aa04149467d
+    - ref: builtin:app-ts@1.2.0
       source: builtin
-      version: 1.1.0
-      sha256: e94d68eea5725b43d6b14730c9e5f988a46781baf3cde010c0c2ee2f7cf1dfe9
+      version: 1.2.0
+      sha256: 9be7f35aa01f92ecb440028365327485a85bafdbf20167ae236085d7b7c7e5c2
+    - ref: builtin:app-ui@1.2.0
+      source: builtin
+      version: 1.2.0
+      sha256: 3e0a4ea6336cbc12472a5621c75d41d5087e2e624bca1cc2131e3a7f15b3c5ed
 skills:
     - id: agents-md-standard
       source: https://agents.md
       version: "1.0"
+      kind: invariant
+      authorized: false
+    - id: tidemark-architecture-waypost
+      source: repo
+      kind: crutch
+      authorized: false
+    - id: tidemark-domain-math
+      source: repo
+      kind: invariant
+      authorized: false
+    - id: tidemark-ai-coach-mcp
+      source: repo
+      kind: invariant
+      authorized: false
+    - id: tidemark-ui-design-system
+      source: repo
+      kind: invariant
+      authorized: false
+    - id: tidemark-security-deploy
+      source: repo
       kind: invariant
       authorized: false

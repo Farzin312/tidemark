@@ -1,0 +1,134 @@
+# waypost-ui contract (schema_version "1") — https://github.com/Farzin312/waypost-ui
+# Deterministic UI policy for Tidemark (apps/web, Next.js App Router). Judgement the contract
+# cannot encode lives in .agents/skills/tidemark-ui-design-system.
+#   tokens:    the Cobalt & Tangerine Pop light/dark custom properties in globals.css are the only colour source.
+#   art_slots: bespoke visuals (glyphs, brand mark, mascot, medals, plates, HR zones, rings, dial, icons)
+#              where raw values stay free; everything else must use tokens.
+#   shells:    root-layout owns <html>/<head>; ShellFrame owns the sidebar, top bar and phone tab bar
+#              for signed-in routes (it renders bare children elsewhere).
+#   budgets:   runtime census limits used by `waypost-ui probe` (5 brand hues x base/soft/ink +
+#              neutrals + 5 HR zones in two themes, so colours sit above the generic default).
+schema_version: "1"
+framework: nextjs
+tokens:
+  sources:
+    - apps/web/src/app/globals.css
+  dtcg_sources: []
+  css_output: ""
+art_slots:
+  - pattern: apps/web/src/components/ui/CadenceIcons.tsx
+    reason: Bespoke 24px monoline CadenceIcons glyph language and the TidemarkMark brand emblem.
+  - pattern: apps/web/src/components/mascot/**
+    reason: Tide the Fox/Shiba mascot poses, stages, gear and hop/star motion.
+  - pattern: apps/web/src/components/gamification/MedalArt.tsx
+    reason: Illustrated medal tiers (bronze/silver/gold/obsidian) for the 24 medals.
+  - pattern: apps/web/src/components/gamification/TideRings.tsx
+    reason: Tide Rings instrument SVG (Fuel, Protein, Move, Hydrate).
+  - pattern: apps/web/src/components/today/FuelDial.tsx
+    reason: Today's Fuel Dial hero instrument SVG.
+  - pattern: apps/web/src/lib/client/training-math.ts
+    reason: Matte barbell plate colours and their AA ink pairs (PLATES_KG / PLATES_LB).
+  - pattern: apps/web/src/lib/client/cardio-math.ts
+    reason: Heart-rate zone palette (--zone-1..5 with --zone-ink).
+  - pattern: apps/web/public/*.svg
+    reason: App icon and maskable icon emblems.
+  - pattern: apps/web/public/mascot/**
+    reason: Studio-illustrated Tide PNG/WebP poses.
+  - TideMascot
+  - TideAvatar
+  - TidemarkMark
+shells:
+  - id: root-layout
+    file: apps/web/src/app/layout.tsx
+    routes:
+      - /**
+    owns_heading: false
+  - id: shell-frame
+    file: apps/web/src/components/shell/ShellFrame.tsx
+    routes:
+      - "/"
+      - "/activity"
+      - "/activity/**"
+      - "/cardio"
+      - "/cardio/**"
+      - "/coach"
+      - "/coach/**"
+      - "/goals"
+      - "/goals/**"
+      - "/nutrition"
+      - "/nutrition/**"
+      - "/progress"
+      - "/progress/**"
+      - "/settings"
+      - "/settings/**"
+      - "/training"
+      - "/training/**"
+    owns_heading: false
+budgets:
+  max_rendered_colors: 40
+  max_font_sizes: 12
+  max_radii: 10
+  min_touch_target_px: 44
+  min_desktop_target_px: 24
+  max_dom_nodes: 3000
+  max_transfer_kb: 900
+routes:
+  - path: /
+    shell: shell-frame
+    viewports:
+      - 1440x900
+      - 390x844
+  - path: /activity
+    shell: shell-frame
+    viewports:
+      - 1440x900
+      - 390x844
+  - path: /cardio
+    shell: shell-frame
+    viewports:
+      - 1440x900
+      - 390x844
+  - path: /coach
+    shell: shell-frame
+    viewports:
+      - 1440x900
+      - 390x844
+  - path: /goals
+    shell: shell-frame
+    viewports:
+      - 1440x900
+      - 390x844
+  - path: /login
+    shell: root-layout
+    viewports:
+      - 1440x900
+      - 390x844
+  - path: /nutrition
+    shell: shell-frame
+    viewports:
+      - 1440x900
+      - 390x844
+  - path: /progress
+    shell: shell-frame
+    viewports:
+      - 1440x900
+      - 390x844
+  - path: /settings
+    shell: shell-frame
+    viewports:
+      - 1440x900
+      - 390x844
+  - path: /setup
+    shell: root-layout
+    viewports:
+      - 1440x900
+      - 390x844
+  - path: /training
+    shell: shell-frame
+    viewports:
+      - 1440x900
+      - 390x844
+baseline: .waypost-ui.baseline.json
+forbid_gradients: true
+probe:
+  base_url: http://localhost:3000

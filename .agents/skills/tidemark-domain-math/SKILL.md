@@ -1,12 +1,16 @@
 ---
 name: tidemark-domain-math
 description: >-
-  Modify or extend deterministic nutrition, recipe yield, body weight trend, adaptive TDEE,
-  strength load, rotating schedule, cardio math, and the pure gamification engine (XP/levels,
-  4 Tide Rings, 5 daily quests, 8 monthly challenges, 24 medals, 6-stage body-positive Tide mascot) inside Tidemark.
+  Pure deterministic Tidemark math: nutrition, recipe yield, Kalman/TDEE, load modes, schedules,
+  cardio, and the gamification engine. Use when editing packages/domain or fixtures/domain oracles.
+  Skip when only rendering results in web UI or wiring app services and MCP tools.
 ---
 
 # Tidemark Deterministic Domain Math
+
+**Use when:** editing `packages/domain/**` (nutrition, yield, body/TDEE, training load, schedule, cardio, gamification math) or `fixtures/domain/**`.
+
+**Skip when:** the change only renders domain results in the UI (`tidemark-ui-design-system`) or wires them through app services and tools (`tidemark-ai-coach-mcp`).
 
 All calculations in `packages/domain/**` are strictly pure TypeScript and deterministic. Models and SQL queries never perform nutrition, training, or TDEE math independently.
 

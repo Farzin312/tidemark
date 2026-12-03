@@ -7,6 +7,10 @@ description: >-
 
 # Tidemark Architecture & Waypost Governance
 
+**Use when:** adding a package, cross-package import, top-level file, or Waypost policy change, or orienting in the monorepo before a multi-package change.
+
+**Skip when:** the change stays inside one component and its existing imports; the `boundaries:` rules in `.waypost.yaml` and `waypost verify` already enforce the rest.
+
 ## Identity & Naming
 - **Product Name:** **Tidemark** (used in UI copy, metadata, PWA manifest, root `package.json`, and deployment docs).
 - **Internal Workspace Scope:** `@cadence/*` package names (`packages/*`), `cadence_*` DB helpers/roles, and `CADENCE_*` environment variables are retained intentionally so package imports and self-hosted environments stay stable. Do not rename `@cadence/*` package scopes casually.
