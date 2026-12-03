@@ -14,7 +14,7 @@ import {
   type ResolvedConnection,
 } from '@cadence/agent';
 import { decryptSecret, encryptSecret, type Keyring } from '@cadence/crypto';
-import type { ScopedDb, SystemTx, UserTx } from '@cadence/db';
+import type { QueryResultRow, ScopedDb, SystemTx, UserTx } from '@cadence/db';
 import { checkUrl, EgressError, resolveAndCheck, safeFetch, type SafeResponse } from '@cadence/food-sources';
 import type { AppConfig } from '../config';
 import type { ActorContext, AuditInput } from '../core';
@@ -141,6 +141,87 @@ const OVERRIDES_OF = new WeakMap<object, Partial<Capabilities>>();
 /** The egress profile `resolveConnection` resolved for this caller (null for connections built elsewhere). */
 export function connectionEgressProfile(conn: ResolvedConnection): ModelEgressProfile | null {
   return PROFILE_OF.get(conn) ?? null;
+}
+
+// ─────────────────────────────────────────── household model sharing
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Run a fixed, read-only lookup across tenants from inside a user transaction. Under enforced RLS the transaction
+ * runs as `cadence_app` and cannot see another user's rows, so the lookup temporarily assumes `cadence_ingest` (the
+ * BYPASSRLS system role from 0008) and restores `cadence_app` before returning — the same connection and transaction,
+ * no extra pool checkout. Without enforced RLS it is a plain query. Callers must scope every statement themselves.
+ */
+async function crossTenantRead<T>(tx: UserTx, fallback: T, fn: () => Promise<T>): Promise<T> {
+  const { rows } = await tx.query<{ role: string }>('SELECT current_user::text AS role');
+  if (rows[0]?.role !== 'cadence_app') return fn();
+  // A login role that cannot assume cadence_ingest degrades to "nothing shared" instead of aborting the transaction.
+  await tx.query('SAVEPOINT cadence_household_read');
+  try {
+    await tx.query('SET LOCAL ROLE cadence_ingest');
+  } catch {
+    await tx.query('ROLLBACK TO SAVEPOINT cadence_household_read');
+    return fallback;
+  }
+  try {
+    const out = await fn();
+    await tx.query('SET LOCAL ROLE cadence_app');
+    await tx.query('RELEASE SAVEPOINT cadence_household_read');
+    return out;
+  } catch (err) {
+    // Rolling back to the savepoint also reverts the role switch (back to cadence_app).
+    await tx.query('ROLLBACK TO SAVEPOINT cadence_household_read').catch(() => {});
+    throw err;
+  }
+}
+
+/**
+ * The household owner whose model connections the caller (a linked household profile) inherits, or `null`.
+ * Requires the double-sided link — the caller's own `household.managed_by` (readable under RLS) AND the owner's
+ * `household.profile_ids` listing the caller — an active owner, and the owner's opt-in `household.share_models`.
+ */
+export async function householdSharedOwnerId(tx: UserTx): Promise<string | null> {
+  const { rows } = await tx.query<{ value_json: unknown }>(
+    `SELECT value_json FROM preferences WHERE user_id = $1 AND namespace = 'household' AND key = 'managed_by'`, [tx.userId],
+  );
+  const ownerId = rows[0]?.value_json;
+  if (typeof ownerId !== 'string' || !UUID_RE.test(ownerId) || ownerId.toLowerCase() === tx.userId.toLowerCase()) return null;
+  const shared = await crossTenantRead(tx, false, async () => {
+    const r = await tx.query<{ ok: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM users WHERE id = $1::uuid AND role = 'owner' AND status = 'active')
+          AND EXISTS (SELECT 1 FROM preferences WHERE user_id = $1::uuid AND namespace = 'household' AND key = 'profile_ids'
+                         AND jsonb_typeof(value_json) = 'array' AND value_json @> jsonb_build_array($2::text))
+          AND EXISTS (SELECT 1 FROM preferences WHERE user_id = $1::uuid AND namespace = 'household' AND key = 'share_models'
+                         AND value_json = 'true'::jsonb) AS ok`,
+      [ownerId, tx.userId],
+    );
+    return r.rows[0]?.ok === true;
+  });
+  return shared ? ownerId : null;
+}
+
+/** Public (secret-free) columns of the shared owner's connections, optionally narrowed to one id / purpose. */
+async function householdConnectionRows<R extends QueryResultRow = ConnRow>(
+  tx: UserTx,
+  ownerId: string,
+  opts: { id?: string; purpose?: ModelPurpose; withSecret?: boolean; activeOnly?: boolean } = {},
+): Promise<R[]> {
+  const cols = opts.withSecret ? `${PUBLIC_COLS}, secret_ciphertext, secret_nonce, secret_auth_tag, wrapped_dek, key_version` : PUBLIC_COLS;
+  return crossTenantRead<R[]>(tx, [], async () => {
+    const { rows } = await tx.query<R>(
+      `SELECT ${cols} FROM model_connections
+        WHERE user_id = $1 AND ($2::uuid IS NULL OR id = $2) AND ($3::text IS NULL OR purpose = $3) AND (NOT $4::boolean OR status = 'active')
+        ORDER BY purpose, is_default DESC, created_at`,
+      [ownerId, opts.id ?? null, opts.purpose ?? null, opts.activeOnly === true],
+    );
+    return rows;
+  });
+}
+
+/** A shared household connection as the linked profile sees it: read-only (`scope: 'instance'`), no key hints. */
+function toInheritedDto(r: ConnRow): ModelConnectionDto {
+  return { ...toModelConnectionDto(r), scope: 'instance', secret_last4: null };
 }
 
 /**
@@ -275,7 +356,13 @@ export async function modelMutationScope(tx: UserTx, id: string): Promise<ModelC
     'SELECT user_id FROM model_connections WHERE id = $1 AND (user_id = $2 OR user_id IS NULL)', [id, tx.userId],
   );
   const row = rows[0];
-  if (!row) throw Errors.notFound('Model connection');
+  if (!row) {
+    const ownerId = await householdSharedOwnerId(tx);
+    if (ownerId && (await householdConnectionRows(tx, ownerId, { id })).length) {
+      throw Errors.forbidden('Shared household models are managed by the household owner');
+    }
+    throw Errors.notFound('Model connection');
+  }
   if (row.user_id !== null) return 'user';
   if (await callerRole(tx) === 'member') throw Errors.forbidden('Only owners and admins can manage instance model connections');
   return 'instance';
@@ -322,7 +409,12 @@ async function loadRow(tx: ModelWriteTx, id: string): Promise<ConnRow> {
 
 export async function listModelConnections(tx: UserTx): Promise<ModelConnectionDto[]> {
   const { rows } = await tx.query<ConnRow>(`SELECT ${PUBLIC_COLS} FROM model_connections WHERE user_id = $1 OR user_id IS NULL ORDER BY purpose, is_default DESC, created_at`, [tx.userId]);
-  return rows.map(toModelConnectionDto);
+  const own = rows.map(toModelConnectionDto);
+  const ownerId = await householdSharedOwnerId(tx);
+  if (!ownerId) return own;
+  // Linked household profile: the owner's shared connections, read-only and secret-free, after the caller's own.
+  const inherited = (await householdConnectionRows(tx, ownerId)).map(toInheritedDto);
+  return [...own, ...inherited].sort((a, b) => (a.purpose < b.purpose ? -1 : a.purpose > b.purpose ? 1 : 0));
 }
 
 export async function createModelConnection(tx: ModelWriteTx, ctx: ActorContext, config: AppConfig, keyring: Keyring | null, input: ModelConnectionUpsertDto): Promise<ModelConnectionDto> {
@@ -429,7 +521,14 @@ export async function resolveConnection(tx: UserTx, keyring: Keyring | null, id:
     `SELECT ${PUBLIC_COLS}, secret_ciphertext, secret_nonce, secret_auth_tag, wrapped_dek, key_version FROM model_connections WHERE id = $1 AND (user_id = $2 OR user_id IS NULL)`,
     [id, tx.userId],
   );
-  const r = rows[0];
+  let r = rows[0];
+  let inherited = false;
+  if (!r) {
+    // A linked household profile may use (never see or edit) the owner's shared connections.
+    const ownerId = await householdSharedOwnerId(tx);
+    if (ownerId) r = (await householdConnectionRows<NonNullable<typeof r>>(tx, ownerId, { id, withSecret: true }))[0];
+    inherited = r !== undefined;
+  }
   if (!r) throw Errors.notFound('Model connection');
   let apiKey: string | null = null;
   if (r.secret_ciphertext && r.secret_nonce && r.secret_auth_tag && r.wrapped_dek && r.key_version) {
@@ -442,7 +541,9 @@ export async function resolveConnection(tx: UserTx, keyring: Keyring | null, id:
   }
   // Operator-provisioned instance connections (user_id NULL) keep the instance-wide profile; user-supplied base URLs
   // are held to the caller's role-scoped profile.
-  const role = r.user_id === null ? undefined : await callerRole(tx);
+  // Connections the owner shares with their household keep the owner's (instance-wide) profile, like instance rows:
+  // the base URL was chosen by the owner, never by the linked profile.
+  const role = r.user_id === null || inherited ? undefined : await callerRole(tx);
   if (config) await assertModelHostAllowed(config, r.base_url, role);
   const resolved: ResolvedConnection = {
     id: r.id,
@@ -464,11 +565,19 @@ export async function resolveConnection(tx: UserTx, keyring: Keyring | null, id:
 
 /** The caller's default active connection for a purpose (own rows before instance-wide, then `is_default`, then oldest). */
 export async function defaultConnectionId(tx: UserTx, purpose: ModelPurpose): Promise<string | null> {
-  const { rows } = await tx.query<{ id: string }>(
-    `SELECT id FROM model_connections WHERE (user_id = $1 OR user_id IS NULL) AND purpose = $2 AND status = 'active' ORDER BY (user_id IS NULL), is_default DESC, created_at LIMIT 1`,
+  const { rows } = await tx.query<{ id: string; user_id: string | null }>(
+    `SELECT id, user_id FROM model_connections WHERE (user_id = $1 OR user_id IS NULL) AND purpose = $2 AND status = 'active' ORDER BY (user_id IS NULL), is_default DESC, created_at LIMIT 1`,
     [tx.userId, purpose],
   );
-  return rows[0]?.id ?? null;
+  const best = rows[0];
+  if (best && best.user_id !== null) return best.id;
+  // Linked household profiles inherit the owner's shared connections ahead of instance-wide ones.
+  const ownerId = await householdSharedOwnerId(tx);
+  if (ownerId) {
+    const shared = await householdConnectionRows<{ id: string }>(tx, ownerId, { purpose, activeOnly: true });
+    if (shared[0]) return shared[0].id;
+  }
+  return best?.id ?? null;
 }
 
 export function defaultChatConnectionId(tx: UserTx): Promise<string | null> {

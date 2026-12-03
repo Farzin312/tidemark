@@ -4,9 +4,9 @@ import { ArrowRight, Loader2 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState, type FormEvent } from 'react';
-import { AuthFrame, AuthNotice, GoogleG, OrDivider, PasswordInput, safeNext, useAuthStatus } from '../../../components/auth/AuthFrame';
+import { AuthCardHeader, AuthFrame, FormHint, GoogleG, OrDivider, PasswordInput, safeNext, useAuthStatus } from '../../../components/auth/AuthFrame';
 import { TideAvatar } from '../../../components/mascot/TideMascot';
-import { Field, InlineError } from '../../../components/ui/kit';
+import { Field, InlineError, NoticeBanner } from '../../../components/ui/kit';
 import { api, ApiError, type AuthStatusDto } from '../../../lib/client/api';
 
 const OAUTH_ERRORS: Record<string, string> = {
@@ -29,6 +29,7 @@ export function LoginClient({ initialStatus, next: rawNext, oauthError }: { init
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState<'demo' | 'login' | null>(null);
   const [error, setError] = useState<unknown>(null);
+  const [attempted, setAttempted] = useState(false);
 
   useEffect(() => {
     // Already signed in? Go straight through.
@@ -55,9 +56,20 @@ export function LoginClient({ initialStatus, next: rawNext, oauthError }: { init
     }
   };
 
-  const submit = async (event: FormEvent) => {
+  const idMissing = !identifier.trim();
+  const passwordMissing = !password;
+  const showMissing = attempted && (idMissing || passwordMissing);
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!identifier.trim() || !password) return;
+    if (busy !== null) return;
+    if (idMissing || passwordMissing) {
+      // The button stays live Cobalt; an empty submit points at the first blank field instead of doing nothing.
+      setAttempted(true);
+      const field = event.currentTarget.elements.namedItem(idMissing ? 'identifier' : 'password');
+      if (field instanceof HTMLElement) field.focus();
+      return;
+    }
     setBusy('login');
     setError(null);
     try {
@@ -80,16 +92,12 @@ export function LoginClient({ initialStatus, next: rawNext, oauthError }: { init
 
   return (
     <AuthFrame env={status.env}>
-      <div className="flex items-center gap-3">
-        <div aria-hidden className="flex shrink-0 items-center">
-          <TideAvatar gender="boy" stage="vanguard" size={36} className="z-10 -mr-1.5" />
-          <TideAvatar gender="girl" stage="steady" kit="tangerine" size={36} />
-        </div>
-        <h2 className="display text-[28px] leading-none text-ink sm:text-[32px]">Sign in</h2>
-      </div>
+      <AuthCardHeader eyebrow="Account access" title="Sign in to Tidemark">
+        Pick up your training, fuel and trends right where you left off.
+      </AuthCardHeader>
 
-      <div className="mt-6 space-y-4">
-        {oauthMessage && !error ? <AuthNotice tone="err">{oauthMessage}</AuthNotice> : null}
+      <div className="auth-rise auth-stagger-3 mt-6 space-y-4">
+        {oauthMessage && !error ? <NoticeBanner tone="err">{oauthMessage}</NoticeBanner> : null}
 
         {status.google_auth_enabled ? (
           <>
@@ -111,26 +119,41 @@ export function LoginClient({ initialStatus, next: rawNext, oauthError }: { init
               autoCorrect="off"
               spellCheck={false}
               required
+              aria-invalid={attempted && idMissing ? true : undefined}
               value={identifier}
               onChange={(e) => setIdentifier(e.target.value)}
               placeholder="Email or username"
             />
           </Field>
           <Field label="Password">
-            <PasswordInput name="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
+            <PasswordInput
+              name="password"
+              autoComplete="current-password"
+              required
+              aria-invalid={attempted && passwordMissing ? true : undefined}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
           </Field>
+          {showMissing ? <FormHint>Enter your email or username and your password.</FormHint> : null}
           {error ? (
             unreachable ? (
-              <AuthNotice>
-                Sign-in server unreachable <span className="num">[{unreachable.code}]</span>. Check that the server is running.
-              </AuthNotice>
+              <NoticeBanner tone="err" title="Sign-in server unreachable">
+                Check that the server is running. <span className="num">[{unreachable.code}]</span>
+              </NoticeBanner>
             ) : (
               <InlineError error={error} />
             )
           ) : null}
-          {/* Electric Cobalt: the one unmistakable action. Disabled (empty form) it reads as a flat surface. */}
-          <button type="submit" className="btn btn-primary btn-lg w-full" disabled={busy !== null || !identifier.trim() || !password}>
-            {busy === 'login' ? <Loader2 size={16} className="animate-spin" aria-hidden /> : null} Sign in
+          {/* Electric Cobalt at all times: never a washed-out disabled fill. It dims a touch only while signing in. */}
+          <button
+            type="submit"
+            className="btn btn-primary btn-lg auth-cta w-full"
+            aria-disabled={busy !== null ? true : undefined}
+            aria-busy={busy === 'login' ? true : undefined}
+          >
+            {busy === 'login' ? <Loader2 size={16} className="animate-spin" aria-hidden /> : null}
+            {busy === 'login' ? 'Signing in' : 'Sign in'}
           </button>
         </form>
 
@@ -139,23 +162,28 @@ export function LoginClient({ initialStatus, next: rawNext, oauthError }: { init
             type="button"
             onClick={() => void demo()}
             disabled={busy !== null}
-            className="tactile group flex min-h-14 w-full items-center gap-3 rounded-xl border border-line bg-surface px-4 py-3 text-left disabled:opacity-60"
+            className="tactile group flex min-h-16 w-full items-center gap-3 rounded-2xl border border-line bg-surface px-3.5 py-3 text-left transition-colors hover:border-accent disabled:opacity-60"
           >
+            <span aria-hidden className="grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-full border-2 border-accent bg-bg">
+              <TideAvatar gender="boy" size={40} animated={false} className="shrink-0" />
+            </span>
             <span className="min-w-0 flex-1">
               <span className="block text-[14px] font-semibold text-ink">Explore Demo Athlete</span>
               <span className="mt-0.5 block text-[12.5px] text-ink-3">Try Tidemark with sample data</span>
             </span>
-            {busy === 'demo' ? (
-              <Loader2 size={17} className="shrink-0 animate-spin text-ink-3" aria-hidden />
-            ) : (
-              <ArrowRight size={17} className="shrink-0 text-ink-3 transition-transform duration-200 ease-out group-hover:translate-x-0.5" aria-hidden />
-            )}
+            <span aria-hidden className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-accent-soft text-accent-ink">
+              {busy === 'demo' ? (
+                <Loader2 size={17} className="animate-spin" />
+              ) : (
+                <ArrowRight size={17} className="motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out motion-safe:group-hover:translate-x-1" />
+              )}
+            </span>
           </button>
         ) : null}
       </div>
 
       {setupLink ? (
-        <p className="mt-4 text-[13.5px]">
+        <p className="auth-rise auth-stagger-4 mt-5 text-[13.5px]">
           <Link href="/setup" className="link-target font-semibold text-ink underline decoration-line-strong underline-offset-4 transition-colors hover:decoration-ink">
             {setupLink}
           </Link>

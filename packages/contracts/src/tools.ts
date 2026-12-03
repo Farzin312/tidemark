@@ -5,6 +5,7 @@
  * - Cross-field rules that JSON Schema expresses with `oneOf` are attached via `.meta({ oneOf })` for the
  *   published schema AND enforced with `superRefine` server-side, so both consumers see the same contract.
  */
+import { MASCOT_COSTUMES } from '@cadence/domain';
 import { z } from 'zod/v4';
 import {
   BodyMetric,
@@ -41,6 +42,9 @@ import { ErrorEnvelope } from './errors';
 import { CustomFoodFields, ExerciseFields, ExerciseVariantInput, RecipeFields } from './catalog-inputs';
 import type { PolicyContext, PolicyFacts, RiskTier } from './policy';
 import type { Scope } from './scopes';
+import {
+  ActivityDeleteIds, CardioActivityFields, MuscleVolumeDto, validCardioHeartRates, WeeklyTrainingTotalsDto, WorkoutMetadataFields,
+} from './training-activity';
 
 import {
   PlannedExercise, ProgramDriftPolicy, ProgramPresetDto, ProgramPresetId, ProgramScheduleMode,
@@ -746,12 +750,33 @@ export const WorkoutLogSetsOutput = withError(WorkoutLogSetsSuccess);
 // ─────────────────────────────────────────────────────────────── 13. workout_finish
 
 export const WorkoutFinishInput = z.strictObject({
-  session_id: Uuid,
-  action: z.enum(['finish', 'abandon', 'reopen']).default('finish'),
+  ...WorkoutMetadataFields.shape,
+  session_id: Uuid.optional(),
+  session_ids: ActivityDeleteIds.optional(),
+  action: z.enum(['finish', 'abandon', 'reopen', 'update_meta', 'delete']).default('finish'),
   ended_at: Instant.optional(),
-  session_rpe: z.number().min(1).max(10).optional(),
-  notes: z.string().max(2000).optional(),
+  confirm_token: ConfirmToken.optional(),
   idempotency_key: IdempotencyKey,
+}).superRefine((input, ctx) => {
+  if (input.action === 'delete') exactlyOne(ctx, input, ['session_id', 'session_ids']);
+  else {
+    requireFields(ctx, input, ['session_id'], `action=${input.action}`);
+    if (input.session_ids !== undefined) ctx.addIssue({ code: 'custom', path: ['session_ids'], message: 'session_ids is only for deletion' });
+  }
+  if (input.action === 'update_meta') requireChange(ctx, input, Object.keys(WorkoutMetadataFields.shape));
+}).meta({
+  oneOf: [
+    { required: ['session_id'], not: { required: ['session_ids'] } },
+    { properties: { action: { const: 'delete' } }, required: ['action', 'session_ids'], not: { required: ['session_id'] } },
+  ],
+});
+
+const MutationConfirmation = z.strictObject({
+  status: z.literal('confirmation_required'),
+  confirm_token: ConfirmToken.optional(),
+  expires_at: Instant,
+  tool_invocation_id: Uuid,
+  preview: GenericObject.optional(),
 });
 
 export const WorkoutFinishSuccess = z.strictObject({
@@ -777,7 +802,16 @@ export const WorkoutFinishSuccess = z.strictObject({
     .optional(),
   undo: UndoRef.optional(),
 });
-export const WorkoutFinishOutput = withError(WorkoutFinishSuccess);
+export const WorkoutFinishOutput = withError(z.union([
+  WorkoutFinishSuccess,
+  z.strictObject({
+    status: z.literal('committed'), action: z.literal('update_meta'), session_id: Uuid, session: GenericObject,
+  }),
+  z.strictObject({
+    status: z.literal('committed'), action: z.literal('delete'), deleted_ids: z.array(Uuid), count: z.number().int().min(0),
+  }),
+  MutationConfirmation,
+]));
 
 // ─────────────────────────────────────────────────────────────── 14. progress_summary
 
@@ -945,6 +979,7 @@ export const GoalsProposeUpdateOutput = withError(GoalsProposeUpdateSuccess);
 
 export const MASCOT_PREFERENCE_SCHEMAS = {
   'mascot.gender': z.enum(['auto', 'boy', 'girl']),
+  'mascot.costume': z.enum(MASCOT_COSTUMES),
   'mascot.kit': z.enum(['cobalt', 'tangerine', 'obsidian', 'gold', 'platinum', 'crimson']),
   'mascot.accessory': z.enum(['none', 'headband', 'wristbands', 'shades', 'laurel', 'crown']),
   'mascot.aura': z.enum(['none', 'cobalt_ring', 'tangerine_burst', 'gold_halo', 'apex_stars']),
@@ -1205,29 +1240,32 @@ export const PreferencesManageOutput = withError(PreferencesManageSuccess);
 
 // ─────────────────────────────────────────────────────────────── 18. cardio_log
 
+const CardioLogFields = CardioActivityFields.extend({
+  session_id: Uuid.describe('Optional parent workout_session.').optional(),
+});
+
+const CardioLogItem = CardioLogFields.refine(validCardioHeartRates, {
+  message: 'max_heart_rate must be >= avg_heart_rate', path: ['max_heart_rate'],
+});
+
 export const CardioLogInput = z
   .strictObject({
-    op: z.enum(['log', 'update', 'delete']),
+    ...CardioLogFields.partial().shape,
+    op: z.enum(['log', 'update', 'delete', 'bulk_log', 'bulk_delete']),
     cardio_activity_id: Uuid.optional(),
-    session_id: Uuid.describe('Optional parent workout_session.').optional(),
-    activity_type: CardioActivityType.optional(),
-    started_at: Instant.optional(),
-    duration_s: z.number().int().min(1).max(172800).optional(),
-    distance: z.strictObject({ value: z.number().gt(0), unit: DistanceUnit }).optional(),
-    avg_heart_rate: z.number().int().min(25).max(250).optional(),
-    max_heart_rate: z.number().int().min(25).max(250).optional(),
-    rpe: z.number().min(1).max(10).optional(),
-    notes: z.string().max(1000).optional(),
+    cardio_activity_ids: ActivityDeleteIds.optional(),
+    items: z.array(CardioLogItem).min(1).max(20).optional(),
     confirm_token: ConfirmToken.optional(),
     idempotency_key: IdempotencyKey.optional(),
   })
   .superRefine((v, ctx) => {
     if (v.op === 'log') requireFields(ctx, v, ['activity_type', 'duration_s', 'idempotency_key'], "op='log'");
-    else {
-      requireFields(ctx, v, ['cardio_activity_id'], `op='${v.op}'`);
-      if (v.confirm_token !== undefined) requireFields(ctx, v, ['idempotency_key'], 'confirm_token is present');
-    }
-    if (v.avg_heart_rate !== undefined && v.max_heart_rate !== undefined && v.max_heart_rate < v.avg_heart_rate) {
+    if (v.op === 'bulk_log') requireFields(ctx, v, ['items', 'idempotency_key'], "op='bulk_log'");
+    if (v.op === 'bulk_delete') requireFields(ctx, v, ['cardio_activity_ids'], "op='bulk_delete'");
+    if (v.op === 'update' || v.op === 'delete') requireFields(ctx, v, ['cardio_activity_id'], `op='${v.op}'`);
+    if (v.op === 'update') requireChange(ctx, v, Object.keys(CardioActivityFields.shape));
+    if (v.confirm_token !== undefined) requireFields(ctx, v, ['idempotency_key'], 'confirm_token is present');
+    if (!validCardioHeartRates(v)) {
       ctx.addIssue({ code: 'custom', path: ['max_heart_rate'], message: 'max_heart_rate must be >= avg_heart_rate' });
     }
   })
@@ -1236,21 +1274,36 @@ export const CardioLogInput = z
       { properties: { op: { const: 'log' } }, required: ['activity_type', 'duration_s', 'idempotency_key'] },
       { properties: { op: { const: 'update' } }, required: ['cardio_activity_id'] },
       { properties: { op: { const: 'delete' } }, required: ['cardio_activity_id'] },
+      { properties: { op: { const: 'bulk_log' } }, required: ['items', 'idempotency_key'] },
+      { properties: { op: { const: 'bulk_delete' } }, required: ['cardio_activity_ids'] },
     ],
   });
 
-export const CardioLogSuccess = z.strictObject({
-  status: z.enum(['committed', 'confirmation_required', 'proposal_created']),
+const CardioLogReceipt = z.strictObject({
   cardio_activity_id: Uuid.optional(),
-  confirm_token: ConfirmToken.optional(),
   local_date: LocalDate.optional(),
   duration_s: z.number().int().optional(),
   distance_m: NullableNumber.optional(),
   avg_pace_s_per_km: NullableNumber.optional(),
-  approve_url: z.url().optional(),
+  energy_kcal_estimate: NullableNumber.optional(),
   undo: UndoRef.optional(),
 });
-export const CardioLogOutput = withError(CardioLogSuccess);
+export const CardioLogSuccess = CardioLogReceipt.extend({
+  status: z.literal('committed'),
+  activities: z.array(CardioLogReceipt).optional(),
+  deleted_ids: z.array(Uuid).optional(),
+  count: z.number().int().min(0).optional(),
+});
+export const CardioLogOutput = withError(z.union([
+  CardioLogSuccess,
+  MutationConfirmation.extend({
+    cardio_activity_id: Uuid.optional(),
+    op: CardioLogInput.shape.op.optional(),
+    before: GenericObject.optional(),
+    changes: GenericObject.optional(),
+  }),
+  z.strictObject({ status: z.literal('proposal_created'), proposal_id: Uuid, approve_url: z.url(), preview: GenericObject }),
+]));
 
 // ─────────────────────────────────────────────────────────────── 19. cardio_query
 
@@ -1369,8 +1422,8 @@ const FoodManageAction = z.enum(['create', 'update', 'archive', 'recent', 'list_
 const isFoodManageRead = (action: z.infer<typeof FoodManageAction>) => action === 'recent' || action === 'list_custom';
 const RecipeManageAction = z.enum(['list', 'get', 'create', 'update', 'archive']);
 const isRecipeManageRead = (action: z.infer<typeof RecipeManageAction>) => action === 'list' || action === 'get';
-const ExerciseManageAction = z.enum(['get', 'create', 'update', 'add_variant']);
-const WorkoutQueryAction = z.enum(['list', 'get', 'active', 'exercise_history']);
+const ExerciseManageAction = z.enum(['get', 'create', 'update', 'add_variant', 'archive']);
+const WorkoutQueryAction = z.enum(['list', 'get', 'active', 'exercise_history', 'weekly_volume']);
 
 function managementConfirmation(ctx: IssueSink, input: Record<string, unknown>, read: boolean): void {
   if (input.confirm_token === undefined) return;
@@ -1471,6 +1524,7 @@ export const ExercisesManageOutput = withError(z.union([
   z.strictObject({ action: z.literal('get'), exercise: GenericObject }),
   z.strictObject({ action: z.enum(['create', 'update']), status: z.literal('committed'), exercise_id: Uuid, exercise: GenericObject }),
   z.strictObject({ action: z.literal('add_variant'), status: z.literal('committed'), exercise_id: Uuid, variant: GenericObject }),
+  z.strictObject({ action: z.literal('archive'), status: z.literal('committed'), exercise_id: Uuid, archived: z.literal(true) }),
   ConfirmManagement,
 ]));
 
@@ -1484,6 +1538,7 @@ export const WorkoutsQueryOutput = withError(z.union([
     web_url: z.string().optional(),
   }),
   z.strictObject({ action: z.literal('exercise_history'), exercise_id: Uuid, exercise_name: z.string(), sets: z.array(GenericObject) }),
+  WeeklyTrainingTotalsDto.extend({ action: z.literal('weekly_volume'), muscles: z.array(MuscleVolumeDto) }),
 ]));
 
 // ─────────────────────────────────────────────────────────────── registry
@@ -1724,15 +1779,15 @@ export const TOOLS = {
   }),
   workout_finish: defineTool({
     name: 'workout_finish',
-    title: 'Finish (or abandon / reopen) a workout',
+    title: 'Finish or manage a workout',
     description:
-      "Finish advances the template's next_cycle_position per drift_policy; reopen (within 24 h) is the undo; abandon is allowed when no sets are logged.",
+      'Finish can advance the template cycle. Reopen undoes a finish within 24 hours. Use update_meta to edit workout metadata, or delete with one session_id or up to 30 session_ids. Delete requires Tier-2 confirmation. Resend with confirm_token only after approval.',
     input: WorkoutFinishInput,
     output: WorkoutFinishOutput,
     requiredScopes: ['training:write'],
-    annotations: { title: 'Finish (or abandon / reopen) a workout', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    baseTier: () => 1,
-    isDestructive: never,
+    annotations: { title: 'Finish or manage a workout', readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    baseTier: (input) => input.action === 'delete' || input.action === 'update_meta' ? 2 : 1,
+    isDestructive: (input) => input.action === 'delete',
     isWrite: true,
   }),
   progress_summary: defineTool({
@@ -1787,7 +1842,7 @@ export const TOOLS = {
     name: 'preferences_manage',
     title: 'Read or update profile, onboarding stats, units, coaching context & food aliases',
     description:
-      'Read profile, onboarding status, body stats, units, preferences and food aliases (profile:read). Use update_profile for profile, units and coaching context (Tier 2, scopes per field). Use set for nutrition display and Tide customization (mascot.gender, mascot.kit, mascot.accessory, mascot.aura, mascot.title) at Tier 1. Tide gear is level-gated and a null mascot.title clears it. hydration.target_ml, training.rest_timer_default_s, units.fluid_unit and coach_profile.* require Tier 2. For an MCP food alias, preview with propose_alias, ask the user, then repeat with confirm_token. Use log_hydration with water_ml or set_total_ml, optional electrolytes, note and date (Tier 1, nutrition:write, requires idempotency_key).',
+      'Read profile, onboarding status, body stats, units, preferences and food aliases (profile:read). Use update_profile for profile, units and coaching context (Tier 2, scopes per field). Use set for nutrition display and Tide customization (mascot.gender, mascot.costume, mascot.kit, mascot.accessory, mascot.aura, mascot.title) at Tier 1. Tide gear unlocks through levels or qualifying medals. A null mascot.title clears it. hydration.target_ml, training.rest_timer_default_s, units.fluid_unit and coach_profile.* require Tier 2. For an MCP food alias, preview with propose_alias, ask the user, then repeat with confirm_token. Use log_hydration with water_ml or set_total_ml, optional electrolytes, note and date (Tier 1, nutrition:write, requires idempotency_key).',
     input: PreferencesManageInput,
     output: PreferencesManageOutput,
     requiredScopes: ['profile:read'],
@@ -1818,21 +1873,21 @@ export const TOOLS = {
   }),
   cardio_log: defineTool({
     name: 'cardio_log',
-    title: 'Log, update or delete a cardio activity',
+    title: 'Log, update or delete cardio activities',
     description:
-      'log is Tier 1; update is Tier 2 (preview → confirm); delete is Tier 3 (requires explicit in-app confirmation, returns proposal_created).',
+      'log and bulk_log (up to 20 items) are Tier 1. update is Tier 2 (preview, then confirm). delete and bulk_delete (up to 30 IDs) are Tier 3 and require in-app approval.',
     input: CardioLogInput,
     output: CardioLogOutput,
     requiredScopes: ['training:write'],
     annotations: {
-      title: 'Log, update or delete a cardio activity',
+      title: 'Log, update or delete cardio activities',
       readOnlyHint: false,
       destructiveHint: true,
       idempotentHint: true,
       openWorldHint: false,
     },
-    baseTier: (input) => (input.op === 'log' ? 1 : input.op === 'update' ? 2 : 3),
-    isDestructive: (input) => input.op === 'delete',
+    baseTier: (input) => input.op === 'delete' || input.op === 'bulk_delete' ? 3 : input.op === 'update' ? 2 : 1,
+    isDestructive: (input) => input.op === 'delete' || input.op === 'bulk_delete',
     isWrite: true,
   }),
   cardio_query: defineTool({
@@ -1895,20 +1950,20 @@ export const TOOLS = {
   exercises_manage: defineTool({
     name: 'exercises_manage',
     title: 'Manage exercises',
-    description: 'Get exercise details, create or update a custom exercise, or add a private variant to an exercise. Get is read-only. Updating requires confirmation.',
+    description: 'Get exercise details, create, update or archive an owned custom exercise, or add a private variant to an exercise. Update and archive require confirmation.',
     input: ExercisesManageInput,
     output: ExercisesManageOutput,
     requiredScopes: [],
     scopesFor: (input) => input.action === 'get' ? ['training:read'] : ['training:write'],
-    annotations: { ...RO('Manage exercises'), readOnlyHint: false },
-    baseTier: (input) => input.action === 'get' ? 0 : input.action === 'update' ? 2 : 1,
-    isDestructive: never,
+    annotations: { ...RO('Manage exercises'), readOnlyHint: false, destructiveHint: true },
+    baseTier: (input) => input.action === 'get' ? 0 : input.action === 'update' || input.action === 'archive' ? 2 : 1,
+    isDestructive: (input) => input.action === 'archive',
     isWrite: true,
   }),
   workouts_query: defineTool({
     name: 'workouts_query',
     title: 'Query workouts',
-    description: 'List workout sessions by date and status, get a session with its sets, find the active workout, or read completed sets for an exercise.',
+    description: 'List or inspect workouts, find the active session, or read exercise history. Use weekly_volume for the last seven days of working sets, volume by muscle, and cardio totals.',
     input: WorkoutsQueryInput,
     output: WorkoutsQueryOutput,
     requiredScopes: ['training:read'],

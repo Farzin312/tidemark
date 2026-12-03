@@ -3,8 +3,8 @@
 import { CloudOff, LayoutGrid, LogOut, Menu, Moon, RefreshCw, Rows3, Sun, Volume2, VolumeX } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { api, ApiError, DATA_EVENT, installOutbox, UNAUTH_EVENT, type AuthStatusDto, type GamificationSummaryDto, type SessionUser } from '../../lib/client/api';
+import { createContext, useCallback, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { api, ApiError, installOutbox, UNAUTH_EVENT, type AuthStatusDto, type GamificationSummaryDto, type HouseholdProfilesDto, type SessionUser } from '../../lib/client/api';
 import { useApi, useMounted, useOnline, useOutbox } from '../../lib/client/hooks';
 import { outbox } from '../../lib/client/outbox';
 import { setPrefs, usePrefs } from '../../lib/client/prefs';
@@ -12,6 +12,8 @@ import { isSoundEnabled, playSound, setSoundEnabled, subscribeSoundPreference } 
 import { clearCachedUnits, UnitsProvider } from '../../lib/client/units';
 import { CoachDrawer, CoachOrb } from '../coach/CoachDrawer';
 import { CoachProvider, useCoach } from '../coach/CoachProvider';
+import { GamificationCelebrationWatcher } from '../gamification/GamificationCelebrationWatcher';
+import { HouseholdSwitcher } from './HouseholdSwitcher';
 import { TideAvatar } from '../mascot/TideMascot';
 import { IconCardio, IconCoach, IconFuel, IconFuelFlame, IconGoals, IconProgress, IconReceipts, IconSettings, IconSpark, IconToday, IconTrain, IconTrophyCrest, TidemarkMark, type CadenceIcon } from '../ui/CadenceIcons';
 import { CelebrateLayer } from '../ui/Celebrate';
@@ -100,72 +102,8 @@ export function useSession(): SessionState {
 
 /** `undefined` = first read in flight, `null` = the server could not say (older API, offline). */
 type TideStatusState = GamificationSummaryDto | null | undefined;
-let tideCache: TideStatusState;
-const TIDE_REFRESH_MIN_MS = 12_000;
-const TIDE_REFRESH_SETTLE_MS = 1_500;
-
-/**
- * Level, streak and Tide's stage for the shell. One `GET /gamification` on load; after that a write
- * (`notifyDataChanged`) schedules a single trailing refresh: it waits for a burst of writes to settle and
- * never runs more than once per 12 s, and not at all while the tab is hidden. The last value is kept in
- * module scope, so a remount (a route change, the More sheet) paints at once instead of fetching again.
- */
-function useTideStatus(enabled: boolean): TideStatusState {
-  const [state, setState] = useState<TideStatusState>(tideCache);
-  useEffect(() => {
-    if (!enabled) return;
-    let alive = true;
-    let timer: number | null = null;
-    let controller: AbortController | null = null;
-    let last = 0;
-    let stale = false;
-    const load = () => {
-      timer = null;
-      if (document.visibilityState === 'hidden') {
-        stale = true;
-        return;
-      }
-      stale = false;
-      last = Date.now();
-      controller?.abort();
-      controller = new AbortController();
-      const { signal } = controller;
-      api.gamification
-        .get(signal)
-        .then((value) => {
-          tideCache = value;
-          if (alive && !signal.aborted) setState(value);
-        })
-        .catch(() => {
-          if (!alive || signal.aborted) return;
-          // Keep the last good value on a failed refresh; only a failed first read shows the fallback.
-          if (tideCache === undefined) {
-            tideCache = null;
-            setState(null);
-          }
-        });
-    };
-    const schedule = () => {
-      if (timer !== null) return;
-      timer = window.setTimeout(load, Math.max(TIDE_REFRESH_SETTLE_MS, TIDE_REFRESH_MIN_MS - (Date.now() - last)));
-    };
-    const onVisible = () => {
-      if (stale && document.visibilityState === 'visible') schedule();
-    };
-    if (tideCache === undefined || tideCache === null) load();
-    else schedule();
-    window.addEventListener(DATA_EVENT, schedule);
-    document.addEventListener('visibilitychange', onVisible);
-    return () => {
-      alive = false;
-      if (timer !== null) window.clearTimeout(timer);
-      controller?.abort();
-      window.removeEventListener(DATA_EVENT, schedule);
-      document.removeEventListener('visibilitychange', onVisible);
-    };
-  }, [enabled]);
-  return enabled ? state : undefined;
-}
+let tideCache: { userId: string; summary: TideStatusState } | undefined;
+function resetTide() { tideCache = undefined; }
 
 function streakLine(days: number): string {
   return days > 0 ? `${days}-day streak` : 'Log anything to start a streak';
@@ -230,7 +168,6 @@ export function ShellFrame({ children }: { children: ReactNode }) {
   return (
     <ToastProvider>
       <AppChrome pathname={pathname}>{children}</AppChrome>
-      <CelebrateLayer />
     </ToastProvider>
   );
 }
@@ -272,13 +209,32 @@ function AppChrome({ pathname, children }: { pathname: string; children: ReactNo
   }, []);
 
   const env = useAppEnv();
+  const userId = me.data?.user_id;
+  const [cachedTide, setCachedTide] = useState(tideCache);
+  const receiveTide = useCallback((summary: GamificationSummaryDto | null) => {
+    if (!userId) return;
+    tideCache = { userId, summary };
+    setCachedTide(tideCache);
+  }, [userId]);
+
+  useEffect(() => {
+    const onSwitch = (event: StorageEvent) => {
+      if (event.key === 'cadence.household.active' && event.newValue && event.newValue !== userId) {
+        window.location.reload();
+      }
+    };
+    window.addEventListener('storage', onSwitch);
+    return () => window.removeEventListener('storage', onSwitch);
+  }, [userId]);
 
   return (
     <SessionContext.Provider value={{ user: me.data, status, reload: me.reload, env }}>
       {/* One settings read for the whole app: every route formats with `useUnits()` from here. */}
       <UnitsProvider>
         <CoachProvider enabled={status === 'authed'}>
-          <Chrome pathname={pathname} status={status}>
+          {status === 'authed' && userId && <GamificationCelebrationWatcher userId={userId} onSummary={receiveTide} />}
+          <CelebrateLayer key={userId} />
+          <Chrome pathname={pathname} status={status} tide={cachedTide && cachedTide.userId === userId ? cachedTide.summary : undefined}>
             {children}
           </Chrome>
         </CoachProvider>
@@ -312,10 +268,11 @@ function CoachBadge({ unread, needsYou, className }: { unread: number; needsYou:
   );
 }
 
-function Chrome({ pathname, status, children }: { pathname: string; status: SessionState['status']; children: ReactNode }) {
+function Chrome({ pathname, status, tide, children }: { tide: TideStatusState; pathname: string; status: SessionState['status']; children: ReactNode }) {
   const coach = useCoach();
   const { env } = useSession();
-  const tide = useTideStatus(status === 'authed');
+  const profiles = useApi(status === 'authed' ? 'shell:household' : null, api.profiles.list);
+  const household = status === 'authed' && profiles.data?.can_switch ? profiles.data : null;
   const [moreOpen, setMoreOpen] = useState(false);
   const isActive = (href: string) => (href === '/' ? pathname === '/' : pathname === href || pathname.startsWith(`${href}/`));
   // The full-canvas Coach page replaces the floating orb and drawer.
@@ -392,7 +349,7 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
               <SyncBadge />
             </span>
           </div>
-          <UserFoot />
+          <UserFoot household={household} />
         </div>
       </aside>
 
@@ -509,7 +466,7 @@ function Chrome({ pathname, status, children }: { pathname: string; status: Sess
         </ul>
         <div className="mt-2 flex items-center gap-2 border-t border-line pt-3">
           <div className="min-w-0 flex-1">
-            <UserFoot />
+            <UserFoot household={household} mobile />
           </div>
           <ThemeToggle />
           <SoundToggle />
@@ -541,7 +498,7 @@ export function Wordmark({ compact = false, markOnly = false }: { compact?: bool
   );
 }
 
-function UserFoot() {
+function UserFoot({ household, mobile }: { household: HouseholdProfilesDto | null; mobile?: boolean }) {
   const { user, status, env } = useSession();
   const router = useRouter();
   const toast = useToast();
@@ -551,6 +508,7 @@ function UserFoot() {
       .then(() => {
         // The next person to sign in on this device must not inherit this account's units.
         clearCachedUnits();
+        resetTide();
         router.replace('/login');
       })
       .catch((error: unknown) => toast.fail("Couldn't sign out", error));
@@ -562,6 +520,7 @@ function UserFoot() {
   const secondary = candidates.find((line) => line && line !== primary) ?? null;
   return (
     <div className="flex items-center gap-2.5 rounded-xl px-1.5 py-2">
+      {household ? <div className="min-w-0 flex-1"><HouseholdSwitcher household={household} resetTide={resetTide} mobile={mobile} /></div> : <>
       <span className="grid h-8 w-8 shrink-0 place-items-center rounded-[10px] border border-line-strong bg-elevated text-[12px] font-bold uppercase text-ink" aria-hidden>
         {(user?.display_name ?? user?.username ?? user?.email ?? '·').slice(0, 1)}
       </span>
@@ -569,6 +528,7 @@ function UserFoot() {
         <p className="truncate text-[12.5px] font-semibold text-ink">{primary}</p>
         {secondary ? <p className="truncate text-[11px] text-ink-3">{secondary}</p> : null}
       </div>
+      </>}
       {user ? (
         <button type="button" onClick={signOut} className="btn btn-quiet btn-icon btn-sm" aria-label="Sign out" title="Sign out">
           <LogOut size={14} />
@@ -578,7 +538,7 @@ function UserFoot() {
   );
 }
 
-/** `Synced` · `Offline · 3 queued` · `Syncing…` — the header badge from 05 §4.2. */
+/** Header badge for offline changes and active sync. */
 function SyncBadge() {
   const box = useOutbox();
   const online = useOnline();

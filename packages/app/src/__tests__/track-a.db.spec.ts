@@ -449,6 +449,99 @@ async function catalogTool(userId: string, name: ToolName, args: object) {
   return result;
 }
 
+it('reads working-set volume and historical muscle dates, then confirms an owned workout deletion', async () => {
+  const user = await account();
+  const other = await account();
+  const { exercise: row } = await api.createExercise(user, {
+    name: 'Fixture training row', primary_muscle: 'lats', secondary_muscles: ['lats', 'biceps'],
+  });
+  await pool.query("UPDATE exercises SET primary_muscles = ARRAY['lats', 'upper_back'] WHERE id = $1", [row.id]);
+  const { exercise: squat } = await api.createExercise(user, { name: 'Fixture training squat', primary_muscle: 'quadriceps' });
+  const old = (await api.startWorkout(user, { title: 'Older workout', started_at: '2026-11-20T13:00:00Z' })).session;
+  const working = { reps: 5, load: { value: 100, unit: 'kg' } };
+  await api.logSets(user, old.id, { sets: [{ exercise_id: squat.id, ...working }] });
+  await api.finishWorkout(user, old.id, { ended_at: '2026-11-20T14:00:00Z' });
+  const recent = (await api.startWorkout(user, { title: 'Recent workout', started_at: '2026-11-29T13:00:00Z' })).session;
+  await api.logSets(user, recent.id, { sets: [
+    { exercise_id: row.id, ...working }, { exercise_id: row.id, ...working, set_type: 'warmup' },
+    { exercise_id: row.id, ...working, completed: false },
+  ] });
+  expect((await api.training(user)).weekly_total_sets).toBe(0);
+  await api.finishWorkout(user, recent.id, { ended_at: '2026-11-29T14:00:00Z' });
+  await api.logCardio(user, { activity_type: 'walk', duration_s: 600, distance: { value: 1, unit: 'km' } });
+  const before = TrainingOverviewDto.parse(await api.training(user));
+  expect(before).toMatchObject({
+    weekly_total_sets: 1, weekly_total_volume_kg: 500, weekly_sets_by_muscle: {}, sessions_last_7d: 1,
+    cardio_last_7d: { sessions: 1, moving_s: 600, distance_m: 1000 },
+    muscle_volume_7d: expect.arrayContaining([
+      expect.objectContaining({ muscle: 'lats', sets: 1, secondary_sets: 0, volume_kg: 500, last_trained_date: '2026-11-29',
+        exercises: [{ exercise_id: row.id, exercise_name: 'Fixture training row', sets: 1, volume_kg: 500 }] }),
+      expect.objectContaining({ muscle: 'biceps', sets: 0, secondary_sets: 1, last_trained_date: null }),
+      expect.objectContaining({ muscle: 'quadriceps', sets: 0, last_trained_date: '2026-11-20', exercises: [] }),
+    ]),
+  });
+  expect((await catalogTool(user, 'workouts_query', { action: 'weekly_volume' })).data).toMatchObject({
+    action: 'weekly_volume', weekly_total_sets: 1, muscles: before.muscle_volume_7d,
+  });
+  await expect(api.command(user, { text: 'How many sets this week?', offline_only: true }))
+    .resolves.toMatchObject({ message: expect.stringContaining('1 working set') });
+  await expect(api.updateWorkoutSession(user, recent.id, { title: null, local_date: '2026-11-30', session_rpe: 8 })).resolves.toMatchObject({
+    title: null, session_rpe: 8, local_date: '2026-11-30', started_at: '2026-11-30T13:00:00.000Z', ended_at: '2026-11-30T14:00:00.000Z',
+  });
+  expect((await api.training(user)).weekly_sets_by_muscle).toEqual({ lats: 1, upper_back: 1 });
+  await expect(api.archiveExercise(other, row.id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  const archive = { action: 'archive', exercise_id: row.id, idempotency_key: randomUUID() };
+  const archivePreview = await catalogTool(user, 'exercises_manage', archive);
+  expect(archivePreview.status).toBe('awaiting_confirmation');
+  await catalogTool(user, 'exercises_manage', { ...archive, confirm_token: archivePreview.data.confirm_token });
+  await expect(api.getExercise(user, row.id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  expect((await api.training(user)).weekly_total_sets).toBe(1);
+  const deletion = { action: 'delete', session_ids: [recent.id], idempotency_key: randomUUID() };
+  const preview = await catalogTool(user, 'workout_finish', deletion);
+  expect(preview).toMatchObject({ status: 'awaiting_confirmation', tier: 2 });
+  expect((await api.workout(user, recent.id)).status).toBe('completed');
+  expect((await catalogTool(user, 'workout_finish', { ...deletion, confirm_token: preview.data.confirm_token })).data)
+    .toMatchObject({ deleted_ids: [recent.id], count: 1 });
+  await expect(api.workout(user, recent.id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  expect(await api.deleteWorkoutSessions(other, { session_ids: [old.id] })).toEqual({ deleted_ids: [], count: 0 });
+});
+
+it('bulk logs cardio, recomputes patched metrics and keeps bulk removal behind approval', async () => {
+  const user = await account();
+  const other = await account();
+  await api.logMeasurement(user, { metric_code: 'body_weight', value: 80, unit: 'kg' });
+  const bulk = await catalogTool(user, 'cardio_log', {
+    op: 'bulk_log', idempotency_key: randomUUID(), items: [
+      { activity_type: 'walk', duration_s: 600, avg_heart_rate: 140, max_heart_rate: 170, notes: 'Old notes' },
+      { activity_type: 'indoor_cycle', duration_s: 900 },
+    ],
+  });
+  const [move, stationary] = bulk.data.activities as { cardio_activity_id: string }[];
+  const id = move!.cardio_activity_id;
+  await expect(api.updateCardio(user, id, { max_heart_rate: 130 })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+  await expect(api.updateCardio(other, id, { notes: null })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  const patch = {
+    op: 'update', cardio_activity_id: id, idempotency_key: randomUUID(),
+    activity_type: 'cycle', duration_s: 1200, distance: { value: 5, unit: 'km' }, started_at: '2026-11-30T01:30:00Z', notes: null,
+  };
+  const preview = await catalogTool(user, 'cardio_log', patch);
+  expect(preview.status).toBe('awaiting_confirmation');
+  expect((await catalogTool(user, 'cardio_log', { ...patch, confirm_token: preview.data.confirm_token })).data).toMatchObject({
+    local_date: '2026-11-29', distance_m: 5000, avg_pace_s_per_km: 240, energy_kcal_estimate: 200,
+  });
+  await expect(api.updateCardio(user, id, { distance: null, avg_heart_rate: null })).resolves.toMatchObject({
+    activity_type: 'cycle', notes: null, avg_heart_rate: null, max_heart_rate: 170, distance_m: null, avg_pace_s_per_km: null,
+  });
+  const otherActivity = (await api.logCardio(other, { activity_type: 'walk', duration_s: 500 })).activity;
+  const deletion = await catalogTool(user, 'cardio_log', { op: 'bulk_delete', cardio_activity_ids: [id, stationary!.cardio_activity_id, otherActivity.id] });
+  expect(deletion).toMatchObject({ status: 'proposal_created', tier: 3 });
+  expect((await api.cardio(user, {})).activities).toHaveLength(2);
+  await api.confirm(user, { tool_invocation_id: deletion.invocationId });
+  expect((await api.cardio(user, {})).activities).toHaveLength(0);
+  expect((await api.cardio(other, {})).activities).toHaveLength(1);
+  expect(await api.deleteCardioBulk(user, { ids: [id, otherActivity.id] })).toEqual({ deleted_ids: [], count: 0 });
+});
+
 it('batches ordered exercise searches, matching movement and subtype while tolerating typos', async () => {
   const user = await account();
   await seedCatalog(pool);
@@ -600,10 +693,10 @@ it('routes BYOM hydration to the shared tools and sends the verified Tide contex
     });
     expect(await api.hydration(user, {})).toMatchObject({ total_ml: 500, sodium_mg: 120, entries: [{ ml: 500 }] });
     expect(prompts[0]).toContain('"profile_sex":"female"');
-    expect(prompts[0]).toContain('"customization":{"gender":"girl","kit":"tangerine","accessory":"none","aura":"none","title":"Tide Captain"}');
+    expect(prompts[0]).toContain('"customization":{"gender":"girl","costume":"training","kit":"tangerine","accessory":"none","aura":"none","title":"Tide Captain"}');
     expect(prompts[0]).toContain('"daily_combo_completed":false');
-    expect(prompts[0]).toContain('Mode: full assistant');
-    expect(prompts[0]).toContain('"prompt_version":"agent-system@1.3.0"');
+    expect(prompts[0]).toContain('Mode: Auto');
+    expect(prompts[0]).toContain('"prompt_version":"agent-system@1.4.0"');
     const progress = await catalogTool(user, 'progress_summary', { period: 'today', sections: ['nutrition'] });
     expect(progress.data).toMatchObject({ sections: { nutrition: { hydration: { water_ml: 500, sodium_mg: 120 } } } });
   } finally {
@@ -1311,13 +1404,13 @@ it('updates onboarding profile over MCP with per-field scopes and saves a confir
   expect(origin.rows).toEqual([{ origin: 'mcp_confirmed' }]);
 });
 
-it('persists and restores mascot customization with the same level gate across Settings, agent and MCP', async () => {
+it('persists and restores mascot customization with the same unlock rules across Settings, agent and MCP', async () => {
   const user = await account();
   const mcp = { userId: user, actor: 'mcp_client', channel: 'mcp', mcpClientRowId: catalogClientId } as const;
   const set = (key: string, value: unknown) => runTool(app.deps, mcp, 'preferences_manage', {
     action: 'set', key, value, idempotency_key: randomUUID(),
   }, { channel: 'mcp', scopes: ['nutrition:write'] });
-  const expectedError = { code: 'VALIDATION_FAILED', message: 'Obsidian Kit unlocks at Level 3 (you are Level 1)' };
+  const expectedError = { code: 'VALIDATION_FAILED', message: 'Obsidian Kit requires Level 3 or Bronze Fuel Architect. You are Level 1.' };
   await expect(set('mascot.kit', 'obsidian')).resolves.toMatchObject({ ok: false, error: expectedError });
   await expect(api.updateSettings(user, { preferences: { 'mascot.kit': 'obsidian' } })).rejects.toMatchObject(expectedError);
   await expect(api.undo(user, { tool: 'preference_restore', args: { key: 'mascot.kit', value: 'obsidian' } })).rejects.toMatchObject(expectedError);
@@ -1326,6 +1419,7 @@ it('persists and restores mascot customization with the same level gate across S
   await expect(set('mascot.gender', 'boy')).resolves.toMatchObject({ ok: true, tier: 1, data: { before: 'auto', after: 'boy' } });
   await expect(set('mascot.accessory', 'headband')).resolves.toMatchObject({ ok: true, tier: 1, data: { before: 'none', after: 'headband' } });
   await expect(set('mascot.aura', 'cobalt_ring')).resolves.toMatchObject({ ok: true, tier: 1, data: { before: 'none', after: 'cobalt_ring' } });
+  await expect(set('mascot.costume', 'track_pro')).resolves.toMatchObject({ ok: false, error: { code: 'VALIDATION_FAILED' } });
   const title = await set('mascot.title', null);
   expect(title).toMatchObject({
     ok: true, status: 'committed', tier: 1,
@@ -1347,6 +1441,8 @@ it('persists and restores mascot customization with the same level gate across S
   }, { channel: 'agent', autoExecuteTier1: true });
   expect(kit).toMatchObject({ ok: true, status: 'committed', tier: 1, data: { before: 'cobalt', after: 'obsidian' } });
   expect((await api.settings(user)).preferences['mascot.kit']).toBe('obsidian');
+  await expect(set('mascot.costume', 'streetwear')).resolves.toMatchObject({ ok: true, status: 'committed', data: { before: 'training', after: 'streetwear' } });
+  await expect(api.command(user, { text: 'Show my wardrobe', offline_only: true })).resolves.toMatchObject({ message: expect.stringContaining('Street Runner') });
 });
 
 it('retains Tide XP when the next training week begins without a new workout', async () => {

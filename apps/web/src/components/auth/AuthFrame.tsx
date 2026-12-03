@@ -1,11 +1,20 @@
 'use client';
 
 import { Eye, EyeOff } from 'lucide-react';
-import { useEffect, useState, type CSSProperties, type InputHTMLAttributes, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type InputHTMLAttributes,
+  type ReactNode,
+} from 'react';
 import { api, type AuthStatusDto } from '../../lib/client/api';
 import { ThemeToggle, Wordmark } from '../shell/ShellFrame';
-import { TideMascot } from '../mascot/TideMascot';
-import { IconBarbell, IconFuelFlame, IconScaleWave, TidemarkMark } from '../ui/CadenceIcons';
+import { tideArtPath, TideMascot, type TidePose } from '../mascot/TideMascot';
+import { TidemarkMark } from '../ui/CadenceIcons';
 import { EnvPill } from '../ui/kit';
 
 /** Only same-origin app paths are accepted as a post-sign-in destination. */
@@ -51,37 +60,232 @@ export function useAuthStatus(initial: AuthStatusDto): AuthStatusDto {
   return status;
 }
 
-const TAGLINE = 'Nutrition, strength, cardio and body trends in one fast, honest workspace.';
-
 /**
- * Midnight Pop: the brand panel's own flat palette (Midnight Navy, Electric Cobalt, Vibrant Tangerine, Sunburst
+ * Midnight Pop: the showcase's own flat palette (Midnight Navy, Electric Cobalt, Vibrant Tangerine, Sunburst
  * Gold). Like Tide's fur and kit it is fixed, so the showcase reads the same on the light and the dark canvas.
- * Text pairs: --pop-ink on --pop is ≥ 17:1, --pop-ink-2 on --pop is ≥ 10:1 and on --pop-2 ≥ 7:1. Every fill is
- * one solid colour: no ramps, no glow.
+ * Text pairs: --pop-ink on --pop is at least 17:1, --pop-ink-2 on --pop and --pop-panel at least 9:1. Every
+ * fill is one solid colour: no ramps, no glow, no blur.
  */
 const POP = {
   '--pop': '#0B1020',
-  '--pop-2': '#172554',
-  '--pop-3': '#1D4ED8',
-  '--pop-4': '#2563EB',
+  '--pop-panel': '#111936',
+  '--pop-chip': '#131C3A',
   '--pop-line': '#28366B',
+  '--pop-line-2': '#3B4C8C',
+  '--pop-4': '#2563EB',
   '--pop-ink': '#F5F7FF',
   '--pop-ink-2': '#BFCBEE',
   '--pop-coral': '#FF4F28',
   '--pop-gold': '#FBBF24',
 } as CSSProperties;
 
-const FEATURES = [
-  { icon: IconFuelFlame, chip: 'bg-[var(--pop-coral)]', ink: '#0B1020', title: 'Honest fuel math', note: 'Clear labels for estimates and missing data' },
-  { icon: IconBarbell, chip: 'bg-[var(--pop-gold)]', ink: '#0B1020', title: 'Strength that compounds', note: 'Programs, e1RM and PRs, set by set' },
-  { icon: IconScaleWave, chip: 'bg-[var(--pop-4)]', ink: '#FFFFFF', title: 'Trend over noise', note: 'Smoothed weight and an adaptive TDEE' },
-] as const;
+// ─────────────────────────────────────────────────────────────── single moving hero choreography
+
+interface Beat {
+  id: string;
+  pose: TidePose;
+  /** Horizontal stage offset relative to center (-26% .. +26%). */
+  xPct: number;
+  facing: 1 | -1;
+  travelMs: number;
+  holdMs: number;
+  running?: boolean;
+  celebrating?: boolean;
+}
+
+const CHOREOGRAPHY: readonly Beat[] = [
+  { id: 'run-right', pose: 'running', xPct: 24, facing: 1, travelMs: 2400, holdMs: 2500, running: true },
+  { id: 'train', pose: 'training', xPct: 24, facing: 1, travelMs: 220, holdMs: 3200 },
+  { id: 'run-left', pose: 'running', xPct: -24, facing: -1, travelMs: 2500, holdMs: 2600, running: true },
+  { id: 'flex', pose: 'flex', xPct: -24, facing: 1, travelMs: 220, holdMs: 2800 },
+  { id: 'run-home', pose: 'running', xPct: 0, facing: 1, travelMs: 1800, holdMs: 1900, running: true },
+  { id: 'celebrate', pose: 'celebrating', xPct: 0, facing: 1, travelMs: 220, holdMs: 3000, celebrating: true },
+];
+
+const HERO_POSES: readonly TidePose[] = ['running', 'training', 'flex', 'celebrating'];
+
+/** A media query read through `useSyncExternalStore`: `null` on the server and during hydration. */
+function useMedia(query: string): boolean | null {
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      const list = window.matchMedia(query);
+      list.addEventListener('change', notify);
+      return () => list.removeEventListener('change', notify);
+    },
+    [query],
+  );
+  return useSyncExternalStore(
+    subscribe,
+    () => window.matchMedia(query).matches,
+    () => null,
+  );
+}
+
+/**
+ * Visibility- and viewport-aware Boy Tide stage choreography.
+ * Pauses automatically when hidden off-screen, backgrounded in another tab, or under reduced motion.
+ */
+function useHeroChoreography(live: boolean) {
+  const reduced = useMedia('(prefers-reduced-motion: reduce)');
+  const [step, setStep] = useState(-1);
+  const [inView, setInView] = useState(true);
+  const [docVisible, setDocVisible] = useState(true);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const node = stageRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(([entry]) => setInView(Boolean(entry?.isIntersecting)), { threshold: 0.05 });
+    io.observe(node);
+    return () => io.disconnect();
+  }, [live]);
+
+  useEffect(() => {
+    const syncVis = () => setDocVisible(document.visibilityState === 'visible');
+    syncVis();
+    document.addEventListener('visibilitychange', syncVis);
+    return () => document.removeEventListener('visibilitychange', syncVis);
+  }, []);
+
+  useEffect(() => {
+    if (!live || reduced !== false) return;
+    for (const pose of HERO_POSES) {
+      const img = new window.Image();
+      img.decoding = 'async';
+      img.src = tideArtPath(pose, 'boy', true);
+    }
+    const raf = window.requestAnimationFrame(() => setStep(0));
+    return () => window.cancelAnimationFrame(raf);
+  }, [live, reduced]);
+
+  useEffect(() => {
+    if (!live || reduced !== false || !inView || !docVisible || step < 0) return;
+    const active = CHOREOGRAPHY[step % CHOREOGRAPHY.length] ?? CHOREOGRAPHY[0]!;
+    const timer = window.setTimeout(() => setStep((s) => (s + 1) % CHOREOGRAPHY.length), active.holdMs);
+    return () => window.clearTimeout(timer);
+  }, [live, reduced, inView, docVisible, step]);
+
+  const beat: Beat =
+    reduced === true || !live || step < 0
+      ? { id: 'stand', pose: 'standing', xPct: 0, facing: 1, travelMs: 0, holdMs: 0 }
+      : (CHOREOGRAPHY[step % CHOREOGRAPHY.length] ?? CHOREOGRAPHY[0]!);
+
+  return {
+    stageRef,
+    beat,
+    paused: !inView || !docVisible,
+    staticOnly: reduced === true || !live,
+    advance: () => {
+      if (reduced === false && live) setStep((s) => (s < 0 ? 0 : (s + 1) % CHOREOGRAPHY.length));
+    },
+  };
+}
+
+// ─────────────────────────────────────────────────────────────── art pieces
+
+const STAR = 'M12 0 L15.1 8.9 L24 12 L15.1 15.1 L12 24 L8.9 15.1 L0 12 L8.9 8.9 Z';
+
+/** A flat 4-point star that twinkles in place (still under reduced motion). */
+function Spark({ className, size, color, delay }: { className: string; size: number; color: string; delay: number }) {
+  return (
+    <svg
+      aria-hidden
+      focusable="false"
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      className={`auth-spark-twinkle pointer-events-none absolute ${className}`}
+      style={{ animationDelay: `${delay}ms` }}
+    >
+      <path d={STAR} fill={color} />
+    </svg>
+  );
+}
+
+/** Single moving Boy Tide stage along an open-air Cobalt baseline track. */
+function KineticStage({ live, size, heightClass }: { live: boolean; size: number; heightClass: string }) {
+  const { stageRef, beat, paused, staticOnly, advance } = useHeroChoreography(live);
+  const trackStyle = {
+    transform: `translate3d(${beat.xPct}%, 0, 0)`,
+    '--track-ms': `${beat.travelMs}ms`,
+  } as CSSProperties;
+
+  return (
+    <div ref={stageRef} className={`relative w-full select-none overflow-hidden ${heightClass}`}>
+      {/* Flat Cobalt track line with single Tangerine datum tick */}
+      <span aria-hidden className="pointer-events-none absolute inset-x-4 bottom-3 h-[2px] rounded-full bg-[var(--pop-4)]">
+        <span className="absolute left-1/2 top-0 h-1.5 w-8 -translate-x-1/2 rounded-b bg-[var(--pop-coral)]" />
+      </span>
+
+      <div className="auth-runner-track relative flex h-full w-full items-end justify-center pb-3" style={trackStyle}>
+        <button
+          type="button"
+          onClick={advance}
+          aria-label="Boy Tide training animation. Click to switch move."
+          className="tide-mascot-btn group relative flex flex-col items-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--pop-gold)]"
+        >
+          {beat.celebrating && !paused ? (
+            <>
+              <Spark className="-left-7 top-4" size={16} color="var(--pop-gold)" delay={0} />
+              <Spark className="-right-7 top-2" size={14} color="var(--pop-4)" delay={350} />
+              <Spark className="-right-3 top-14" size={10} color="var(--pop-coral)" delay={700} />
+            </>
+          ) : null}
+
+          {beat.running && !paused ? (
+            <span
+              aria-hidden
+              className={`pointer-events-none absolute top-1/2 flex flex-col gap-1.5 ${beat.facing === 1 ? '-left-8 items-end' : '-right-8 items-start'}`}
+            >
+              <span className="auth-speed-dash block h-[3px] w-7 rounded-full bg-[var(--pop-4)]" />
+              <span className="auth-speed-dash block h-[2px] w-4 rounded-full bg-[var(--pop-coral)]" style={{ animationDelay: '180ms' }} />
+            </span>
+          ) : null}
+
+          <span className="block transition-transform duration-200" style={{ transform: `scaleX(${beat.facing})` }}>
+            {live ? (
+              <TideMascot
+                gender="boy"
+                stage="vanguard"
+                pose={beat.pose}
+                costume="training"
+                kit="cobalt"
+                accessory="none"
+                aura="none"
+                animated={!staticOnly && !paused}
+                size={size}
+                ariaLabel=""
+              />
+            ) : (
+              <span aria-hidden className="block aspect-square" style={{ width: size }} />
+            )}
+          </span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────── mobile header hero
+
+function MobileShowcase({ live }: { live: boolean }) {
+  return (
+    <section aria-label="Meet Tide" className="tide-on-dark auth-rise auth-stagger-1 relative mt-4 overflow-hidden rounded-2xl border border-[var(--pop-line)] bg-[var(--pop)] px-5 pb-3 pt-4 lg:hidden">
+      <p className="display text-[20px] leading-tight text-[var(--pop-ink)] min-[390px]:text-[22px]">
+        Train smarter. <span className="text-[var(--pop-coral)]">Fuel honestly.</span>
+      </p>
+      <KineticStage live={live} size={132} heightClass="mt-1 h-[156px]" />
+    </section>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────── frame
 
 /** The brand lockup for the showcase: the mark on its own light tile (it cuts its features in `--bg`). */
 function PopLockup({ env }: { env?: AuthStatusDto['env'] | null }) {
   return (
-    <div className="flex items-center gap-2.5">
-      <span className="grid h-10 w-10 place-items-center rounded-xl bg-bg text-ink">
+    <div className="flex min-w-0 items-center gap-2.5">
+      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-bg text-ink">
         <TidemarkMark size={28} />
       </span>
       <span className="display text-[22px] leading-none text-[var(--pop-ink)]" style={{ letterSpacing: '-0.045em', fontWeight: 700 }}>
@@ -92,91 +296,45 @@ function PopLockup({ env }: { env?: AuthStatusDto['env'] | null }) {
   );
 }
 
-function TideBands({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 600 120" preserveAspectRatio="none" className={className} aria-hidden focusable="false">
-      <path d="M0 34 C 100 8, 200 62, 300 34 S 500 6, 600 32 V120 H0 Z" fill="var(--pop-2)" />
-      <path d="M0 62 C 120 38, 220 90, 330 60 S 520 38, 600 62 V120 H0 Z" fill="var(--pop-3)" />
-      <path d="M0 88 C 110 70, 230 106, 340 86 S 520 70, 600 88 V120 H0 Z" fill="var(--pop-4)" />
-    </svg>
-  );
-}
-
-function TideTrainingPartners({ compact = false }: { compact?: boolean }) {
-  const size = compact ? 76 : 164;
-  const width = compact ? '' : 'w-[clamp(100px,10.5vw,164px)]';
-  return (
-    <div className={compact ? 'flex shrink-0 items-end pb-1' : 'flex items-end justify-end pb-1'}>
-      <TideMascot
-        gender="boy"
-        stage="vanguard"
-        pose="training"
-        size={size}
-        className={`z-10 ${compact ? '-mr-2' : '-mr-4'} ${width}`}
-        ariaLabel="Boy Tide lifting weights"
-      />
-      <TideMascot
-        gender="girl"
-        stage="steady"
-        pose="idle"
-        kit="tangerine"
-        size={size}
-        className={width}
-        ariaLabel="Girl Tide standing beside him in her tangerine kit"
-      />
-    </div>
-  );
-}
-
 /**
- * Split frame shared by /login and /setup. Desktop: a flat Midnight Pop showcase (Tide's duo, the mark and
- * three feature tiles over architectural tide bands) beside the form, centred in its own half. Phone (390px): the
- * brand row, a compact Tide header band, then the same form card in one thumb-friendly column.
+ * Split frame shared by /login and /setup.
+ * Desktop: open-air Midnight Navy stage with a single animated Boy Tide moving across a clean track.
+ * Phone (390px): compact header banner with the same unobstructed Boy Tide kinetic track.
  */
 export function AuthFrame({ children, env }: { children: ReactNode; env?: AuthStatusDto['env'] | null }) {
+  const desktop = useMedia('(min-width: 1024px)');
   return (
-    <div className="grid min-h-dvh bg-bg lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)]" style={POP}>
-      {/* ── Brand showcase (desktop) */}
-      <section aria-label="About Tidemark" className="tide-on-dark relative hidden min-w-0 overflow-hidden bg-[var(--pop)] lg:flex lg:flex-col lg:p-12 xl:p-14">
-        <div className="relative z-10">
+    <div className="grid min-h-dvh bg-bg lg:grid-cols-[minmax(0,1.02fr)_minmax(0,1fr)]" style={POP}>
+      {/* Clean open-air showcase (desktop) */}
+      <section
+        aria-label="About Tidemark"
+        className="tide-on-dark relative hidden min-w-0 bg-[var(--pop)] lg:sticky lg:top-0 lg:flex lg:h-dvh lg:flex-col lg:justify-between lg:gap-6 lg:overflow-hidden lg:p-10 xl:p-14"
+      >
+        <div className="auth-rise flex items-center justify-between gap-4">
           <PopLockup env={env} />
         </div>
 
-        <div className="relative z-10 mt-8 flex flex-1 flex-col justify-center">
-          <div className="grid max-w-[720px] grid-cols-[minmax(0,1fr)_auto] items-end gap-3 xl:gap-5">
-            <div className="min-w-0 pb-2">
-              <p className="mb-3 text-[12px] font-semibold text-[var(--pop-ink-2)]">
-                Meet your training partners
-              </p>
-              <h1 className="display text-[clamp(2rem,3.2vw,3.75rem)] leading-none text-[var(--pop-ink)]">
-                Train smarter.
-                <br />
-                <span className="text-[var(--pop-coral)]">Fuel honestly.</span>
-              </h1>
-            </div>
-            <TideTrainingPartners />
+        <div className="flex min-h-0 flex-col justify-center gap-6">
+          <div className="auth-rise auth-stagger-1">
+            <h1 className="display text-[clamp(2.4rem,3.5vw,3.6rem)] leading-[0.98] text-[var(--pop-ink)]">
+              Train smarter.
+              <br />
+              <span className="text-[var(--pop-coral)]">Fuel honestly.</span>
+            </h1>
+            <p className="mt-3 max-w-[34ch] text-[15px] leading-snug text-[var(--pop-ink-2)]">
+              Fuel, lifts, cardio and body trends in one workspace.
+            </p>
           </div>
-          <p className="mt-4 max-w-[40ch] text-[15px] leading-relaxed text-[var(--pop-ink-2)]">{TAGLINE}</p>
-          <ul className="mt-7 grid max-w-[440px] gap-2.5">
-            {FEATURES.map(({ icon: Icon, chip, ink, title, note }) => (
-              <li key={title} className="flex items-center gap-3 rounded-xl border border-[var(--pop-line)] bg-[var(--pop-2)] px-3 py-2.5">
-                <span aria-hidden className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg ${chip}`} style={{ color: ink }}>
-                  <Icon size={20} strokeWidth={1.9} style={{ ['--ci' as string]: ink }} />
-                </span>
-                <span className="min-w-0">
-                  <span className="block text-[14px] font-semibold leading-tight text-[var(--pop-ink)]">{title}</span>
-                  <span className="mt-0.5 block text-[12.5px] leading-snug text-[var(--pop-ink-2)]">{note}</span>
-                </span>
-              </li>
-            ))}
-          </ul>
+          <KineticStage live={desktop === true} size={236} heightClass="h-[272px]" />
         </div>
 
-        <TideBands className="pointer-events-none relative z-0 -mx-12 -mb-12 mt-8 h-[120px] w-[calc(100%+6rem)] xl:-mx-14 xl:-mb-14 xl:w-[calc(100%+7rem)]" />
+        <p className="auth-rise auth-stagger-3 text-[12.5px] font-medium text-[var(--pop-ink-2)]">
+          Training · Nutrition · Body Trends · AI Coach
+        </p>
       </section>
 
-      {/* ── Form side: its own column, the card centred in it at every width (no right-edge clipping). */}
-      <section className="flex min-h-dvh min-w-0 flex-col justify-between px-5 pb-[calc(1.5rem+env(safe-area-inset-bottom))] pt-[calc(1.5rem+env(safe-area-inset-top))] sm:px-10 lg:px-12">
+      {/* Form side: centered in its own column */}
+      <section className="flex min-h-dvh min-w-0 flex-col justify-between px-5 pb-[calc(1.5rem+env(safe-area-inset-bottom))] pt-[calc(1.25rem+env(safe-area-inset-top))] sm:px-10 lg:px-12">
         <div className="flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-2.5 lg:invisible">
             <Wordmark />
@@ -185,27 +343,33 @@ export function AuthFrame({ children, env }: { children: ReactNode; env?: AuthSt
           <ThemeToggle />
         </div>
 
-        {/* Compact Tide header (phone and tablet) */}
-        <div className="tide-on-dark relative mt-4 overflow-hidden rounded-2xl bg-[var(--pop)] lg:hidden">
-          <div className="relative z-10 flex items-center gap-2 px-3 pb-3 pt-3 min-[390px]:gap-3 min-[390px]:px-4">
-            <TideTrainingPartners compact />
-            <div className="min-w-0">
-              <p className="display text-[21px] leading-[1.02] text-[var(--pop-ink)] min-[390px]:text-[24px]">
-                Train smarter. <span className="text-[var(--pop-coral)]">Fuel honestly.</span>
-              </p>
-              <p className="mt-1.5 hidden text-[12.5px] leading-snug text-[var(--pop-ink-2)] min-[390px]:block">Fuel, strength, cardio and body trends in one place.</p>
-            </div>
-          </div>
-          <TideBands className="pointer-events-none absolute inset-x-0 bottom-0 h-9 w-full" />
-        </div>
+        <MobileShowcase live={desktop === false} />
 
-        <div className="animate-enter mx-auto flex w-full max-w-[420px] flex-1 flex-col justify-center py-5 sm:py-8">
-          <div className="card min-w-0 p-5 sm:p-8">{children}</div>
+        <div className="mx-auto flex w-full max-w-[440px] flex-1 flex-col justify-center py-5 sm:py-8">
+          <div className="auth-rise auth-stagger-1 min-w-0 rounded-3xl border border-line-strong bg-elevated p-6 shadow-[var(--shadow-lip-strong)] sm:p-8">
+            {children}
+          </div>
         </div>
 
         <p className="text-center text-[12px] text-ink-3">Tide, your training companion, keeps every log honest.</p>
       </section>
     </div>
+  );
+}
+
+/** The architectural card header: mark and eyebrow, a bold display heading and one calm helper line. */
+export function AuthCardHeader({ eyebrow, title, children }: { eyebrow: string; title: string; children?: ReactNode }) {
+  return (
+    <header className="auth-rise auth-stagger-2">
+      <p className="inline-flex items-center gap-2 text-[12px] font-semibold text-ink-2">
+        <span aria-hidden className="grid h-7 w-7 place-items-center rounded-lg border border-line bg-bg text-ink">
+          <TidemarkMark size={20} />
+        </span>
+        {eyebrow}
+      </p>
+      <h2 className="display mt-4 text-[28px] leading-[1.04] text-ink sm:text-[32px]">{title}</h2>
+      {children ? <p className="mt-2 text-[14px] leading-snug text-ink-2">{children}</p> : null}
+    </header>
   );
 }
 
@@ -228,13 +392,10 @@ export function PasswordInput(props: Omit<InputHTMLAttributes<HTMLInputElement>,
   );
 }
 
-/** The quiet notice used for "server unreachable" and OAuth return errors. */
-export function AuthNotice({ children, tone = 'neutral' }: { children: ReactNode; tone?: 'neutral' | 'err' }) {
+/** A local validation line for the auth forms, styled like `InlineError`. */
+export function FormHint({ children }: { children: ReactNode }) {
   return (
-    <p
-      role="alert"
-      className={`rounded-xl border px-3 py-2.5 text-[12.5px] leading-snug ${tone === 'err' ? 'border-err/40 bg-err/5 text-err' : 'border-line bg-surface text-ink-2'}`}
-    >
+    <p role="alert" className="rounded-xl border border-err/45 bg-err/5 px-3 py-2 text-[12.5px] font-medium text-err">
       {children}
     </p>
   );
@@ -243,7 +404,7 @@ export function AuthNotice({ children, tone = 'neutral' }: { children: ReactNode
 /** The quiet `or` rule between a federated sign-in button and the form below it. */
 export function OrDivider() {
   return (
-    <div className="flex items-center gap-3 text-[11px] font-semibold uppercase tracking-[0.14em] text-ink-3" aria-hidden>
+    <div className="flex items-center gap-3 text-[12px] font-semibold uppercase tracking-[0.14em] text-ink-3" aria-hidden>
       <span className="h-px flex-1 bg-line" /> or <span className="h-px flex-1 bg-line" />
     </div>
   );

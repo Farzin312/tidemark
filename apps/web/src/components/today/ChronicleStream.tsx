@@ -10,7 +10,7 @@ import { fmtDuration, fmtTime, localDate, pad2, SLOT_LABEL } from '../../lib/cli
 import { distanceValue, energyValue, fluidPours, formatFluid, formatPace, formatWeight, useUnits, weightDeltaUnit, weightDeltaValue, weightValue, type Units } from '../../lib/client/units';
 import { ChannelBadge } from '../activity/Receipts';
 import { CardioIcon, IconDrop, IconGoals, IconScale, IconTrain, MealSlotIcon, type IconProps } from '../ui/CadenceIcons';
-import { Num, TotalNum } from '../ui/Num';
+import { Num, NUM_ESTIMATE_CLASS, TotalNum } from '../ui/Num';
 import { cx, Segmented } from '../ui/kit';
 
 type Lens = 'all' | 'fuel' | 'train' | 'body';
@@ -366,10 +366,7 @@ function buildEvents(dash: TodayDashboardDto, hydration: HydrationDay | null, ca
           <>
             Trend{' '}
             {units.body_weight_unit === 'st' && dash.body.trend_kg !== null ? (
-              <span className="num num-est" data-tip="Smoothed trend (estimate)" tabIndex={0}>
-                <span className="tilde" aria-hidden>
-                  ~
-                </span>
+              <span className={`num ${NUM_ESTIMATE_CLASS}`} data-tip="Smoothed trend (estimate)" tabIndex={0}>
                 {formatWeight(dash.body.trend_kg, units)}
               </span>
             ) : (

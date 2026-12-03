@@ -290,7 +290,7 @@ function AwardsView() {
     <section role="tabpanel" aria-label="Tide & Awards" aria-busy={awards.loading} className="animate-enter space-y-6 pt-5">
       {awards.data ? (
         <>
-          <TideCompanionCard summary={awards.data} hideTrophyLink />
+          <TideCompanionCard summary={awards.data} hideTrophyLink hideQuests />
           <AchievementsHub summary={awards.data} />
         </>
       ) : awards.initial ? (

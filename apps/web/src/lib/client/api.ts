@@ -13,6 +13,7 @@ import type {
   CardioActivityDto,
   CardioActivityType,
   CardioOverviewDto as CardioOverviewBase,
+  CardioPatchInput,
   CommandRequestDto,
   CommandResultDto,
   ExerciseSetDto,
@@ -42,6 +43,7 @@ import type {
   TrainingOverviewDto as TrainingOverviewBase,
   UndoRef,
   WorkoutSessionDto,
+  WorkoutSessionPatchInput,
 } from '@cadence/contracts';
 import { idemKey } from './format';
 
@@ -96,11 +98,13 @@ export interface LoggedSetResult {
   pr_flags: ExerciseSetDto['pr_flags'];
 }
 
-/** Server overviews carry a few fields beyond the published DTOs; they are optional here so older servers still render. */
-export type TrainingOverviewDto = TrainingOverviewBase & {
-  muscle_volume_7d?: { muscle: string; sets: number; volume_kg: number }[];
-  e1rm_trends?: { exercise_id: string; exercise_name: string; points: { date: string; e1rm_kg: number }[] }[];
-};
+export type TrainingOverviewDto = TrainingOverviewBase;
+export interface BulkDeleteResult {
+  deleted_ids: string[];
+  count: number;
+}
+
+/** Optional server fields let older cardio overviews continue to render. */
 export type CardioOverviewDto = CardioOverviewBase & {
   zone_totals_7d?: { zone: number; minutes: number }[];
   weekly_series?: { week_start: string; total_moving_s: number; total_distance_m: number | null; count: number; avg_pace_s_per_km: number | null }[];
@@ -894,6 +898,66 @@ export function isQueued(value: unknown): value is Queued {
   return typeof value === 'object' && value !== null && (value as { queued?: unknown }).queued === true;
 }
 
+// ─────────────────────────────────────────────────────────────── household profiles & voice calls
+
+export interface HouseholdProfileDto {
+  id: string;
+  display_name: string | null;
+  sex: 'male' | 'female' | 'unspecified';
+  mascot_gender: 'auto' | 'boy' | 'girl';
+  role: 'owner' | 'admin' | 'member';
+  is_owner: boolean;
+  /** The profile this browser session is acting as right now. */
+  is_active: boolean;
+  has_password: boolean;
+}
+
+export interface HouseholdProfilesDto {
+  can_switch: boolean;
+  active_user_id: string;
+  owner_id: string | null;
+  share_models: boolean;
+  profiles: HouseholdProfileDto[];
+}
+
+export interface HouseholdProfileCreateInput {
+  display_name: string;
+  sex?: 'male' | 'female' | 'unspecified';
+  mascot_gender?: 'auto' | 'boy' | 'girl';
+  unit_system?: 'metric' | 'imperial';
+}
+
+export interface HouseholdProfilePatch {
+  display_name?: string;
+  sex?: 'male' | 'female' | 'unspecified';
+  mascot_gender?: 'auto' | 'boy' | 'girl';
+}
+
+export interface HouseholdSwitchResult {
+  user: SessionUser;
+  active_user_id: string;
+}
+
+export type VoiceSupport = 'dedicated' | 'openai_reusable' | 'browser_only';
+
+export interface VoiceCapabilitiesDto {
+  has_chat: boolean;
+  chat_provider_label: string | null;
+  chat_model_id: string | null;
+  chat_display_name: string | null;
+  stt_support: VoiceSupport;
+  tts_support: VoiceSupport;
+  provider_note: string;
+  consents: { remote_stt: boolean; tts: boolean };
+  preferences: {
+    call_enabled: boolean;
+    tts_mode: 'off' | 'browser' | 'provider';
+    auto_listen: boolean;
+    voice_name: string;
+    reuse_openai_audio: boolean;
+  };
+}
+
 // ─────────────────────────────────────────────────────────────── errors
 
 export class ApiError extends Error {
@@ -1061,6 +1125,46 @@ async function request<T>(method: Method, path: string, opts: RequestOptions = {
   }
   // Tolerate a bare JSON body (no envelope) from a 2xx response.
   return payload as T;
+}
+
+/** Binary responses (e.g. TTS audio). Non-OK answers are parsed through `request`'s JSON error envelope → `ApiError`. */
+async function requestBlob(method: Method, path: string, opts: RequestOptions = {}): Promise<Blob> {
+  const headers: Record<string, string> = { Accept: 'audio/*, application/json' };
+  let body: BodyInit | undefined;
+  if (opts.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(opts.body);
+  }
+  if (method !== 'GET') headers['Idempotency-Key'] = opts.idempotencyKey ?? idemKey();
+  let res: Response;
+  try {
+    res = await fetch(buildUrl(path, opts.query), { method, headers, body, credentials: 'same-origin', cache: 'no-store', signal: opts.signal });
+  } catch (cause) {
+    if (cause instanceof DOMException && cause.name === 'AbortError') throw cause;
+    throw new ApiError('NETWORK_OFFLINE', 'Network unreachable.', 0);
+  }
+  const type = res.headers.get('content-type') ?? '';
+  if (res.ok && !type.includes('json')) return res.blob();
+  let payload: unknown = null;
+  try {
+    payload = type.includes('json') ? await res.json() : null;
+  } catch {
+    payload = null;
+  }
+  if (isRecord(payload) && isRecord(payload.error)) {
+    const e = payload.error;
+    const err = new ApiError(typeof e.code === 'string' ? e.code : 'INTERNAL', typeof e.message === 'string' ? e.message : 'Request failed.', res.status, {
+      field: typeof e.field === 'string' ? e.field : undefined,
+      details: isRecord(e.details) ? e.details : undefined,
+    });
+    if (err.unauthenticated && !opts.silentAuth && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(UNAUTH_EVENT));
+    throw err;
+  }
+  if (res.status === 401) {
+    if (!opts.silentAuth && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(UNAUTH_EVENT));
+    throw new ApiError('UNAUTHENTICATED', 'Sign in to continue.', 401);
+  }
+  throw new ApiError(res.status === 404 ? 'API_UNAVAILABLE' : 'INTERNAL', `Unexpected ${res.status} from the server.`, res.status);
 }
 
 /** Normalises list endpoints that may answer `[...]` or `{ items | results | <key>: [...] }`. */
@@ -1346,11 +1450,15 @@ export const api = {
       asList<ExerciseSearchResult>(await request<unknown>('GET', '/exercises', { query: { query, limit: 25 }, signal }), 'exercises'),
     /** A custom exercise owned by this account. */
     create: (body: CustomExerciseInput) => request<ExerciseCreatedDto>('POST', '/exercises', { body }),
+    archive: (id: string) => request<{ exercise_id: string; archived: true }>('DELETE', `/exercises/${encodeURIComponent(id)}`),
   },
 
   workouts: {
     start: (input: WorkoutStartInput) => request<WorkoutStartedDto>('POST', '/workouts', { body: input }),
     get: (id: string, signal?: AbortSignal) => request<WorkoutSessionViewDto>('GET', `/workouts/${id}`, { signal }),
+    update: (id: string, body: WorkoutSessionPatchInput) => request<WorkoutSessionDto>('PATCH', `/workouts/${encodeURIComponent(id)}`, { body }),
+    remove: (id: string) => request<BulkDeleteResult>('DELETE', `/workouts/${encodeURIComponent(id)}`),
+    bulkRemove: (sessionIds: readonly string[]) => request<BulkDeleteResult>('DELETE', '/workouts', { body: { session_ids: sessionIds } }),
     addSets: (id: string, sets: SetInput[]) =>
       queueable<SetsLoggedDto>('sets', `${sets.length} set${sets.length === 1 ? '' : 's'}`, 'POST', `/workouts/${id}/sets`, { sets }),
     removeSet: (id: string, setId: string) => request<WorkoutSessionDto>('DELETE', `/workouts/${id}/sets/${setId}`),
@@ -1388,6 +1496,8 @@ export const api = {
     overview: (params: { from?: string; to?: string; limit?: number } = {}, signal?: AbortSignal) =>
       request<CardioOverviewDto>('GET', '/cardio', { query: params, signal }),
     log: (input: CardioInput) => request<CardioLoggedDto>('POST', '/cardio', { body: input }),
+    update: (id: string, body: CardioPatchInput) => request<CardioActivityDto>('PATCH', `/cardio/${encodeURIComponent(id)}`, { body }),
+    bulkRemove: (ids: readonly string[]) => request<BulkDeleteResult>('DELETE', '/cardio', { body: { ids } }),
     remove: (id: string) => request<unknown>('DELETE', `/cardio/${id}`),
   },
 
@@ -1425,6 +1535,27 @@ export const api = {
       if (durationS !== undefined && durationS > 0) form.append('duration_s', String(Math.round(durationS)));
       return request<TranscriptDto>('POST', '/voice/transcribe', { form });
     },
+    /** What live voice calls can use for this account (STT / TTS support, consents, `voice.*` preferences). */
+    capabilities: (signal?: AbortSignal) => request<VoiceCapabilitiesDto>('GET', '/voice/capabilities', { signal }),
+    /**
+     * Provider text-to-speech → audio `Blob`. Errors arrive as JSON and are thrown as `ApiError`, so
+     * `consentGate(err, 'tts')` and `err.code === 'TTS_DISABLED'` work like any other call.
+     */
+    speak: (text: string, voice?: string, signal?: AbortSignal) => requestBlob('POST', '/voice/speak', { body: voice ? { text, voice } : { text }, signal }),
+  },
+
+  /** Linked household profiles (one owner session, isolated per-profile data). */
+  profiles: {
+    list: (signal?: AbortSignal) => request<HouseholdProfilesDto>('GET', '/auth/profiles', { signal }),
+    create: (body: HouseholdProfileCreateInput) => request<HouseholdProfileDto>('POST', '/auth/profiles', { body }),
+    /** Re-issues the session cookie for `userId`; every cached reader should refetch afterwards. */
+    switch: async (userId: string) => {
+      const res = await request<HouseholdSwitchResult>('POST', '/auth/profiles/switch', { body: { user_id: userId } });
+      notifyDataChanged();
+      return res;
+    },
+    update: (id: string, patch: HouseholdProfilePatch) => request<HouseholdProfileDto>('PATCH', `/auth/profiles/${encodeURIComponent(id)}`, { body: patch }),
+    remove: (id: string) => request<{ id: string; removed: true }>('DELETE', `/auth/profiles/${encodeURIComponent(id)}`),
   },
 
   activity: {

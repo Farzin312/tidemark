@@ -5,24 +5,38 @@
  * user transaction. Secrets (BYOM keys) are decrypted only inside service calls and never returned.
  */
 import { z } from 'zod/v4';
-import { OpenAICompatibleSttAdapter, ProviderError } from '@cadence/agent';
+import { OpenAICompatibleSttAdapter, OpenAICompatibleTtsAdapter, ProviderError, type ResolvedConnection } from '@cadence/agent';
 import {
+  ActivityDeleteIds,
+  CardioPatchInput,
   ChangePasswordSchema,
   ModelConnectionPatchDto,
   ModelConnectionUpsertDto,
   UpdateAccountSchema,
   UpdateConsentSchema,
+  WorkoutSessionPatchInput,
   type CalendarSummaryDto,
   type HydrationDayDto,
   type ConsentStatusDto,
   type GamificationSummaryDto,
+  type ModelConnectionDto,
   type TodayDashboardDto,
   type VisionAnalyzeResultDto,
 } from '@cadence/contracts';
 import { DEMO_EMAIL, type UserTx } from '@cadence/db';
-import type { AuthStatusDto, CurrentUser, SessionIssue } from './auth';
+import {
+  HouseholdProfileCreateInput,
+  HouseholdProfilePatchInput,
+  HouseholdSwitchInput,
+  type AuthStatusDto,
+  type CurrentUser,
+  type HouseholdProfilesDto,
+  type HouseholdProfileSummary,
+  type HouseholdSession,
+  type SessionIssue,
+} from './auth';
 import type { AppContainer } from './container';
-import { getProfileInfo, todayFor, type ActorContext } from './core';
+import { audit, getProfileInfo, todayFor, type ActorContext } from './core';
 import { AppError, Errors } from './errors';
 import { addDays } from './util/time';
 import {
@@ -44,7 +58,7 @@ import {
   updateSettings,
 } from './services/activity-settings-export';
 import { calendarMonth } from './services/calendar';
-import { CardioInput, CardioQuery, deleteCardio, getCardioOverview, logCardio } from './services/cardio';
+import { CardioInput, CardioQuery, deleteCardio, deleteCardioBulk, getCardioOverview, logCardio, updateCardio } from './services/cardio';
 import { hasGrantedConsent, listConsents, updateConsent } from './services/consents';
 import { CommandInput, confirmCommand, ConfirmInput, runCommand } from './services/command';
 import { CORE_CODES } from './services/food-core';
@@ -57,6 +71,7 @@ import { getHydrationDay, HydrationInput, logHydration, type HydrationDay } from
 import { createGoal, decideGoal, GoalCreateInput, GoalDecisionInput, getGoalOverview } from './services/goals';
 import {
   createModelConnection,
+  defaultConnectionId,
   defaultSttConnectionId,
   deleteModelConnection,
   listModelConnections,
@@ -90,6 +105,7 @@ import { getToday } from './services/today';
 import { decideInvocation } from './services/tools';
 import { analyzeVision, VisionAnalyzeInput, type VisionProviderFactory } from './services/vision';
 import {
+  archiveCustomExercise,
   archiveTemplate,
   createCustomExercise,
   createExerciseVariant,
@@ -97,6 +113,7 @@ import {
   CustomExerciseInput,
   CustomExercisePatchInput,
   deleteSets,
+  deleteWorkoutSessions,
   ExerciseSearchQuery,
   ExerciseVariantInput,
   finishWorkout,
@@ -120,6 +137,7 @@ import {
   updateCustomExercise,
   updateSet,
   updateTemplate,
+  updateWorkoutSession,
   WorkoutSetPatchInput,
   WorkoutStartInput,
 } from './services/training';
@@ -288,6 +306,130 @@ export interface SessionUserDto {
 
 export function toSessionUser(u: CurrentUser): SessionUserDto {
   return { user_id: u.id, email: u.email, username: u.username, display_name: u.display_name, role: u.role, timezone: u.timezone, is_demo: u.email === DEMO_EMAIL };
+}
+
+// ─────────────────────────────────────────── voice call capabilities
+
+export type VoiceSupport = 'dedicated' | 'openai_reusable' | 'browser_only';
+export type VoiceTtsMode = 'off' | 'browser' | 'provider';
+
+export interface VoicePreferencesDto {
+  call_enabled: boolean;
+  tts_mode: VoiceTtsMode;
+  auto_listen: boolean;
+  voice_name: string;
+  reuse_openai_audio: boolean;
+}
+
+export interface VoiceCapabilitiesDto {
+  has_chat: boolean;
+  chat_provider_label: string | null;
+  chat_model_id: string | null;
+  chat_display_name: string | null;
+  stt_support: VoiceSupport;
+  tts_support: VoiceSupport;
+  /** Plain-English summary of what this user's connected AI can do for voice, and what it costs / sends where. */
+  provider_note: string;
+  consents: { remote_stt: boolean; tts: boolean };
+  preferences: VoicePreferencesDto;
+}
+
+export const VOICE_PREFERENCE_DEFAULTS: VoicePreferencesDto = {
+  call_enabled: false,
+  tts_mode: 'browser',
+  auto_listen: true,
+  voice_name: 'alloy',
+  reuse_openai_audio: false,
+};
+
+/** Hosted OpenAI only: the one provider whose chat key also unlocks Whisper STT and `gpt-4o-mini-tts`. */
+const OPENAI_AUDIO_HOST = 'api.openai.com';
+const OPENAI_REUSE_STT_MODEL = 'whisper-1';
+const OPENAI_REUSE_TTS_MODEL = 'gpt-4o-mini-tts';
+export const MAX_TTS_CHARS = 1200;
+const VoiceName = z.string().trim().regex(/^[A-Za-z0-9_-]{1,64}$/, 'voice must be 1–64 letters, digits, "-" or "_"');
+const SpeakInput = z.object({ text: z.string().min(1).max(20_000), voice: VoiceName.optional() });
+
+function hostOf(baseUrl: string): string | null {
+  try {
+    return new URL(baseUrl).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/** True when a connection is hosted OpenAI (`api.openai.com`) with a stored key — reusable for audio endpoints. */
+export function isOpenAiAudioEligible(conn: Pick<ResolvedConnection, 'baseUrl' | 'apiKey' | 'kind'> | Pick<ModelConnectionDto, 'base_url' | 'has_secret' | 'provider_kind'>): boolean {
+  if ('baseUrl' in conn) return conn.kind === 'openai_compatible' && hostOf(conn.baseUrl) === OPENAI_AUDIO_HOST && Boolean(conn.apiKey);
+  return conn.provider_kind === 'openai_compatible' && hostOf(conn.base_url) === OPENAI_AUDIO_HOST && conn.has_secret;
+}
+
+/** Speech-friendly text: drop markdown markup (code fences, backticks, emphasis, headings, links) and cap the length. */
+export function speechText(raw: string, max = MAX_TTS_CHARS): string {
+  const text = raw
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[`*#]+/g, '')
+    .replace(/(^|\s)_+|_+(\s|$)/g, '$1$2')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/^\s*[-+]\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  const sentence = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '));
+  return (sentence > max * 0.6 ? cut.slice(0, sentence + 1) : cut).trim();
+}
+
+async function readVoicePreferences(tx: UserTx): Promise<VoicePreferencesDto> {
+  const { rows } = await tx.query<{ key: string; value_json: unknown }>(
+    `SELECT key, value_json FROM preferences WHERE user_id = $1 AND namespace = 'voice'`, [tx.userId],
+  );
+  const m = new Map(rows.map((r) => [r.key, r.value_json]));
+  const bool = (k: string, d: boolean) => (typeof m.get(k) === 'boolean' ? (m.get(k) as boolean) : d);
+  const mode = m.get('tts_mode');
+  const voice = VoiceName.safeParse(m.get('voice_name'));
+  return {
+    call_enabled: bool('call_enabled', VOICE_PREFERENCE_DEFAULTS.call_enabled),
+    tts_mode: mode === 'off' || mode === 'browser' || mode === 'provider' ? mode : VOICE_PREFERENCE_DEFAULTS.tts_mode,
+    auto_listen: bool('auto_listen', VOICE_PREFERENCE_DEFAULTS.auto_listen),
+    voice_name: voice.success ? voice.data : VOICE_PREFERENCE_DEFAULTS.voice_name,
+    reuse_openai_audio: bool('reuse_openai_audio', VOICE_PREFERENCE_DEFAULTS.reuse_openai_audio),
+  };
+}
+
+const PROVIDER_NAMES: Record<string, string> = {
+  openai: 'OpenAI', anthropic: 'Anthropic', ollama: 'Ollama', lm_studio: 'LM Studio', vllm: 'vLLM', openrouter: 'OpenRouter', whisper_local: 'local Whisper', custom: 'a custom provider',
+};
+
+function voiceProviderNote(a: {
+  chat: ModelConnectionDto | null; stt: ModelConnectionDto | null; tts: ModelConnectionDto | null;
+  sttSupport: VoiceSupport; ttsSupport: VoiceSupport; reuse: boolean;
+}): string {
+  const parts: string[] = [];
+  const name = (c: ModelConnectionDto) => `${PROVIDER_NAMES[c.provider_label] ?? c.provider_label} (${c.model_id})${c.scope === 'instance' ? ', shared with you' : ''}`;
+  if (!a.chat) {
+    parts.push('No AI model is connected, so voice calls use the on-device coach with your browser’s built-in speech recognition and voice. Nothing you say leaves this device for speech processing.');
+  } else {
+    parts.push(`Your coach runs on ${name(a.chat)}; each spoken turn is sent to it as a normal text message.`);
+    if (a.chat.provider_label === 'anthropic' && a.sttSupport === 'browser_only' && a.ttsSupport === 'browser_only') {
+      parts.push('Anthropic has no speech-to-text or text-to-speech API, so listening and speaking use your browser’s built-in voice features at no extra cost.');
+    }
+  }
+  if (a.stt) parts.push(`Speech-to-text uses ${name(a.stt)}${a.stt.data_egress === 'local_network' ? ' on your network' : '; audio is sent to that provider and billed by them once you consent'}.`);
+  if (a.tts) parts.push(`Spoken replies can use ${name(a.tts)}${a.tts.data_egress === 'local_network' ? ' on your network' : '; reply text is sent to that provider and billed by them once you consent'}.`);
+  const reusable = (a.sttSupport === 'openai_reusable' ? 1 : 0) + (a.ttsSupport === 'openai_reusable' ? 1 : 0);
+  if (reusable > 0) {
+    parts.push(
+      a.reuse
+        ? 'Your OpenAI key is also used for audio (Whisper transcription and gpt-4o-mini-tts voice); that usage is billed to the OpenAI account behind the key.'
+        : 'Your OpenAI key could also transcribe (Whisper) and speak (gpt-4o-mini-tts) if you turn on “Reuse OpenAI for audio”; that usage is billed to your OpenAI account. Until then your browser handles speech for free.',
+    );
+  } else if (a.chat && !a.stt && !a.tts && a.chat.provider_label !== 'anthropic') {
+    parts.push('This provider has no audio models connected here, so listening and speaking use your browser’s built-in voice features.');
+  }
+  return parts.join(' ');
 }
 
 // ─────────────────────────────────────────── facade
@@ -532,6 +674,10 @@ export class CadenceApi {
     const patch = parseInput(CustomExercisePatchInput, raw);
     return this.tx(userId, (tx, ctx) => updateCustomExercise(tx, ctx, exerciseId, patch));
   }
+  archiveExercise(userId: string, id: string) {
+    const exerciseId = parseId(id, 'exercise_id');
+    return this.tx(userId, (tx, ctx) => archiveCustomExercise(tx, ctx, exerciseId));
+  }
   createExerciseVariant(userId: string, id: string, raw: RawInput) {
     const exerciseId = parseId(id, 'exercise_id');
     const input = parseInput(ExerciseVariantInput, raw);
@@ -548,6 +694,19 @@ export class CadenceApi {
   workout(userId: string, id: string) {
     const sid = parseId(id, 'session_id');
     return this.tx(userId, async (tx) => ({ ...(await getSession(tx, sid)), adherence: await getWorkoutAdherence(tx, sid) }), true);
+  }
+  updateWorkoutSession(userId: string, id: string, raw: RawInput) {
+    const sessionId = parseId(id, 'session_id');
+    const patch = parseInput(WorkoutSessionPatchInput, raw);
+    return this.tx(userId, (tx, ctx, now) => updateWorkoutSession(tx, ctx, now, sessionId, patch));
+  }
+  deleteWorkoutSession(userId: string, id: string) {
+    const sessionId = parseId(id, 'session_id');
+    return this.tx(userId, (tx, ctx) => deleteWorkoutSessions(tx, ctx, [sessionId]));
+  }
+  deleteWorkoutSessions(userId: string, raw: RawInput) {
+    const { session_ids } = parseInput(z.strictObject({ session_ids: ActivityDeleteIds }), raw);
+    return this.tx(userId, (tx, ctx) => deleteWorkoutSessions(tx, ctx, session_ids));
   }
   logSets(userId: string, id: string, raw: RawInput) {
     const sid = parseId(id, 'session_id');
@@ -619,6 +778,15 @@ export class CadenceApi {
     const cid = parseId(id, 'cardio_activity_id');
     return this.tx(userId, (tx, ctx) => deleteCardio(tx, ctx, cid));
   }
+  updateCardio(userId: string, id: string, raw: RawInput) {
+    const activityId = parseId(id, 'cardio_activity_id');
+    const patch = parseInput(CardioPatchInput, raw);
+    return this.tx(userId, (tx, ctx, now) => updateCardio(tx, ctx, now, activityId, patch));
+  }
+  deleteCardioBulk(userId: string, raw: RawInput) {
+    const { ids } = parseInput(z.strictObject({ ids: ActivityDeleteIds }), raw);
+    return this.tx(userId, (tx, ctx) => deleteCardioBulk(tx, ctx, ids));
+  }
 
   // progress / body
   progress(userId: string, q: QueryInput) {
@@ -655,19 +823,31 @@ export class CadenceApi {
 
   async transcribe(userId: string, audio: Blob | null, filename: string, durationSeconds?: number): Promise<TranscriptDto> {
     if (!audio || audio.size === 0) throw Errors.badRequest('audio file is required', 'audio');
-    const connection = await this.tx(userId, async (tx) => {
+    const { connection, egress } = await this.tx(userId, async (tx) => {
       const id = await defaultSttConnectionId(tx);
-      if (!id) throw new AppError('SOURCE_UNAVAILABLE', 'No speech-to-text model is configured. Use on-device dictation or add an STT model in Settings.', 422);
-      const conn = await resolveConnection(tx, this.c.deps.keyring, id, this.c.config);
+      let conn: ResolvedConnection | null = id ? await resolveConnection(tx, this.c.deps.keyring, id, this.c.config) : null;
+      let base = conn;
+      if (!conn) {
+        // Opt-in: reuse a hosted OpenAI chat connection's key for Whisper when no dedicated STT model exists.
+        const prefs = await readVoicePreferences(tx);
+        const chatId = prefs.reuse_openai_audio ? await defaultConnectionId(tx, 'chat') : null;
+        const chat = chatId ? await resolveConnection(tx, this.c.deps.keyring, chatId, this.c.config) : null;
+        if (chat && isOpenAiAudioEligible(chat)) {
+          base = chat;
+          conn = { ...chat, model: OPENAI_REUSE_STT_MODEL };
+        }
+      }
+      if (!conn || !base) throw new AppError('SOURCE_UNAVAILABLE', 'No speech-to-text model is configured. Use on-device dictation or add an STT model in Settings.', 422);
       if (!conn.isLocal && !(await hasGrantedConsent(tx, 'remote_stt', conn.id))) {
         throw new AppError('CONSENT_REQUIRED', 'Remote speech-to-text needs your consent first (Settings → Models).', 403, {
           details: { consent_type: 'remote_stt', connection_id: conn.id },
         });
       }
-      return conn;
+      return { connection: conn, egress: base };
     });
     try {
-      const stt = new OpenAICompatibleSttAdapter({ connection, fetchFn: modelFetch(this.c.config, connection) });
+      // `egress` is the resolved original, carrying the caller's pinned egress profile for SSRF-checked fetches.
+      const stt = new OpenAICompatibleSttAdapter({ connection, fetchFn: modelFetch(this.c.config, egress) });
       const r = await stt.transcribe({ audio, filename, ...(durationSeconds !== undefined ? { durationSeconds } : {}) });
       return { text: r.text, confidence: r.confidence, engine: connection.model, language: r.language ?? null };
     } catch (err) {
@@ -677,6 +857,120 @@ export class CadenceApi {
       }
       throw err;
     }
+  }
+
+  /**
+   * `GET /api/v1/voice/capabilities` — what live voice calls can use for THIS user: their resolved chat / STT / TTS
+   * connections (own, shared household, or instance-wide), consent state and `voice.*` preferences. Secret-free.
+   */
+  voiceCapabilities(userId: string): Promise<VoiceCapabilitiesDto> {
+    return this.tx(
+      userId,
+      async (tx) => {
+        const chatId = await defaultConnectionId(tx, 'chat');
+        const sttId = await defaultConnectionId(tx, 'stt');
+        const ttsId = await defaultConnectionId(tx, 'tts');
+        const listed = await listModelConnections(tx);
+        const find = (id: string | null) => (id ? (listed.find((c) => c.id === id) ?? null) : null);
+        const chat = find(chatId);
+        const stt = find(sttId);
+        const tts = find(ttsId);
+        const prefs = await readVoicePreferences(tx);
+        const reusable = chat !== null && isOpenAiAudioEligible(chat);
+        const sttSupport: VoiceSupport = stt ? 'dedicated' : reusable ? 'openai_reusable' : 'browser_only';
+        const ttsSupport: VoiceSupport = tts ? 'dedicated' : reusable ? 'openai_reusable' : 'browser_only';
+        const sttSubject = stt?.id ?? (reusable ? chat.id : null);
+        const ttsSubject = tts?.id ?? (reusable ? chat.id : null);
+        const consents = {
+          remote_stt: await hasGrantedConsent(tx, 'remote_stt', sttSubject),
+          tts: await hasGrantedConsent(tx, 'tts', ttsSubject),
+        };
+        return {
+          has_chat: chat !== null,
+          chat_provider_label: chat?.provider_label ?? null,
+          chat_model_id: chat?.model_id ?? null,
+          chat_display_name: chat?.display_name ?? null,
+          stt_support: sttSupport,
+          tts_support: ttsSupport,
+          provider_note: voiceProviderNote({ chat, stt, tts, sttSupport, ttsSupport, reuse: prefs.reuse_openai_audio }),
+          consents,
+          preferences: prefs,
+        };
+      },
+      true,
+    );
+  }
+
+  /**
+   * `POST /api/v1/voice/speak` — provider text-to-speech for a coach reply. Opt-in only: `voice.tts_mode` must be
+   * `provider` (422 `TTS_DISABLED`), remote providers need the `tts` consent (403 `CONSENT_REQUIRED`). Uses the
+   * dedicated TTS connection, else — when `voice.reuse_openai_audio` is on — the hosted OpenAI chat key with
+   * `gpt-4o-mini-tts`. Markdown is stripped and the text capped at 1200 characters. Nothing is stored but an audit row.
+   */
+  async synthesizeSpeech(userId: string, text: string, voiceOverride?: string): Promise<{ audio: ArrayBuffer; contentType: string }> {
+    const input = parseInput(SpeakInput, { text, ...(voiceOverride !== undefined ? { voice: voiceOverride } : {}) });
+    const spoken = speechText(input.text);
+    if (!spoken) throw Errors.badRequest('Nothing to say: the text is empty once formatting is removed', 'text');
+    const plan = await this.tx(userId, async (tx, ctx) => {
+      const prefs = await readVoicePreferences(tx);
+      if (prefs.tts_mode !== 'provider') {
+        throw new AppError('TTS_DISABLED', 'Provider voice is off. Choose “AI provider voice” in Settings → Voice to hear replies from your model.', 422, { field: 'voice.tts_mode' });
+      }
+      const ttsId = await defaultConnectionId(tx, 'tts');
+      let conn: ResolvedConnection | null = ttsId ? await resolveConnection(tx, this.c.deps.keyring, ttsId, this.c.config) : null;
+      let base = conn;
+      let reused = false;
+      if (!conn && prefs.reuse_openai_audio) {
+        const chatId = await defaultConnectionId(tx, 'chat');
+        const chat = chatId ? await resolveConnection(tx, this.c.deps.keyring, chatId, this.c.config) : null;
+        if (chat && isOpenAiAudioEligible(chat)) {
+          base = chat;
+          conn = { ...chat, model: OPENAI_REUSE_TTS_MODEL };
+          reused = true;
+        }
+      }
+      if (!conn || !base) {
+        throw new AppError('SOURCE_UNAVAILABLE', 'No text-to-speech model is available. Add a TTS model in Settings → Models, turn on “Reuse OpenAI for audio”, or use browser voice.', 422);
+      }
+      if (!conn.isLocal && !(await hasGrantedConsent(tx, 'tts', conn.id))) {
+        throw new AppError('CONSENT_REQUIRED', 'Spoken replies from a remote provider need your consent first.', 403, {
+          details: { consent_type: 'tts', connection_id: conn.id },
+        });
+      }
+      await audit(tx, ctx, {
+        action: 'voice.tts', entityType: 'model_connection', entityId: conn.id,
+        metadata: { chars: spoken.length, model: conn.model, reused_openai_chat: reused, data_egress: conn.isLocal ? 'local_network' : 'remote_third_party' },
+      });
+      return { conn, base, voice: input.voice ?? prefs.voice_name };
+    });
+    try {
+      const tts = new OpenAICompatibleTtsAdapter({ connection: plan.conn, fetchFn: modelFetch(this.c.config, plan.base), enabled: true, voice: plan.voice });
+      return await tts.synthesize(spoken, AbortSignal.timeout(60_000), 'mp3');
+    } catch (err) {
+      if (err instanceof ProviderError) throw Errors.sourceUnavailable(`Speech synthesis failed (${err.code})`);
+      throw err;
+    }
+  }
+
+  // household profiles (session-scoped: the household comes from the decrypted cookie, never the request body)
+  householdProfiles(session: HouseholdSession): Promise<HouseholdProfilesDto> {
+    return this.c.auth.listHouseholdProfiles(session);
+  }
+  createHouseholdProfile(session: HouseholdSession, raw: RawInput): Promise<HouseholdProfileSummary> {
+    return this.c.auth.createHouseholdProfile(session, parseInput(HouseholdProfileCreateInput, raw));
+  }
+  /** Returns the new session for the switched-to profile; the route sets the cookie. */
+  switchHouseholdProfile(session: HouseholdSession, raw: RawInput): Promise<SessionIssue> {
+    const { user_id } = parseInput(HouseholdSwitchInput, raw);
+    return this.c.auth.switchHouseholdProfile(session, user_id);
+  }
+  updateHouseholdProfile(session: HouseholdSession, id: string, raw: RawInput) {
+    const uid = parseId(id, 'id');
+    return this.c.auth.updateHouseholdProfile(session, uid, parseInput(HouseholdProfilePatchInput, raw));
+  }
+  removeHouseholdProfile(session: HouseholdSession, id: string) {
+    const uid = parseId(id, 'id');
+    return this.c.auth.updateHouseholdProfile(session, uid, { remove: true });
   }
 
   /**

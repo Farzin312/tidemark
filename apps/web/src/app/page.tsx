@@ -8,6 +8,7 @@ import { api, notifyDataChanged, type TodayView } from '../lib/client/api';
 import { useDayRoute } from '../lib/client/calendar';
 import { addDays, fmt, fmtDate, greeting, localDate } from '../lib/client/format';
 import { useApi, useNow } from '../lib/client/hooks';
+import { humanizeWarning } from '../lib/client/humanize';
 import { usePrefs } from '../lib/client/prefs';
 import { copyDay } from '../lib/client/repeat';
 import { energyValue, fluidLabel, fluidValue, useSharedSettings, useUnits } from '../lib/client/units';
@@ -29,7 +30,7 @@ import { TodayActions } from '../components/today/TodayActions';
 import { TrainingCard } from '../components/today/TrainingCard';
 import { IconBarbell, IconFuelFlame, IconReceipts, IconScaleWave } from '../components/ui/CadenceIcons';
 import { Num, TotalNum } from '../components/ui/Num';
-import { Card, cx, EmptyState, LoadError, PageHeader, Skeleton, SkeletonRows, ViewTabs } from '../components/ui/kit';
+import { Card, cx, EmptyState, LoadError, NoticeBanner, PageHeader, Skeleton, SkeletonRows, ViewTabs } from '../components/ui/kit';
 import { useToast } from '../components/ui/Toast';
 
 const LOGGED_KINDS = new Set(['meal_logged', 'meal_revised', 'weight_logged', 'measurement_logged', 'cardio_logged', 'sets_logged', 'workout_finished']);
@@ -186,13 +187,11 @@ export default function TodayPage() {
 
   const warnings =
     view && view.warnings.length > 0 ? (
-      <ul className="mb-5 flex flex-wrap gap-1.5">
-        {view.warnings.map((w, i) => (
-          <li key={i} className="chip !h-auto !whitespace-normal !py-1" data-tip={w.code} data-tip-align="left">
-            {w.message}
-          </li>
-        ))}
-      </ul>
+      <div className="mb-5 space-y-2">
+        {view.warnings.map((w) => <NoticeBanner tone="attn" dismissible key={`${date}-${w.code}-${w.message}`}>
+          {humanizeWarning(w)}
+        </NoticeBanner>)}
+      </div>
     ) : null;
 
   return (
@@ -325,7 +324,7 @@ export default function TodayPage() {
             <div role="tabpanel" aria-label="Overview" className="grid grid-cols-1 gap-x-10 gap-y-6 @4xl/today:grid-cols-12">
               {companion ? (
                 <div className="min-w-0 @4xl/today:col-span-12">
-                  <TideCompanionCard summary={companion} />
+                  <TideCompanionCard summary={companion} variant="strip" />
                 </div>
               ) : null}
 

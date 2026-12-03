@@ -1,16 +1,16 @@
 'use client';
 
 import { Check, Copy, Layers, Loader2 } from 'lucide-react';
-import { useState, type CSSProperties } from 'react';
+import { Fragment, useState, type CSSProperties } from 'react';
 import type { MealEntryDto, TodayDashboardDto } from '@cadence/contracts';
 import { api, isQueued, notifyDataChanged, type HydrationDay } from '../../lib/client/api';
-import { fmt, partialTip, SLOT_LABEL } from '../../lib/client/format';
+import { fmt, SLOT_LABEL } from '../../lib/client/format';
 import { arcLength, arcPath, polar } from '../../lib/client/geometry';
 import type { ApiState } from '../../lib/client/hooks';
 import { energyValue, fluidLabel, fluidName, fluidPours, fluidValue, formatFluid, kcalToDisplay, useUnits } from '../../lib/client/units';
 import { AnimatedNumber } from '../ui/AnimatedNumber';
 import { IconDrop, IconElectrolyte, MealSlotIcon } from '../ui/CadenceIcons';
-import { Num, totalsState, type CoreCode } from '../ui/Num';
+import { Num, NUM_ESTIMATE_CLASS, TotalNum, totalsState, type CoreCode } from '../ui/Num';
 import { cx, Meter, QueuedChip, Skeleton } from '../ui/kit';
 import { useQueuedWater } from './HydrationStrip';
 import { useToast } from '../ui/Toast';
@@ -23,42 +23,9 @@ const SLOT_ORDER = ['breakfast', 'lunch', 'dinner', 'snack'] as const;
 /** One solid fill per meal slot: Electric Cobalt, Tangerine, Sunburst Gold, then quiet ink for snacks. */
 const SLOT_FILL: Record<(typeof SLOT_ORDER)[number], string> = { breakfast: 'var(--accent)', lunch: 'var(--coral)', dinner: 'var(--gold-bright)', snack: 'var(--ink-2)' };
 
-/**
- * A total in the honest grammar without the inline `known/total` fraction: `~` for estimates, `≥` for a lower
- * bound, `—` for unknown. Coverage ("4/5 items reported") moves into the tooltip so headline numbers never
- * crowd or wrap. Energy reads in the athlete's unit (kcal or kJ).
- */
-export function CleanTotal({ totals, code, decimals, unit, className, unknownTip }: { totals: Nutrition['totals']; code: CoreCode; decimals?: number; unit?: string; className?: string; unknownTip?: string }) {
-  const units = useUnits();
-  const state = totalsState(totals, code);
-  const isEnergy = code === 'energy_kcal';
-  const value = isEnergy ? energyValue(state.value, units) : state.value;
-  const d = decimals ?? (isEnergy ? 0 : 1);
-  const shownUnit = isEnergy && unit ? units.energy_unit : unit;
-  if (value === null) return <Num value={null} unknownTip={unknownTip ?? 'Not reported for the logged items'} className={className} />;
-  const coverage = state.partial ? partialTip(state.partial.known, state.partial.total) : null;
-  const tip = [state.estimated ? (state.why ?? 'Includes estimates') : null, coverage].filter(Boolean).join(' · ');
-  const label = `${state.partial ? 'at least ' : ''}${state.estimated ? 'about ' : ''}${fmt(value, d)}${shownUnit ? ` ${shownUnit}` : ''}${tip ? `. ${tip}` : ''}`;
-  return (
-    <span className={cx('num', state.estimated && 'num-est', className)} data-tip={tip || undefined} tabIndex={tip ? 0 : undefined} aria-label={label}>
-      {state.partial ? (
-        <span className="num-gte" aria-hidden>
-          ≥
-        </span>
-      ) : null}
-      {state.estimated ? (
-        <span className="tilde" aria-hidden>
-          ~
-        </span>
-      ) : null}
-      <span aria-hidden>{fmt(value, d)}</span>
-      {shownUnit ? (
-        <span aria-hidden className="ml-[0.22em] text-[max(11px,0.74em)] font-medium tracking-normal text-ink-3">
-          {shownUnit}
-        </span>
-      ) : null}
-    </span>
-  );
+/** A compact total with reporting details on hover and focus. */
+export function CleanTotal({ totals, code, decimals, unit, className, unknownTip = 'Not reported for the logged items' }: { totals: Nutrition['totals']; code: CoreCode; decimals?: number; unit?: string; className?: string; unknownTip?: string }) {
+  return <TotalNum totals={totals} code={code} decimals={decimals} unit={unit} className={className} unknownTip={unknownTip} />;
 }
 
 /**
@@ -80,6 +47,7 @@ export function FuelDial({ nutrition, size = 260 }: { nutrition: Nutrition; size
   const over = target !== null && ((remaining !== null && remaining < 0) || (eaten !== null && eaten > target));
   const pFrac = proteinTarget && protein.value !== null ? Math.min(1, Math.max(0, protein.value / proteinTarget)) : 0;
   const displayRemaining = energyValue(remaining, units);
+  const remainingTip = energy.estimated ? `Remaining energy includes estimated intake. ${energy.why ?? ''}`.trim() : undefined;
 
   const c = 150;
   const rOuter = 128;
@@ -96,7 +64,7 @@ export function FuelDial({ nutrition, size = 260 }: { nutrition: Nutrition; size
         viewBox="0 0 300 300"
         className="block w-full overflow-visible"
         role="img"
-        aria-label={target !== null && eaten !== null ? `${energy.estimated ? 'About ' : ''}${fmt(kcalToDisplay(eaten, units.energy_unit))} of ${fmt(kcalToDisplay(target, units.energy_unit))} ${units.energy_unit === 'kJ' ? 'kilojoules' : 'kilocalories'} eaten` : 'Energy today'}
+        aria-label={target !== null && eaten !== null ? `${energy.partial ? (energy.estimated ? 'Partial total including estimates: ' : 'At least ') : energy.estimated ? 'About ' : ''}${fmt(kcalToDisplay(eaten, units.energy_unit))} of ${fmt(kcalToDisplay(target, units.energy_unit))} ${units.energy_unit === 'kJ' ? 'kilojoules' : 'kilocalories'} eaten` : 'Energy today'}
       >
         {/* Flat well: one solid surface disc with a hairline, then the tick ring of the dial face. */}
         <circle cx={c} cy={c} r={94} fill="var(--surface)" stroke="var(--line)" strokeWidth={1} />
@@ -156,12 +124,12 @@ export function FuelDial({ nutrition, size = 260 }: { nutrition: Nutrition; size
           ) : displayRemaining === null ? (
             <Num value={null} unknownTip="Energy not reported for logged items" />
           ) : (
-            <span className="inline-flex items-baseline">
-              {energy.estimated ? (
-                <span className="kin text-[0.6em] text-ink-3" aria-hidden>
-                  ~
-                </span>
-              ) : null}
+            <span
+              className={cx('inline-flex items-baseline', remainingTip && NUM_ESTIMATE_CLASS)}
+              data-tip={remainingTip}
+              tabIndex={remainingTip ? 0 : undefined}
+              aria-label={remainingTip ? `About ${fmt(Math.abs(displayRemaining))} ${units.energy_unit} ${over ? 'over target' : 'left'}. ${remainingTip}` : undefined}
+            >
               <AnimatedNumber value={Math.abs(displayRemaining)} className="kin" />
             </span>
           )}
@@ -223,18 +191,22 @@ export function MacroColumns({ nutrition }: { nutrition: Nutrition }) {
   );
 }
 
-/** Stacked Breakfast · Lunch · Dinner · Snack bar. A meal with unknown energy is drawn hatched, never as 0. */
+/** Stacked Breakfast · Lunch · Dinner · Snack bar, with a dashed marker for unreported energy. */
 export function MealSlotBar({ meals, target }: { meals: readonly MealEntryDto[]; target: number | null }) {
   const units = useUnits();
-  const active = meals.filter((m) => m.status === 'active');
-  const bySlot = new Map<string, { kcal: number; unknown: number; count: number }>();
-  for (const meal of active) {
+  const bySlot = new Map<string, { kcal: number; verified: number | null; estimated: boolean; incomplete: number; unreported: number; count: number }>();
+  for (const meal of meals) {
+    if (meal.status !== 'active') continue;
     const key = (SLOT_ORDER as readonly string[]).includes(meal.meal_slot) ? meal.meal_slot : 'snack';
-    const cur = bySlot.get(key) ?? { kcal: 0, unknown: 0, count: 0 };
-    if (meal.totals.energy_kcal === null) cur.unknown++;
-    else cur.kcal += meal.totals.energy_kcal;
-    cur.count++;
-    bySlot.set(key, cur);
+    const slot = bySlot.get(key) ?? { kcal: 0, verified: null, estimated: false, incomplete: 0, unreported: 0, count: 0 };
+    const energy = totalsState(meal.totals, 'energy_kcal');
+    slot.count++;
+    if (energy.value === null) slot.unreported++;
+    if (energy.value === null || energy.partial) slot.incomplete++;
+    slot.kcal += energy.value ?? 0;
+    if (energy.known !== null) slot.verified = (slot.verified ?? 0) + energy.known;
+    slot.estimated ||= energy.estimated;
+    bySlot.set(key, slot);
   }
   const total = [...bySlot.values()].reduce((n, s) => n + s.kcal, 0);
   const denom = Math.max(target ?? 0, total, 1);
@@ -245,17 +217,21 @@ export function MealSlotBar({ meals, target }: { meals: readonly MealEntryDto[];
           const s = bySlot.get(slot);
           if (!s) return null;
           return (
-            <span key={slot} className="flex h-full">
-              {s.kcal > 0 ? <span className="h-full border-r-2 border-bg" style={{ width: `${(s.kcal / denom) * 100}%`, background: SLOT_FILL[slot], minWidth: 3 }} /> : null}
-              {s.unknown > 0 ? <span className="hatch h-full w-4 border-r-2 border-bg" title="Energy not reported" /> : null}
-            </span>
+            <Fragment key={slot}>
+              {s.kcal > 0 ? <span className="h-full min-w-[3px] border-r-2 border-bg" style={{ width: `${(s.kcal / denom) * 100}%`, background: SLOT_FILL[slot] }} /> : null}
+              {s.incomplete > 0 ? <span className="h-full w-4 shrink-0 border border-dashed border-ink-3" title="Some energy is unreported" /> : null}
+            </Fragment>
           );
         })}
       </div>
       <ul className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2.5 @[420px]:grid-cols-4">
         {SLOT_ORDER.map((slot) => {
           const s = bySlot.get(slot);
-          const lowerBound = s !== undefined && s.unknown > 0 && s.kcal > 0;
+          const estimate = s?.estimated ? fmt(kcalToDisplay(s.kcal - (s.verified ?? 0), units.energy_unit)) : null;
+          const breakdown = estimate !== null
+            ? s?.verified != null ? `${fmt(kcalToDisplay(s.verified, units.energy_unit))} verified + ${estimate} estimated` : `${estimate} estimated (no verified values)`
+            : null;
+          const coverage = s?.incomplete ? `${s.count - s.incomplete} of ${s.count} meals have complete energy information` : null;
           return (
             <li key={slot} className="min-w-0">
               <p className="flex min-w-0 items-center gap-1.5 text-[12.5px] font-medium text-ink-2">
@@ -264,22 +240,13 @@ export function MealSlotBar({ meals, target }: { meals: readonly MealEntryDto[];
                 <span className="truncate">{SLOT_LABEL[slot]}</span>
               </p>
               <p className="mt-0.5 text-[14px] font-medium text-ink">
-                {s ? (
-                  lowerBound ? (
-                    <span className="num" data-tip={partialTip(s.count - s.unknown, s.count)} tabIndex={0}>
-                      <span className="num-gte" aria-label="at least">
-                        ≥
-                      </span>
-                      {fmt(energyValue(s.kcal, units) ?? 0)}
-                    </span>
-                  ) : (
-                    <Num value={s.kcal === 0 && s.unknown > 0 ? null : energyValue(s.kcal, units)} unknownTip="Energy not reported" />
-                  )
-                ) : (
-                  <span className="num text-ink-3" aria-label="Nothing logged">
-                    —
-                  </span>
-                )}
+                <Num
+                  value={s && s.unreported < s.count ? energyValue(s.kcal, units) : null}
+                  estimated={s?.estimated}
+                  partial={coverage ? { known: 0, total: 0 } : null}
+                  why={[breakdown, coverage].filter(Boolean).join('. ') || undefined}
+                  unknownTip={s ? 'Energy not reported' : 'Nothing logged'}
+                />
               </p>
             </li>
           );

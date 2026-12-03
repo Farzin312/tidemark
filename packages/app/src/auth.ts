@@ -13,7 +13,7 @@
  * Bootstrap: creating the first (owner) account takes `pg_advisory_xact_lock(BOOTSTRAP_LOCK_KEY)` — shared with Google
  * sign-up and the `auth:provision-owner` CLI — and outside `development` fails closed without a setup token.
  */
-import { createHmac, hkdfSync } from 'node:crypto';
+import { createHmac, hkdfSync, randomBytes } from 'node:crypto';
 import { z } from 'zod/v4';
 import {
   deriveSessionKey,
@@ -29,7 +29,7 @@ import {
   verifyPassword,
   type SessionCookieOptions,
 } from '@cadence/crypto';
-import { DEMO_EMAIL, identityRepo, mcpRepo, rateLimitRepo, type ScopedDb, type SystemTx } from '@cadence/db';
+import { DEMO_EMAIL, identityRepo, mcpRepo, rateLimitRepo, type ScopedDb, type SystemTx, type UserTx } from '@cadence/db';
 import type { AppConfig, AppEnv } from './config';
 import { isValidTimezone } from './util/time';
 import { AppError, Errors } from './errors';
@@ -147,6 +147,71 @@ export interface ResolvedSession {
   user: CurrentUser;
   /** Present when the cookie should be re-issued (rolling session). */
   reissue: SessionIssue | null;
+  /**
+   * Household owner this session runs under (decrypted JWE `hh` claim only — never request input). Set for direct
+   * owner sign-ins and household profile switches; `null` / absent for standalone member and admin sessions.
+   */
+  householdOwnerId?: string | null;
+  /** The owner's `session_epoch` stamped into the cookie (`hhEpoch`); owner revocation invalidates switched sessions. */
+  householdOwnerEpoch?: number | null;
+}
+
+/** The household view of a session — what the profile switcher endpoints act on. */
+export interface HouseholdSession {
+  userId: string;
+  householdOwnerId?: string | null | undefined;
+  householdOwnerEpoch?: number | null | undefined;
+}
+
+/** Household profile switcher card (no email / username / secrets). */
+export interface HouseholdProfileSummary {
+  id: string;
+  display_name: string | null;
+  sex: 'male' | 'female' | 'unspecified';
+  mascot_gender: 'auto' | 'boy' | 'girl';
+  role: CurrentUser['role'];
+  is_owner: boolean;
+  /** The profile this session is currently acting as. */
+  is_active: boolean;
+  /** Has its own password (can also sign in standalone). Managed household profiles normally do not. */
+  has_password: boolean;
+}
+
+export interface HouseholdProfilesDto {
+  can_switch: boolean;
+  active_user_id: string;
+  owner_id: string | null;
+  /** The owner shares their own AI model connections with linked profiles (`household.share_models`). */
+  share_models: boolean;
+  profiles: HouseholdProfileSummary[];
+}
+
+/** Linked household profiles per owner (managed, passwordless sub-profiles). */
+export const MAX_HOUSEHOLD_PROFILES = 8;
+const HouseholdSex = z.enum(['male', 'female', 'unspecified']);
+const HouseholdMascot = z.enum(['auto', 'boy', 'girl']);
+export const HouseholdProfileCreateInput = z.strictObject({
+  display_name: z.string().trim().min(1).max(80),
+  sex: HouseholdSex.optional(),
+  mascot_gender: HouseholdMascot.optional(),
+  unit_system: z.enum(['metric', 'imperial']).optional(),
+});
+export type HouseholdProfileCreateInput = z.infer<typeof HouseholdProfileCreateInput>;
+export const HouseholdProfilePatchInput = z.strictObject({
+  display_name: z.string().trim().min(1).max(80).optional(),
+  sex: HouseholdSex.optional(),
+  mascot_gender: HouseholdMascot.optional(),
+  remove: z.boolean().optional(),
+});
+export type HouseholdProfilePatchInput = z.infer<typeof HouseholdProfilePatchInput>;
+export const HouseholdSwitchInput = z.strictObject({ user_id: z.uuid() });
+
+function parseHousehold<S extends z.ZodType>(schema: S, raw: unknown): z.infer<S> {
+  const r = schema.safeParse(raw);
+  if (r.success) return r.data;
+  const issue = r.error.issues[0];
+  const field = issue && issue.path.length ? issue.path.map(String).join('.') : undefined;
+  throw Errors.badRequest(issue ? `${field ? `${field}: ` : ''}${issue.message}` : 'Invalid input', field);
 }
 
 /** Per-account backstop against distributed credential stuffing (many IPs): lock for LOCK_MINUTES after this many. */
@@ -194,21 +259,70 @@ export class AuthService {
     return { id: r.id, email: r.email, username: r.username, role: r.role, status: r.status, display_name: r.display_name, timezone: r.timezone ?? 'UTC', epoch: r.session_epoch };
   }
 
-  async #issue(user: CurrentUser & { epoch: number }): Promise<SessionIssue> {
-    const token = await sealSessionToken({ uid: user.id, epoch: user.epoch }, this.#key, { now: this.#now() });
+  /**
+   * Seal a session cookie. Household stamping (`hh` / `hhEpoch`):
+   *   - `household` given (profile switch / rolling re-issue of a household session) → stamped as given;
+   *   - otherwise an `owner` signing in directly is stamped as their own household (`hh = self`);
+   *   - standalone `member` / `admin` sign-ins are never stamped, so they can never switch profiles.
+   */
+  async #issue(user: CurrentUser & { epoch: number }, household?: { ownerId: string; ownerEpoch: number }): Promise<SessionIssue> {
+    const hh = household ?? (user.role === 'owner' ? { ownerId: user.id, ownerEpoch: user.epoch } : undefined);
+    const token = await sealSessionToken(
+      { uid: user.id, epoch: user.epoch, ...(hh ? { hh: hh.ownerId, hhEpoch: hh.ownerEpoch } : {}) },
+      this.#key,
+      { now: this.#now() },
+    );
     const { epoch: _epoch, ...pub } = user;
     return { user: pub, token, cookie: this.cookie };
+  }
+
+  /** Owner row usable as a household anchor: exists, active, `role = 'owner'` (and, when given, on that epoch). */
+  async #loadHouseholdOwner(tx: SystemTx, ownerId: string, epoch?: number | null): Promise<(CurrentUser & { epoch: number }) | null> {
+    if (!UUID_RE.test(ownerId)) return null;
+    const owner = await this.#loadUser(tx, ownerId);
+    if (!owner || owner.status !== 'active' || owner.role !== 'owner') return null;
+    if (epoch !== undefined && epoch !== null && owner.epoch !== epoch) return null;
+    return owner;
+  }
+
+  /**
+   * Double-sided household link: the member points at the owner (`household.managed_by`) AND the owner lists the
+   * member (`household.profile_ids`). Both preference rows are server-managed (never writable through settings).
+   */
+  async #isLinked(tx: SystemTx, ownerId: string, memberId: string): Promise<boolean> {
+    if (!UUID_RE.test(ownerId) || !UUID_RE.test(memberId) || ownerId.toLowerCase() === memberId.toLowerCase()) return false;
+    const { rows } = await tx.query<{ linked: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM preferences WHERE user_id = $2::uuid AND namespace = 'household' AND key = 'managed_by' AND value_json = to_jsonb($1::text))
+          AND EXISTS (SELECT 1 FROM preferences WHERE user_id = $1::uuid AND namespace = 'household' AND key = 'profile_ids'
+                         AND jsonb_typeof(value_json) = 'array' AND value_json @> jsonb_build_array($2::text)) AS linked`,
+      [ownerId, memberId],
+    );
+    return rows[0]?.linked === true;
   }
 
   /** Resolve the session cookie → user (null when absent, invalid, expired, revoked or disabled). */
   async getCurrentUser(sessionCookie: string | undefined | null): Promise<ResolvedSession | null> {
     const claims = await unsealSessionToken(sessionCookie, this.#key, { now: this.#now() });
     if (!claims) return null;
-    const user = await this.#db.withSystemTransaction((tx) => this.#loadUser(tx, claims.uid));
-    if (!user || user.status !== 'active' || user.epoch !== claims.epoch) return null;
-    const reissue = shouldReissueSession(claims, this.#now()) ? await this.#issue(user) : null;
+    const user = await this.#db.withSystemTransaction(async (tx) => {
+      const u = await this.#loadUser(tx, claims.uid);
+      if (!u || u.status !== 'active' || u.epoch !== claims.epoch) return null;
+      if (claims.hh === undefined) return u;
+      if (claims.hh === claims.uid) {
+        // The owner's own household session: still the owner, on the stamped epoch.
+        return u.role === 'owner' && claims.hhEpoch === u.epoch ? u : null;
+      }
+      // A switched household session: the owner must still be active on the stamped epoch (password change or
+      // sign-out-everywhere bumps it) and the profile must still be linked on both sides.
+      const owner = await this.#loadHouseholdOwner(tx, claims.hh, claims.hhEpoch);
+      if (!owner || !(await this.#isLinked(tx, owner.id, u.id))) return null;
+      return u;
+    });
+    if (!user) return null;
+    const household = claims.hh !== undefined && claims.hhEpoch !== undefined ? { ownerId: claims.hh, ownerEpoch: claims.hhEpoch } : undefined;
+    const reissue = shouldReissueSession(claims, this.#now()) ? await this.#issue(user, household) : null;
     const { epoch: _epoch, ...pub } = user;
-    return { user: pub, reissue };
+    return { user: pub, reissue, householdOwnerId: household?.ownerId ?? null, householdOwnerEpoch: household?.ownerEpoch ?? null };
   }
 
   /** `auth:login_pair:<hmac(identifier, ipHash)>` — the per-(identifier, client IP) failed-attempt bucket. */
@@ -435,6 +549,7 @@ export class AuthService {
       const row = rows[0];
       if (!row) throw Errors.unauthenticated();
       this.#assertNotDemo(row.email, 'change the password');
+      await this.#assertNotManagedProfile(tx, 'set a standalone password');
       if (row.password_hash) {
         const ok = currentPassword ? await verifyPassword(row.password_hash, currentPassword) : false;
         if (!ok) {
@@ -473,6 +588,7 @@ export class AuthService {
       const row = rows[0];
       if (!row) throw Errors.unauthenticated();
       this.#assertNotDemo(row.email, 'change account details');
+      await this.#assertNotManagedProfile(tx, 'change login credentials');
       const emailChanged = email !== undefined && email !== (row.email ?? '').toLowerCase();
       const usernameChanged = username !== undefined && username !== (row.username ?? '').toLowerCase();
       if (emailChanged && row.password_hash) {
@@ -515,6 +631,14 @@ export class AuthService {
   /** Outside development the shared public demo account's credentials and identifiers are immutable. */
   #assertNotDemo(email: string | null, what: string): void {
     if (this.#config.appEnv !== 'development' && email?.toLowerCase() === DEMO_EMAIL) throw Errors.forbidden(`The demo account cannot ${what}`);
+  }
+
+  async #assertNotManagedProfile(tx: UserTx, what: string): Promise<void> {
+    const { rows } = await tx.query<{ ok: number }>(
+      `SELECT 1 AS ok FROM preferences WHERE user_id = $1 AND namespace = 'household' AND key = 'managed_by' LIMIT 1`,
+      [tx.userId],
+    );
+    if (rows.length > 0) throw Errors.forbidden(`Managed household profiles cannot ${what}`);
   }
 
   /**
@@ -663,6 +787,213 @@ export class AuthService {
       const updated = await tx.query<ManagedUserRow>(`${MANAGED_USER_SELECT} WHERE u.id = $1`, [targetUserId]);
       return toManagedUser(updated.rows[0]!);
     });
+  }
+
+  // ─────────────────────────────────────────── linked household profiles
+
+  /**
+   * The household the session can see. Standalone member / admin sessions (no `hh` claim) only ever see themselves
+   * (`can_switch: false`). A household session lists the owner plus every active, double-linked managed profile.
+   */
+  async listHouseholdProfiles(session: HouseholdSession): Promise<HouseholdProfilesDto> {
+    const ownerId = session.householdOwnerId ?? null;
+    return this.#db.withSystemTransaction(async (tx) => {
+      if (!ownerId) {
+        const self = await this.#profileSummaries(tx, [session.userId], null, session.userId);
+        return { can_switch: false, active_user_id: session.userId, owner_id: null, share_models: false, profiles: self };
+      }
+      const owner = await this.#loadHouseholdOwner(tx, ownerId, session.householdOwnerEpoch);
+      if (!owner) throw Errors.unauthenticated('Your household session has ended. Sign in again.');
+      const ids = await this.#linkedProfileIds(tx, owner.id);
+      const profiles = await this.#profileSummaries(tx, [owner.id, ...ids], owner.id, session.userId);
+      return { can_switch: true, active_user_id: session.userId, owner_id: owner.id, share_models: await this.#shareModels(tx, owner.id), profiles };
+    });
+  }
+
+  /** Owner-only (from any household session): create a passwordless managed profile linked to the owner. */
+  async createHouseholdProfile(session: HouseholdSession, rawInput: HouseholdProfileCreateInput): Promise<HouseholdProfileSummary> {
+    const input = parseHousehold(HouseholdProfileCreateInput, rawInput);
+    const ownerId = session.householdOwnerId;
+    if (!ownerId) throw Errors.forbidden('Only the household owner can add profiles');
+    return this.#db.withSystemTransaction(async (tx) => {
+      // Serialise profile creation per owner so the cap cannot be raced.
+      await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))', [`household:${ownerId}`]);
+      const owner = await this.#loadHouseholdOwner(tx, ownerId, session.householdOwnerEpoch);
+      if (!owner) throw Errors.forbidden('Only the household owner can add profiles');
+      this.#assertNotDemoHousehold(owner.email);
+      const existing = await this.#profileIdsPref(tx, owner.id);
+      if (existing.length >= MAX_HOUSEHOLD_PROFILES) {
+        throw Errors.conflict('HOUSEHOLD_LIMIT', `A household can have at most ${MAX_HOUSEHOLD_PROFILES} linked profiles`, { max: MAX_HOUSEHOLD_PROFILES });
+      }
+      const { rows: op } = await tx.query<{ unit_system: 'metric' | 'imperial' }>(`SELECT unit_system FROM profiles WHERE user_id = $1`, [owner.id]);
+      const unitSystem = input.unit_system ?? op[0]?.unit_system ?? 'metric';
+      // `users_identifier_chk` needs an email or username: managed profiles get an opaque internal handle. It has no
+      // password (and no Google link), so it can never be used to sign in — only the owner's session switches to it.
+      const handle = `hh-${randomBytes(6).toString('hex')}`;
+      const created = await identityRepo.createUser(tx, { role: 'member', email: null, username: handle, passwordHash: null, displayName: input.display_name, timezone: owner.timezone });
+      const imperial = unitSystem === 'imperial';
+      await tx.query(
+        `UPDATE profiles SET sex_for_energy_equations = $2, unit_system = $3, body_weight_unit = $4, load_unit = $5, length_unit = $6, distance_unit = $7
+          WHERE user_id = $1`,
+        [created.id, input.sex === 'male' || input.sex === 'female' ? input.sex : null, unitSystem, imperial ? 'lb' : 'kg', imperial ? 'lb' : 'kg', imperial ? 'in' : 'cm', imperial ? 'mi' : 'km'],
+      );
+      const mascot = input.mascot_gender ?? (input.sex === 'female' ? 'girl' : 'boy');
+      await this.#setPref(tx, created.id, 'household', 'managed_by', owner.id);
+      await this.#setPref(tx, created.id, 'mascot', 'gender', mascot);
+      await this.#setPref(tx, created.id, 'agent', 'auto_execute_tier1', true);
+      if (imperial) await this.#setPref(tx, created.id, 'units', 'fluid_unit', 'fl oz');
+      await this.#setPref(tx, owner.id, 'household', 'profile_ids', [...existing, created.id]);
+      await identityRepo.appendSystemAudit(tx, owner.id, {
+        actorType: 'user', action: 'household.profile_create', entityType: 'user', entityId: created.id, metadata: { profiles: existing.length + 1 },
+      });
+      await identityRepo.appendSystemAudit(tx, created.id, {
+        actorType: 'system', action: 'household.profile_create', entityType: 'user', entityId: created.id, actorRef: owner.id,
+      });
+      const [summary] = await this.#profileSummaries(tx, [created.id], owner.id, session.userId);
+      return summary!;
+    });
+  }
+
+  /**
+   * Switch the household session to another profile (or back to the owner). Requires a household session whose
+   * owner is still active on the stamped epoch, and — for non-owner targets — an active, double-linked profile.
+   */
+  async switchHouseholdProfile(session: HouseholdSession, targetUserId: string): Promise<SessionIssue> {
+    const ownerId = session.householdOwnerId;
+    const ownerEpoch = session.householdOwnerEpoch;
+    if (!ownerId || ownerEpoch === undefined || ownerEpoch === null) throw Errors.forbidden('Profile switching is only available inside a household');
+    if (!UUID_RE.test(targetUserId)) throw Errors.notFound('Household profile');
+    const result = await this.#db.withSystemTransaction(async (tx) => {
+      const owner = await this.#loadHouseholdOwner(tx, ownerId, ownerEpoch);
+      if (!owner) throw Errors.unauthenticated('Your household session has ended. Sign in again.');
+      const isOwner = targetUserId.toLowerCase() === owner.id.toLowerCase();
+      const target = isOwner ? owner : await this.#loadUser(tx, targetUserId);
+      if (!target || target.status !== 'active' || (!isOwner && (target.role === 'owner' || !(await this.#isLinked(tx, owner.id, target.id))))) {
+        throw Errors.notFound('Household profile');
+      }
+      await identityRepo.appendSystemAudit(tx, target.id, {
+        actorType: 'user', action: 'auth.profile_switch', actorRef: owner.id, entityType: 'user', entityId: target.id, metadata: { from_user_id: session.userId },
+      });
+      return { owner, target };
+    });
+    return this.#issue(result.target, { ownerId: result.owner.id, ownerEpoch: result.owner.epoch });
+  }
+
+  /** Owner-only: rename / re-sex / re-skin a managed profile, or `remove: true` to unlink it. */
+  async updateHouseholdProfile(session: HouseholdSession, targetUserId: string, rawPatch: HouseholdProfilePatchInput): Promise<HouseholdProfileSummary | { id: string; removed: true }> {
+    const patch = parseHousehold(HouseholdProfilePatchInput, rawPatch);
+    const ownerId = session.householdOwnerId;
+    if (!ownerId) throw Errors.forbidden('Only the household owner can manage profiles');
+    if (!UUID_RE.test(targetUserId)) throw Errors.notFound('Household profile');
+    return this.#db.withSystemTransaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))', [`household:${ownerId}`]);
+      const owner = await this.#loadHouseholdOwner(tx, ownerId, session.householdOwnerEpoch);
+      if (!owner) throw Errors.forbidden('Only the household owner can manage profiles');
+      if (targetUserId.toLowerCase() === owner.id.toLowerCase()) throw Errors.forbidden('Edit the owner profile in Settings');
+      if (!(await this.#isLinked(tx, owner.id, targetUserId))) throw Errors.notFound('Household profile');
+      if (patch.remove === true) {
+        const remaining = (await this.#profileIdsPref(tx, owner.id)).filter((id) => id.toLowerCase() !== targetUserId.toLowerCase());
+        await this.#setPref(tx, owner.id, 'household', 'profile_ids', remaining);
+        await tx.query(`DELETE FROM preferences WHERE user_id = $1 AND namespace = 'household' AND key = 'managed_by'`, [targetUserId]);
+        // Unlinked managed profiles are unconditionally disabled and every session / MCP token revoked.
+        await tx.query(`UPDATE users SET status = 'disabled', session_epoch = session_epoch + 1 WHERE id = $1 AND status = 'active'`, [targetUserId]);
+        await tx.query(`UPDATE mcp_tokens SET revoked_at = now(), revoked_reason = 'user_revoked' WHERE user_id = $1 AND revoked_at IS NULL`, [targetUserId]);
+        await identityRepo.appendSystemAudit(tx, owner.id, {
+          actorType: 'user', action: 'household.profile_remove', entityType: 'user', entityId: targetUserId, metadata: { disabled: true },
+        });
+        return { id: targetUserId, removed: true as const };
+      }
+      const fields: string[] = [];
+      if (patch.display_name !== undefined) {
+        await tx.query(`UPDATE profiles SET display_name = $2 WHERE user_id = $1`, [targetUserId, patch.display_name]);
+        fields.push('display_name');
+      }
+      if (patch.sex !== undefined) {
+        await tx.query(`UPDATE profiles SET sex_for_energy_equations = $2 WHERE user_id = $1`, [targetUserId, patch.sex === 'unspecified' ? null : patch.sex]);
+        fields.push('sex');
+      }
+      if (patch.mascot_gender !== undefined) {
+        await this.#setPref(tx, targetUserId, 'mascot', 'gender', patch.mascot_gender);
+        fields.push('mascot_gender');
+      }
+      if (fields.length) {
+        await identityRepo.appendSystemAudit(tx, owner.id, {
+          actorType: 'user', action: 'household.profile_update', entityType: 'user', entityId: targetUserId, metadata: { fields },
+        });
+      }
+      const [summary] = await this.#profileSummaries(tx, [targetUserId], owner.id, session.userId);
+      if (!summary) throw Errors.notFound('Household profile');
+      return summary;
+    });
+  }
+
+  /** Raw `household.profile_ids` of the owner (UUID strings only, de-duplicated). */
+  async #profileIdsPref(tx: SystemTx, ownerId: string): Promise<string[]> {
+    const { rows } = await tx.query<{ value_json: unknown }>(
+      `SELECT value_json FROM preferences WHERE user_id = $1 AND namespace = 'household' AND key = 'profile_ids'`, [ownerId],
+    );
+    const raw = rows[0]?.value_json;
+    if (!Array.isArray(raw)) return [];
+    return [...new Set(raw.filter((v): v is string => typeof v === 'string' && UUID_RE.test(v)))];
+  }
+
+  /** Owner-listed profiles that still point back at the owner and are active (in the owner's listed order). */
+  async #linkedProfileIds(tx: SystemTx, ownerId: string): Promise<string[]> {
+    const listed = await this.#profileIdsPref(tx, ownerId);
+    if (!listed.length) return [];
+    const { rows } = await tx.query<{ user_id: string }>(
+      `SELECT p.user_id FROM preferences p JOIN users u ON u.id = p.user_id
+        WHERE p.user_id = ANY($2::uuid[]) AND p.namespace = 'household' AND p.key = 'managed_by' AND p.value_json = to_jsonb($1::text)
+          AND u.status = 'active' AND u.role <> 'owner'`,
+      [ownerId, listed],
+    );
+    const ok = new Set(rows.map((r) => r.user_id));
+    return listed.filter((id) => ok.has(id));
+  }
+
+  async #shareModels(tx: SystemTx, ownerId: string): Promise<boolean> {
+    const { rows } = await tx.query<{ value_json: unknown }>(
+      `SELECT value_json FROM preferences WHERE user_id = $1 AND namespace = 'household' AND key = 'share_models'`, [ownerId],
+    );
+    return rows[0]?.value_json === true;
+  }
+
+  async #profileSummaries(tx: SystemTx, ids: string[], ownerId: string | null, activeUserId: string): Promise<HouseholdProfileSummary[]> {
+    if (!ids.length) return [];
+    const { rows } = await tx.query<{ id: string; display_name: string | null; sex: string | null; role: CurrentUser['role']; has_password: boolean; mascot: unknown }>(
+      `SELECT u.id, p.display_name, p.sex_for_energy_equations AS sex, u.role, (u.password_hash IS NOT NULL) AS has_password,
+              (SELECT value_json FROM preferences m WHERE m.user_id = u.id AND m.namespace = 'mascot' AND m.key = 'gender') AS mascot
+         FROM users u LEFT JOIN profiles p ON p.user_id = u.id WHERE u.id = ANY($1::uuid[])`,
+      [ids],
+    );
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    return ids.flatMap((id) => {
+      const r = byId.get(id);
+      if (!r) return [];
+      return [{
+        id: r.id,
+        display_name: r.display_name,
+        sex: r.sex === 'male' || r.sex === 'female' ? r.sex : 'unspecified',
+        mascot_gender: r.mascot === 'boy' || r.mascot === 'girl' ? r.mascot : 'auto',
+        role: r.role,
+        is_owner: ownerId !== null && r.id === ownerId,
+        is_active: r.id === activeUserId,
+        has_password: r.has_password,
+      }];
+    });
+  }
+
+  async #setPref(tx: SystemTx, userId: string, namespace: string, key: string, value: unknown): Promise<void> {
+    await tx.query(
+      `INSERT INTO preferences (user_id, namespace, key, value_json, updated_by) VALUES ($1, $2, $3, $4::jsonb, 'system')
+       ON CONFLICT (user_id, namespace, key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_by = EXCLUDED.updated_by`,
+      [userId, namespace, key, JSON.stringify(value)],
+    );
+  }
+
+  /** Outside development the shared public demo account cannot grow a household. */
+  #assertNotDemoHousehold(email: string | null): void {
+    if (this.#config.appEnv !== 'development' && email?.toLowerCase() === DEMO_EMAIL) throw Errors.forbidden('The demo account cannot manage household profiles');
   }
 
   /**

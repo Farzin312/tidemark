@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  calendarDate, computeGamificationSummary, computeLevelFromXp, computeMascotState, computeMedals,
+  calendarDate, computeGamificationSummary, computeLevelFromXp, computeMascotState, computeMascotUnlocks, computeMedals,
   computeMonthlyChallenges, computeTideRings, computeXpBreakdown, dayNumber,
   MASCOT_STAGES, MASCOT_UNLOCKS, MEDAL_IDS, MONTHLY_CHALLENGE_IDS,
   type GamificationDaySummary, type GamificationGoalMilestone, type GamificationInput, type MedalTier,
@@ -41,9 +41,19 @@ describe('Tide gamification summary', () => {
     expect(summary.monthly_challenges.every(({ tier, times_earned }) => tier === 'locked' && times_earned === 0)).toBe(true);
     expect(summary.daily_quests).toHaveLength(5);
     expect(summary.daily_quests.every(({ completed }) => !completed)).toBe(true);
-    expect(summary.unlocks).toMatchObject({ unlocked_count: 6, total_count: 17, next_unlock: { required_level: 3 } });
+    expect(summary.unlocks).toMatchObject({ unlocked_count: 7, total_count: 23, next_unlock: { required_level: 3 }, earned_titles: ['Tide Rookie'] });
+    expect(summary.unlocks.unlocked_ids).toContain('costume_training');
   });
 
+  it('unlocks a costume at its medal threshold or its required level and awards an earned title', () => {
+    const medals = computeMedals({ today });
+    const firstIron = medals.find(({ id }) => id === 'first_iron')!;
+    expect(computeMascotUnlocks(1, [{ ...firstIron, tier: 'bronze' }]).unlocked_ids).not.toContain('costume_iron_knight');
+    const fastTrack = computeMascotUnlocks(1, [{ ...firstIron, tier: 'silver' }]);
+    expect(fastTrack.unlocked_ids).toContain('costume_iron_knight');
+    expect(fastTrack.earned_titles).toContain('Iron Starter');
+    expect(computeMascotUnlocks(10).unlocked_ids).toContain('costume_iron_knight');
+  });
   it('awards each activity and unlocked medal tier once when lifetime totals overlap daily rows', () => {
     const input: GamificationInput = {
       today, days: [{ date: today, meals_logged: 2, completed_workouts: 1, cardio_sessions: 1, prs: 1, weigh_ins: 2 }],
@@ -121,7 +131,7 @@ describe('Tide gamification summary', () => {
     const after = computeGamificationSummary({ today, total_meals_logged: 20 });
     expect(after.level).toMatchObject({ xp: 350, level: 3 });
     expect(after.medals.find(({ id }) => id === 'tide_ascendant')).toMatchObject({ tier: 'bronze', value: 3, next_threshold: 8 });
-    expect(after.unlocks).toMatchObject({ unlocked_count: 9, next_unlock: { required_level: 8 } });
+    expect(after.unlocks).toMatchObject({ unlocked_count: 12, next_unlock: { required_level: 6 } });
     expect(new Set(MASCOT_UNLOCKS.map(({ id }) => id)).size).toBe(MASCOT_UNLOCKS.length);
   });
 

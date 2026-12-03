@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { EncryptJWT } from 'jose';
 import { describe, expect, it } from 'vitest';
 import {
   canonicalJson,
@@ -143,6 +144,38 @@ describe('JWE sealed session cookies', () => {
     expect(await unsealSessionToken(token, key, { now: new Date('2026-12-30T12:00:00Z') })).toBeNull();
     expect(await unsealSessionToken('garbage', key)).toBeNull();
     expect(await unsealSessionToken(undefined, key)).toBeNull();
+  });
+
+  it('round-trips the optional household pair {hh, hhEpoch} and omits it when not provided', async () => {
+    const now = new Date('2026-11-30T12:00:00Z');
+    const plain = await unsealSessionToken(await sealSessionToken({ uid: USER, epoch: 1 }, key, { now }), key, { now });
+    expect(plain).not.toBeNull();
+    expect(plain).not.toHaveProperty('hh');
+    expect(plain).not.toHaveProperty('hhEpoch');
+    const linked = await unsealSessionToken(await sealSessionToken({ uid: USER, epoch: 1, hh: OTHER_USER, hhEpoch: 7 }, key, { now }), key, { now });
+    expect(linked).toMatchObject({ uid: USER, epoch: 1, hh: OTHER_USER, hhEpoch: 7 });
+    const self = await unsealSessionToken(await sealSessionToken({ uid: USER, epoch: 0, hh: USER, hhEpoch: 0 }, key, { now }), key, { now });
+    expect(self).toMatchObject({ uid: USER, hh: USER, hhEpoch: 0 });
+  });
+
+  it('refuses to seal, and rejects on unseal, a malformed or half-present household pair', async () => {
+    const now = new Date('2026-11-30T12:00:00Z');
+    await expect(sealSessionToken({ uid: USER, epoch: 1, hh: OTHER_USER }, key, { now })).rejects.toThrow(TypeError);
+    await expect(sealSessionToken({ uid: USER, epoch: 1, hhEpoch: 2 }, key, { now })).rejects.toThrow(TypeError);
+    await expect(sealSessionToken({ uid: USER, epoch: 1, hh: '', hhEpoch: 2 }, key, { now })).rejects.toThrow(TypeError);
+    // Forge tokens with the right key but malformed household claims (as a buggy or hostile issuer would).
+    const forge = (claims: Record<string, unknown>) =>
+      new EncryptJWT({ uid: USER, epoch: 1, ...claims })
+        .setProtectedHeader({ alg: 'dir', enc: 'A256GCM', typ: 'JWT' })
+        .setIssuer('cadence')
+        .setAudience('cadence-session')
+        .setIssuedAt(Math.floor(now.getTime() / 1000))
+        .setExpirationTime(Math.floor(now.getTime() / 1000) + 3600)
+        .encrypt(key);
+    expect(await unsealSessionToken(await forge({}), key, { now })).toMatchObject({ uid: USER });
+    for (const bad of [{ hh: OTHER_USER }, { hhEpoch: 3 }, { hh: '', hhEpoch: 3 }, { hh: 42, hhEpoch: 3 }, { hh: OTHER_USER, hhEpoch: '3' }, { hh: OTHER_USER, hhEpoch: 1.5 }, { hh: null, hhEpoch: null }]) {
+      expect(await unsealSessionToken(await forge(bad), key, { now })).toBeNull();
+    }
   });
 
   it('chooses __Host- in HTTPS production and cadence_session_dev on http://localhost', () => {

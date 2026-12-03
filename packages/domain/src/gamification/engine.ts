@@ -52,6 +52,6 @@ export function computeGamificationSummary(input: GamificationInput): Gamificati
     streak_multiplier: streakMultiplier(activity.streak.current_days),
     daily_quests: activity.todayQuests,
     daily_combo_completed: activity.todayCombo,
-    unlocks: computeMascotUnlocks(level.level),
+    unlocks: computeMascotUnlocks(level.level, progress.medals, progress.monthly_challenges),
   };
 }

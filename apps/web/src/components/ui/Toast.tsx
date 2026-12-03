@@ -1,15 +1,17 @@
 'use client';
 
-import { Check, CircleAlert, Undo2, X } from 'lucide-react';
+import { AlertTriangle, Check, CircleAlert, Sparkles, Undo2, X } from 'lucide-react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { api, errorMessage, notifyDataChanged, type UndoAction } from '../../lib/client/api';
+import { api, notifyDataChanged, type UndoAction } from '../../lib/client/api';
+import { humanizeError } from '../../lib/client/humanize';
 
 export interface ToastInput {
   title: string;
   detail?: string;
-  tone?: 'ok' | 'attn' | 'err';
+  tone?: 'ok' | 'info' | 'attn' | 'err';
   /** One-tap undo. Either a server UndoRef or a custom compensating action. */
   undo?: UndoAction;
+  action?: { label: string; onClick: () => void };
   ttlMs?: number;
 }
 
@@ -25,6 +27,13 @@ interface ToastApi {
 }
 
 const ToastContext = createContext<ToastApi | null>(null);
+
+const toastTones = {
+  ok: { Icon: Check, border: 'border-l-accent', icon: 'text-accent' },
+  info: { Icon: Sparkles, border: 'border-l-cobalt', icon: 'text-cobalt' },
+  attn: { Icon: AlertTriangle, border: 'border-l-gold', icon: 'text-gold' },
+  err: { Icon: CircleAlert, border: 'border-l-coral', icon: 'text-coral' },
+};
 
 export function useToast(): ToastApi {
   const ctx = useContext(ToastContext);
@@ -50,13 +59,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       setItems((list) => [...list.slice(-2), { ...toast, id, busy: false }]);
       timers.current.set(
         id,
-        window.setTimeout(() => dismiss(id), toast.ttlMs ?? (toast.undo ? 7000 : 4200)),
+        window.setTimeout(() => dismiss(id), toast.ttlMs ?? (toast.undo || toast.action ? 7000 : 4200)),
       );
     },
     [dismiss],
   );
 
-  const fail = useCallback((title: string, error: unknown) => push({ title, detail: errorMessage(error), tone: 'err', ttlMs: 6500 }), [push]);
+  const fail = useCallback((title: string, error: unknown) => push({ title, detail: humanizeError(error), tone: 'err', ttlMs: 6500 }), [push]);
 
   useEffect(() => {
     const map = timers.current;
@@ -77,7 +86,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         push({ title: 'Reverted.', tone: 'ok' });
       } catch (error) {
         dismiss(item.id);
-        push({ title: "Couldn't undo", detail: errorMessage(error), tone: 'err' });
+        push({ title: "Couldn't undo", detail: humanizeError(error), tone: 'err' });
       }
     },
     [dismiss, push],
@@ -88,42 +97,52 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={value}>
       {children}
-      <div
-        aria-live="polite"
-        className="pointer-events-none fixed inset-x-0 top-[calc(env(safe-area-inset-top)+68px)] z-[90] flex flex-col items-center gap-2 px-4 md:bottom-7 md:top-auto"
-      >
-        {items.map((item) => (
-          <div
-            key={item.id}
-            role={item.tone === 'err' ? 'alert' : 'status'}
-            className="animate-enter pointer-events-auto flex w-full max-w-[440px] items-center gap-3 rounded-full bg-ink py-1.5 pl-4 pr-1.5 text-bg"
-            style={{ boxShadow: 'var(--shadow-sheet)' }}
-          >
-            {item.tone === 'err' ? (
-              <CircleAlert size={16} className="shrink-0" aria-hidden />
-            ) : (
-              <Check size={16} className="shrink-0" aria-hidden />
-            )}
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-[13.5px] font-semibold">{item.title}</p>
-              {item.detail ? <p className="truncate text-[12px]">{item.detail}</p> : null}
-            </div>
-            {item.undo ? (
-              <button
-                type="button"
-                disabled={item.busy}
-                onClick={() => void runUndo(item)}
-                className="inline-flex h-11 min-w-[44px] shrink-0 md:h-9 md:min-w-[36px] items-center gap-1.5 rounded-full bg-bg px-3.5 text-[12.5px] font-semibold text-ink transition-transform active:scale-[0.97] disabled:opacity-60"
-              >
-                <Undo2 size={13} aria-hidden />
-                {item.busy ? 'Undoing…' : 'Undo'}
+      <div className="pointer-events-none fixed inset-x-0 top-[calc(env(safe-area-inset-top)+68px)] z-[90] flex flex-col items-center gap-2 px-4 md:bottom-7 md:top-auto">
+        {items.map((item) => {
+          const { Icon, border, icon } = toastTones[item.tone ?? 'ok'];
+          const isError = item.tone === 'err';
+          const action = item.action;
+          return (
+            <div
+              key={item.id}
+              className={`animate-enter pointer-events-auto flex w-full max-w-[440px] items-start gap-2 rounded-2xl border border-line-strong border-l-4 bg-elevated py-2 pl-3.5 pr-2 text-ink shadow-[0_6px_24px_-8px_rgb(0_0_0/0.24)] ${border}`}
+            >
+              <Icon size={17} className={`mt-1 shrink-0 ${icon}`} aria-hidden />
+              <div className="min-w-0 flex-1 py-0.5">
+                <div role={isError ? 'alert' : 'status'} aria-live={isError ? 'assertive' : 'polite'}>
+                  <p className="break-words text-[13.5px] font-semibold">{item.title}</p>
+                  {item.detail ? <p className="line-clamp-2 break-words text-[12px] leading-snug text-ink-2">{item.detail}</p> : null}
+                </div>
+                {action || item.undo ? (
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {action ? (
+                      <button
+                        type="button"
+                        disabled={item.busy}
+                        className="btn btn-sm"
+                        onClick={() => {
+                          action.onClick();
+                          dismiss(item.id);
+                        }}
+                      >
+                        {action.label}
+                      </button>
+                    ) : null}
+                    {item.undo ? (
+                      <button type="button" disabled={item.busy} onClick={() => void runUndo(item)} className="btn btn-sm">
+                        <Undo2 size={13} aria-hidden />
+                        {item.busy ? 'Undoing…' : 'Undo'}
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+              <button type="button" onClick={() => dismiss(item.id)} aria-label="Dismiss" className="btn btn-quiet btn-icon btn-sm shrink-0">
+                <X size={16} aria-hidden />
               </button>
-            ) : null}
-            <button type="button" onClick={() => dismiss(item.id)} aria-label="Dismiss" className="grid h-11 min-w-[44px] shrink-0 md:h-9 md:min-w-[36px] place-items-center rounded-full transition-colors hover:bg-bg/10">
-              <X size={14} />
-            </button>
-          </div>
-        ))}
+            </div>
+          );
+        })}
       </div>
     </ToastContext.Provider>
   );

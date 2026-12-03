@@ -3,18 +3,20 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { parseOfflineCommand, type OfflineCommand } from '@cadence/domain';
 import type { CommandResultDto, ModelConnectionDto } from '@cadence/contracts';
-import { api, ApiError, errorMessage, notifyDataChanged, type CommandResponse, type ServerCoachMode, type UndoAction, type VisionAnalysisDto } from '../../lib/client/api';
+import { api, ApiError, notifyDataChanged, type CommandResponse, type ServerCoachMode, type UndoAction, type VisionAnalysisDto } from '../../lib/client/api';
 import { localDate, slotForHour, uuid } from '../../lib/client/format';
 import { useApi } from '../../lib/client/hooks';
+import { humanizeError } from '../../lib/client/humanize';
 import { playSound } from '../../lib/client/sound';
 import { stageFromText, type StagedRow } from '../../lib/client/staging';
 import { parseRoutine, type RoutineLine } from '../../lib/client/training-math';
 import { analyzePhoto, classifyVisionError, grantConsent, type VisionFailure } from '../../lib/client/vision';
+import { detectAutoInstrument } from './auto-tools';
 
 export type CoachMode = 'quick' | 'nutritionist' | 'strength' | 'tdee' | 'prep';
 
 export const COACH_MODES: { id: CoachMode; label: string; blurb: string; placeholder: string }[] = [
-  { id: 'quick', label: 'Quick Log', blurb: 'Meals, sets, cardio, weight, water.', placeholder: '180g rice and 150g chicken' },
+  { id: 'quick', label: 'Auto', blurb: 'Automatically picks tools for logs, questions, plans & quests.', placeholder: 'Ask anything, run a tool, or log a meal, lift, or water…' },
   { id: 'nutritionist', label: 'Nutritionist', blurb: 'Macro gaps, yield, micronutrients.', placeholder: '45g protein under 420 kcal?' },
   { id: 'strength', label: 'Strength', blurb: 'Overload, warm-ups, cycle insight.', placeholder: 'Warm-up ramp to 100 kg' },
   { id: 'tdee', label: 'TDEE', blurb: 'Expenditure math, spike filtering.', placeholder: 'Why did my TDEE move this week?' },
@@ -67,6 +69,12 @@ export interface EngineInfo {
   loading: boolean;
 }
 
+interface CoachReply {
+  text: string;
+  saved?: boolean;
+  needsReview?: boolean;
+}
+
 interface CoachApi {
   open: boolean;
   setOpen: (open: boolean) => void;
@@ -79,7 +87,7 @@ interface CoachApi {
   unread: number;
   needsYou: boolean;
   engine: EngineInfo;
-  send: (text: string, opts?: { via?: 'text' | 'voice'; confidence?: number; parentRunId?: string; choice?: string; mode?: CoachMode }) => Promise<void>;
+  send: (text: string, opts?: { via?: 'text' | 'voice'; confidence?: number; parentRunId?: string; choice?: string; mode?: CoachMode; liveCall?: boolean }) => Promise<CoachReply | undefined>;
   /** Sends a photo (with an optional prompt) to the vision model and shows the reading in the thread. */
   sendImage: (file: File, note?: string, opts?: { date?: string }) => Promise<void>;
   /** Replays a photo that did not get read; `grant` first records the consent the server asked for. */
@@ -115,7 +123,7 @@ function looksLikeRoutine(text: string): boolean {
 }
 
 function wroteSomething(result: CommandResultDto): boolean {
-  return result.tool_calls.some((c) => c.status === 'executed' || c.status === 'committed' || c.status === 'undone' || c.status === 'proposal_created');
+  return result.tool_calls.some((c) => c.risk_tier > 0 && (c.status === 'executed' || c.status === 'committed' || c.status === 'undone' || c.status === 'proposal_created'));
 }
 
 export function CoachProvider({ children, enabled }: { children: ReactNode; enabled: boolean }) {
@@ -179,16 +187,22 @@ export function CoachProvider({ children, enabled }: { children: ReactNode; enab
       append({ id: uuid(), kind: 'user', text: opts.choice ?? text, mode: activeMode, via });
 
       const isFollowUp = opts.parentRunId !== undefined;
+      const autoTool = !isFollowUp ? detectAutoInstrument(text) : null;
+      if (autoTool && (!engine.hasModel || autoTool.localOnlyCalculator)) {
+        append({ id: uuid(), kind: 'instrument', tool: autoTool.tool, seed: autoTool.seed });
+        return { text: 'I opened the tool in your Coach thread.', needsReview: true };
+      }
+
       const preview = isFollowUp ? null : parseOfflineCommand(text);
 
-      // Bulk paths open an editable staging card first — nothing is written until "Commit All".
-      if (!isFollowUp && (activeMode === 'quick' || activeMode === 'prep')) {
+      // The composer stages bulk text for review. Live calls use the command router and its confirmation rules.
+      if (!isFollowUp && !opts.liveCall && (activeMode === 'quick' || activeMode === 'prep')) {
         if (looksLikeRoutine(text)) {
           const lines = parseRoutine(text);
           const totalSets = lines.reduce((n, l) => n + l.sets, 0);
           if (lines.length > 1 || totalSets > 1 || lines.some((l) => !l.ok)) {
             append({ id: uuid(), kind: 'sets', lines });
-            return;
+            return { text: 'Review your sets in the Coach thread before saving.', needsReview: true };
           }
         }
         const isRevision = preview?.kind === 'compound_meal_with_revision' || preview?.kind === 'quantity_revision';
@@ -198,7 +212,7 @@ export function CoachProvider({ children, enabled }: { children: ReactNode; enab
           const rows = stageFromText(text, slotForHour(new Date().getHours() + new Date().getMinutes() / 60));
           if (rows.length > 1) {
             append({ id: uuid(), kind: 'staging', rows, date: localDate(), source: text });
-            return;
+            return { text: 'Review your meal in the Coach thread before saving.', needsReview: true };
           }
         }
       }
@@ -219,23 +233,30 @@ export function CoachProvider({ children, enabled }: { children: ReactNode; enab
           coach_mode: SERVER_MODE[activeMode],
         });
         replace(pendingId, { id: pendingId, kind: 'result', text, result, preview });
+        const saved = result.tool_calls.some((c) => c.risk_tier > 0 && (c.status === 'executed' || c.status === 'committed'));
         if (wroteSomething(result)) {
           // One quiet acknowledgement for a saved write; a change still awaiting approval chimes when approved.
-          if (result.status === 'completed' && result.tool_calls.some((c) => c.status === 'executed' || c.status === 'committed')) playSound('log');
+          if (result.status === 'completed' && saved) playSound('log');
           notifyDataChanged();
         }
+        const needsReview = result.status === 'awaiting_confirmation' || result.status === 'awaiting_clarification' || result.proposals.length > 0;
+        const reply = result.status === 'awaiting_clarification' && result.clarification ? result.clarification.question : result.message;
+        const detail = reply.trim() || (result.status === 'completed' ? 'Done.' : "That didn't go through.");
+        return { text: needsReview ? `${detail} Open the Coach thread to review this.` : detail, saved, needsReview };
       } catch (error) {
         const api404 = error instanceof ApiError && error.unavailable;
         const offline = error instanceof ApiError && error.offline;
+        const detail = offline ? 'Your message is in this thread. Retry when you reconnect.' : humanizeError(error);
         replace(pendingId, {
           id: pendingId,
           kind: 'note',
           tone: offline || api404 ? 'attn' : 'err',
           title: offline ? "You're offline" : api404 ? 'Coach unreachable' : "Didn't go through",
-          text: offline ? 'Your message is in this thread. Retry when you reconnect.' : errorMessage(error),
+          text: detail,
           retry: text,
           details: error instanceof ApiError ? error.details : undefined,
         });
+        return { text: detail };
       } finally {
         setBusy(false);
       }

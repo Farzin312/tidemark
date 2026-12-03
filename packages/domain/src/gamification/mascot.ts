@@ -2,7 +2,8 @@ import { count, summarizeGamificationActivity, type GamificationActivity } from 
 import {
   MASCOT_STAGES, MASCOT_UNLOCKS, XP_AWARDS,
   type GamificationInput, type GamificationLevel, type GamificationXpBreakdown, type MascotMood,
-  type MascotState, type MascotUnlocksSummary, type MedalProgressDto, type TrainingStance,
+  type MascotState, type MascotUnlockItem, type MascotUnlocksSummary, type MedalId, type MedalProgressDto, type MedalTier,
+  type MonthlyChallengeDto, type MonthlyChallengeId, type TrainingStance,
 } from './types';
 
 const XP_PER_LEVEL = 100;
@@ -57,12 +58,57 @@ export function awardGamificationXp(
   };
 }
 
-export function computeMascotUnlocks(level: number): MascotUnlocksSummary {
-  const nextIndex = MASCOT_UNLOCKS.findIndex(({ required_level }) => required_level > level);
+const MEDAL_TIER_RANK: Record<MedalTier, number> = { locked: 0, bronze: 1, silver: 2, gold: 3, obsidian: 4 };
+
+export function isMascotUnlockEarned(item: MascotUnlockItem, level: number, medals: readonly MedalProgressDto[] = []): boolean {
+  if (level >= item.required_level) return true;
+  const rule = item.unlock_medal;
+  return !!rule && medals.some(({ id, tier }) => id === rule.medal_id && MEDAL_TIER_RANK[tier] >= MEDAL_TIER_RANK[rule.min_tier]);
+}
+
+const MEDAL_TITLES: Record<MedalId, string> = {
+  first_iron: 'Iron Starter', pr_breaker: 'PR Breaker', tonnage_titan: 'Tonnage Titan',
+  split_devotee: 'Split Devotee', heavy_volume_day: 'Heavy Volume Day', iron_cadence: 'Iron Cadence',
+  fuel_architect: 'Fuel Architect', protein_anchor: 'Protein Anchor', hydration_wave: 'Hydration Keeper',
+  macro_maestro: 'Macro Maestro', meal_architect: 'Meal Architect', fuel_rhythm: 'Fuel Rhythm',
+  tide_rising: 'Streak Guardian', scale_clarity: 'Scale Clarity', cardio_engine: 'Cardio Runner',
+  perfect_week: 'Week Master', consistent_month: 'Consistent Month', perfect_day_club: 'Perfect Day Club',
+  course_set: 'Course Set', goal_crusher: 'Goal Crusher', monthly_champion: 'Monthly Champion',
+  all_rounder: 'All Rounder', ring_closer: 'Ring Closer', tide_ascendant: 'Tide Ascendant',
+};
+
+const MONTHLY_CHALLENGE_TITLES: Record<MonthlyChallengeId, string> = {
+  monthly_consistency: 'Steady Current', monthly_iron: 'Monthly Iron', monthly_protein: 'Protein Anchor',
+  monthly_pr_hunter: 'PR Hunter', monthly_perfect_weeks: 'Perfect Weeks', monthly_hydration: 'Hydration Rhythm',
+  monthly_cardio: 'Cardio Current', monthly_volume: 'Volume Builder',
+};
+
+export function computeEarnedTitles(
+  level: number, medals: readonly MedalProgressDto[] = [], monthlyChallenges: readonly MonthlyChallengeDto[] = [],
+): string[] {
+  const titles = new Set<string>();
+  for (const { min_level, rank_title } of MASCOT_STAGES) {
+    if (level >= min_level) titles.add(rank_title);
+  }
+  for (const { id, tier } of medals) {
+    if (tier !== 'locked') titles.add(MEDAL_TITLES[id]);
+  }
+  for (const { id, tier, times_earned } of monthlyChallenges) {
+    if (times_earned > 0 || tier !== 'locked') titles.add(MONTHLY_CHALLENGE_TITLES[id]);
+  }
+  return [...titles];
+}
+
+export function computeMascotUnlocks(
+  level: number, medals: readonly MedalProgressDto[] = [], monthlyChallenges: readonly MonthlyChallengeDto[] = [],
+): MascotUnlocksSummary {
+  const unlocked_ids = MASCOT_UNLOCKS.filter((item) => isMascotUnlockEarned(item, level, medals)).map(({ id }) => id);
   return {
-    unlocked_count: nextIndex < 0 ? MASCOT_UNLOCKS.length : nextIndex,
+    unlocked_count: unlocked_ids.length,
     total_count: MASCOT_UNLOCKS.length,
-    next_unlock: MASCOT_UNLOCKS[nextIndex] ?? null,
+    next_unlock: MASCOT_UNLOCKS.find(({ id }) => !unlocked_ids.includes(id)) ?? null,
+    unlocked_ids,
+    earned_titles: computeEarnedTitles(level, medals, monthlyChallenges),
   };
 }
 

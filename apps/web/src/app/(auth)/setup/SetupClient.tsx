@@ -4,9 +4,8 @@ import { Check, Loader2 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState, type FormEvent } from 'react';
-import { AuthFrame, AuthNotice, GoogleG, OrDivider, PasswordInput, useAuthStatus } from '../../../components/auth/AuthFrame';
-import { TideAvatar } from '../../../components/mascot/TideMascot';
-import { cx, Field, InlineError } from '../../../components/ui/kit';
+import { AuthCardHeader, AuthFrame, FormHint, GoogleG, OrDivider, PasswordInput, useAuthStatus } from '../../../components/auth/AuthFrame';
+import { cx, Field, InlineError, NoticeBanner } from '../../../components/ui/kit';
 import { api, ApiError, type AuthStatusDto } from '../../../lib/client/api';
 
 type Mode = 'create' | 'invite';
@@ -14,7 +13,7 @@ const MIN_PASSWORD = 12;
 const USERNAME = /^[a-z0-9][a-z0-9._-]{2,31}$/;
 
 /**
- * Account setup. The instance decides the path — there is no toggle to pick the wrong one:
+ * Account setup. The instance decides the path, so there is no toggle to pick the wrong one:
  * `initial_owner` creates the owner, `invite_only` redeems an invite.
  */
 export function SetupClient({ initialStatus, token: linkToken, email: linkEmail }: { initialStatus: AuthStatusDto; token: string | null; email: string | null }) {
@@ -31,6 +30,7 @@ export function SetupClient({ initialStatus, token: linkToken, email: linkEmail 
   const [showToken, setShowToken] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [attempted, setAttempted] = useState(false);
 
   // Invite links carry the token in the URL fragment (`/setup#invite=…&email=…`), which never reaches the
   // server or its logs. Older `?invite=` / `?token=` links still work. Either way the token is lifted into
@@ -59,9 +59,31 @@ export function SetupClient({ initialStatus, token: linkToken, email: linkEmail 
   const tokenRequired = invite || status.setup_token_required;
   const ready = email.trim() !== '' && longEnough && handleOk && (!tokenRequired || cleanToken !== '');
 
-  const submit = async (event: FormEvent) => {
+  // The first thing still missing, with the field it lives in. The button stays live Cobalt, so an early
+  // submit names the gap and moves focus to it instead of greying out.
+  const gap: { field: string; message: string } | null =
+    email.trim() === ''
+      ? { field: 'email', message: 'Enter your email.' }
+      : !handleOk
+        ? { field: 'username', message: 'Usernames use 3 to 32 letters, digits, dots, underscores or hyphens.' }
+        : !longEnough
+          ? { field: 'new-password', message: `Use at least ${MIN_PASSWORD} characters for your password.` }
+          : tokenRequired && cleanToken === ''
+            ? { field: invite ? 'invite-token' : 'setup-token', message: invite ? 'Paste your invite token.' : 'Paste your setup token.' }
+            : null;
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!ready) return;
+    if (busy) return;
+    if (!ready) {
+      setAttempted(true);
+      if (gap) {
+        // The invite token field sits above this form, so look it up on the document.
+        const target = event.currentTarget.elements.namedItem(gap.field) ?? document.getElementsByName(gap.field)[0];
+        if (target instanceof HTMLElement) target.focus();
+      }
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -86,9 +108,10 @@ export function SetupClient({ initialStatus, token: linkToken, email: linkEmail 
   if (status.registration_mode === 'closed' && cleanToken === '') {
     return (
       <AuthFrame env={status.env}>
-        <h2 className="display text-[28px] text-ink sm:text-[32px]">Registration closed</h2>
-        <p className="mt-2 text-[14px] text-ink-2">This server isn&apos;t accepting new accounts.</p>
-        <Link href="/login" className="btn btn-primary btn-lg mt-6 w-full">
+        <AuthCardHeader eyebrow="Account access" title="Registration closed">
+          This server isn&apos;t accepting new accounts.
+        </AuthCardHeader>
+        <Link href="/login" className="auth-rise auth-stagger-3 btn btn-primary btn-lg mt-6 w-full">
           Sign in
         </Link>
       </AuthFrame>
@@ -100,16 +123,12 @@ export function SetupClient({ initialStatus, token: linkToken, email: linkEmail 
 
   return (
     <AuthFrame env={status.env}>
-      <div className="flex items-center gap-3">
-        <TideAvatar stage="rookie" mood="encouraging" size={48} className="shrink-0" />
-        <h2 className="display min-w-0 text-[26px] leading-[1.05] text-ink sm:text-[30px]">{invite ? 'Join with an invite' : 'Create owner account'}</h2>
-      </div>
-      <p className="mt-3 text-[14px] leading-snug text-ink-2">
+      <AuthCardHeader eyebrow="Get started" title={invite ? 'Join with an invite' : 'Create owner account'}>
         {invite ? (inviteApplied ? 'Your invite is applied. Choose how you sign in.' : 'Enter the invite token shared by your administrator.') : 'The first account owns this instance.'}
-      </p>
+      </AuthCardHeader>
 
       {invite ? (
-        <div className="mt-6 space-y-4">
+        <div className="auth-rise auth-stagger-3 mt-6 space-y-4">
           {inviteApplied ? (
             <p className="flex items-center justify-between gap-3 border-y border-line py-1.5 text-[13px] text-ink-2">
               <span className="inline-flex items-center gap-2 font-medium text-ink">
@@ -128,6 +147,7 @@ export function SetupClient({ initialStatus, token: linkToken, email: linkEmail 
                 autoCapitalize="none"
                 autoCorrect="off"
                 spellCheck={false}
+                aria-invalid={attempted && cleanToken === '' ? true : undefined}
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
                 placeholder="Paste token"
@@ -135,7 +155,7 @@ export function SetupClient({ initialStatus, token: linkToken, email: linkEmail 
             </Field>
           )}
 
-          {/* A POST form, so the invite token travels in the request body — never in a URL. */}
+          {/* A POST form, so the invite token travels in the request body and never in a URL. */}
           {status.google_auth_enabled && cleanToken !== '' ? (
             <>
               <form method="POST" action="/api/v1/auth/google">
@@ -151,9 +171,9 @@ export function SetupClient({ initialStatus, token: linkToken, email: linkEmail 
         </div>
       ) : null}
 
-      <form onSubmit={(e) => void submit(e)} className={cx('space-y-4', invite ? 'mt-4' : 'mt-6')} noValidate>
+      <form onSubmit={(e) => void submit(e)} className={cx('auth-rise space-y-4', invite ? 'auth-stagger-4 mt-4' : 'auth-stagger-3 mt-6')} noValidate>
         <Field label="Email">
-          <input className="input" type="email" name="email" autoComplete="email" inputMode="email" autoCapitalize="none" spellCheck={false} required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
+          <input className="input" type="email" name="email" autoComplete="email" inputMode="email" autoCapitalize="none" spellCheck={false} required aria-invalid={attempted && email.trim() === '' ? true : undefined} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
         </Field>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Username" hint={handleOk ? 'Optional' : <span className="text-err">3–32: letters, digits, . _ -</span>}>
@@ -174,7 +194,15 @@ export function SetupClient({ initialStatus, token: linkToken, email: linkEmail 
             </span>
           }
         >
-          <PasswordInput name="new-password" autoComplete="new-password" required minLength={MIN_PASSWORD} value={password} onChange={(e) => setPassword(e.target.value)} />
+          <PasswordInput
+            name="new-password"
+            autoComplete="new-password"
+            required
+            minLength={MIN_PASSWORD}
+            aria-invalid={attempted && !longEnough ? true : undefined}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
         </Field>
 
         {invite ? null : tokenRequired || showToken || token !== '' ? (
@@ -187,6 +215,7 @@ export function SetupClient({ initialStatus, token: linkToken, email: linkEmail 
               autoCorrect="off"
               spellCheck={false}
               required={tokenRequired}
+              aria-invalid={attempted && tokenRequired && cleanToken === '' ? true : undefined}
               value={token}
               onChange={(e) => setToken(e.target.value)}
               placeholder="Paste token"
@@ -198,23 +227,26 @@ export function SetupClient({ initialStatus, token: linkToken, email: linkEmail 
           </button>
         )}
 
+        {attempted && gap ? <FormHint>{gap.message}</FormHint> : null}
+
         {error ? (
           unreachable ? (
-            <AuthNotice>
-              Sign-up server unreachable <span className="num">[{unreachable.code}]</span>. Check that the server is running.
-            </AuthNotice>
+            <NoticeBanner tone="err" title="Sign-up server unreachable">
+              Check that the server is running. <span className="num">[{unreachable.code}]</span>
+            </NoticeBanner>
           ) : (
             <InlineError error={error} />
           )
         ) : null}
 
-        <button type="submit" className="btn btn-primary btn-lg w-full" disabled={busy || !ready}>
+        {/* Electric Cobalt at all times: it dims a touch only while the account is being created. */}
+        <button type="submit" className="btn btn-primary btn-lg auth-cta w-full" aria-disabled={busy ? true : undefined} aria-busy={busy ? true : undefined}>
           {busy ? <Loader2 size={16} className="animate-spin" aria-hidden /> : null}
           {invite ? 'Join' : 'Create owner account'}
         </button>
       </form>
 
-      <p className="mt-6 text-[13.5px] text-ink-2">
+      <p className="auth-rise auth-stagger-4 mt-6 text-[13.5px] text-ink-2">
         Already have an account?{' '}
         <Link href="/login" className="font-semibold text-ink underline decoration-line-strong underline-offset-4 transition-colors hover:decoration-ink">
           Sign in

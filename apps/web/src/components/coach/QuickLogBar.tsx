@@ -5,6 +5,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'rea
 import { notifyDataChanged, runUndo, type ServerCoachMode, type VisionKind } from '../../lib/client/api';
 import { fmtTrim, localDate, slotForHour } from '../../lib/client/format';
 import { useDebounced } from '../../lib/client/hooks';
+import { humanizeError, humanizeWarning } from '../../lib/client/humanize';
 import {
   combineOutcomeUndo,
   describeAction,
@@ -135,7 +136,7 @@ function onlyProposals(result?: QuickOutcome['result']) {
  * `Review` (Shift+Enter) opens an editable preview first. Idle, it is one row of input and one row of examples.
  *
  * A photo can be attached, pasted or dropped instead: the typed text becomes its note, the vision model reads
- * it, and the reading shows up as a draft with one action — nothing is logged until that action is pressed.
+ * it. The reading shows up as a draft with one action to log it.
  */
 export function QuickLogBar({ context, date, className }: { context: QuickLogContext; date?: string; className?: string }) {
   const units = useUnits();
@@ -166,9 +167,12 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
   });
 
   const finishRun = (outcomes: QuickOutcome[]) => {
-    setView({ kind: 'receipts', outcomes });
+    const readable = outcomes.map((outcome) => outcome.state === 'failed' && outcome.detail
+      ? { ...outcome, detail: humanizeError(new Error(outcome.detail)) }
+      : outcome);
+    setView({ kind: 'receipts', outcomes: readable });
     const wrote = outcomes.filter((o) => (o.state === 'ok' || o.state === 'queued') && !onlyProposals(o.result));
-    const failed = outcomes.filter((o) => o.state === 'failed');
+    const failed = readable.filter((o) => o.state === 'failed');
     if (wrote.some((o) => o.kind !== 'ask')) notifyDataChanged();
     const logged = wrote.filter((o) => o.kind !== 'ask');
     if (logged.length > 0) {
@@ -197,7 +201,7 @@ export function QuickLogBar({ context, date, className }: { context: QuickLogCon
           const result = await sendCommand(source, ctx, voiceMeta ? { voice: true, ...(voiceMeta.confidence !== undefined ? { confidence: voiceMeta.confidence } : {}) } : {});
           outcomes = [outcomeFromCommand('cmd', actions[0]?.kind ?? 'ask', source, result)];
         } catch (error) {
-          outcomes = [{ id: 'cmd', kind: 'ask', state: 'failed', title: "Didn't go through", detail: error instanceof Error ? error.message : 'Request failed.', undo: null }];
+          outcomes = [{ id: 'cmd', kind: 'ask', state: 'failed', title: "Didn't go through", detail: humanizeError(error), undo: null }];
         }
       } else {
         outcomes = [];
@@ -558,7 +562,7 @@ function Receipt({ outcome, date, busy, onReplace, onChoose }: { date: string; o
         <p className={cx('text-[13.5px] font-medium', undone ? 'text-ink-3 line-through' : 'text-ink')}>{reviewing ? 'Review proposed changes' : outcome.title}</p>
         {outcome.detail ? <p className="mt-0.5 whitespace-pre-line text-[12.5px] leading-snug text-ink-2">{outcome.detail}</p> : null}
         {r?.proposals.map((proposal) => <ProposalCard key={proposal.id} proposal={proposal} runId={r.run_id} />)}
-        {r?.warnings.length ? <p className="mt-1 text-[12px] text-attn">{r.warnings.map((w) => w.message).join(' ')}</p> : null}
+        {r?.warnings.length ? <p className="mt-1 text-[12px] text-attn">{r.warnings.map(humanizeWarning).join(' ')}</p> : null}
         {r?.coach_cards?.map((card, i) => (
           <div key={i} className="mt-2 border-l-2 border-line-strong pl-2.5">
             <p className="text-[12px] font-semibold text-ink">{card.title}</p>
@@ -599,7 +603,7 @@ function Receipt({ outcome, date, busy, onReplace, onChoose }: { date: string; o
 
 /**
  * A small companion for manual and bulk forms: describe the entry in words and the form fills itself.
- * It only fills fields — the caller maps the planned actions onto its form and the user still presses Save.
+ * The caller maps the planned actions onto its form, where the user presses Save.
  */
 export function AiPrefill({
   example,

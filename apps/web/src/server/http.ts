@@ -20,6 +20,7 @@ import {
   type QueryInput,
   type RateLimitBucket,
   type RateLimitResult,
+  type ResolvedSession,
   type SessionIssue,
 } from '@cadence/app';
 import { getApi, getContainer } from './container';
@@ -98,7 +99,8 @@ export function clearSessionCookie(res: NextResponse): void {
   res.cookies.set(c.name, '', { httpOnly: true, secure: c.secure, sameSite: c.sameSite, path: '/', maxAge: 0 });
 }
 
-export async function currentSession(req: NextRequest): Promise<{ user: CurrentUser; reissue: SessionIssue | null } | null> {
+/** The decrypted, DB-verified session (user, rolling re-issue, and the household claims from the sealed cookie). */
+export async function currentSession(req: NextRequest): Promise<ResolvedSession | null> {
   const auth = getContainer().auth;
   return auth.getCurrentUser(req.cookies.get(auth.cookieName)?.value ?? null);
 }
@@ -107,6 +109,8 @@ export interface AuthedArgs<P> {
   req: NextRequest;
   user: CurrentUser;
   userId: string;
+  /** Full resolved session — `householdOwnerId` / `householdOwnerEpoch` come only from the sealed cookie. */
+  session: ResolvedSession;
   params: P;
   query: QueryInput;
   api: CadenceApi;
@@ -136,9 +140,10 @@ export function authed<P extends Record<string, string> = Record<string, string>
       const bucket = opts.limit ?? (isStateChangingMethod(req.method) ? 'write' : null);
       const limited = bucket ? await rateLimit(bucket, session.user.id) : null;
       const params = (await ctx.params) ?? ({} as P);
-      const out = await fn({ req, user: session.user, userId: session.user.id, params, query: queryOf(req), api: getApi() });
+      const out = await fn({ req, user: session.user, userId: session.user.id, session, params, query: queryOf(req), api: getApi() });
       const res = out instanceof Response ? out : ok(out, opts.status ?? 200);
-      if (session.reissue && res instanceof NextResponse) setSessionCookie(res, session.reissue);
+      // A handler that issued a new session itself (profile switch, password change) wins over the rolling re-issue.
+      if (session.reissue && res instanceof NextResponse && !res.cookies.get(session.reissue.cookie.name)) setSessionCookie(res, session.reissue);
       return limited ? attachHeaders(res, rateLimitHeaders(limited)) : res;
     } catch (err) {
       return fail(err);

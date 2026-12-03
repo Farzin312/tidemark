@@ -15,4 +15,5 @@ export * from './tools';
 export * from './json-schema';
 export * from './api-dtos';
 export * from './training-programs';
+export * from './training-activity';
 export * from './catalog-inputs';

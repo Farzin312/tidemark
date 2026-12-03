@@ -1,5 +1,6 @@
 /**
- * Sealed session cookies (ADR-002, 02 §7.6): `jose` compact JWE (`dir` + `A256GCM`) carrying `{uid, epoch, iat, exp}`.
+ * Sealed session cookies (ADR-002, 02 §7.6): `jose` compact JWE (`dir` + `A256GCM`) carrying `{uid, epoch, iat, exp}`
+ * plus the optional household pair `{hh, hhEpoch}` (linked household profiles under one owner session).
  * Verification of `users.session_epoch` and `users.status === 'active'` is the caller's job (needs the DB).
  */
 import { hkdfSync } from 'node:crypto';
@@ -18,6 +19,13 @@ export interface SessionClaims {
   readonly epoch: number;
   readonly iat: number;
   readonly exp: number;
+  /**
+   * Household owner (user id) whose session this is running under — set on direct owner sign-ins and on household
+   * profile switches. Always paired with `hhEpoch` (the owner's `session_epoch` at issue time); absent for standalone
+   * member / admin sessions.
+   */
+  readonly hh?: string;
+  readonly hhEpoch?: number;
 }
 
 /** Derive the 256-bit content-encryption key from `CADENCE_SESSION_SECRET` (base64 or raw string, ≥ 32 bytes). */
@@ -30,13 +38,18 @@ export function deriveSessionKey(secret: string): Uint8Array {
 }
 
 export async function sealSessionToken(
-  payload: { uid: string; epoch: number },
+  payload: { uid: string; epoch: number; hh?: string | undefined; hhEpoch?: number | undefined },
   key: Uint8Array,
   opts: { now?: Date; ttlSeconds?: number } = {},
 ): Promise<string> {
+  const hasHh = payload.hh !== undefined;
+  if (hasHh !== (payload.hhEpoch !== undefined)) throw new TypeError('sealSessionToken: hh and hhEpoch must be provided together');
+  if (hasHh && (typeof payload.hh !== 'string' || payload.hh === '' || !Number.isInteger(payload.hhEpoch))) {
+    throw new TypeError('sealSessionToken: hh must be a non-empty string and hhEpoch an integer');
+  }
   const iat = Math.floor((opts.now ?? new Date()).getTime() / 1000);
   const exp = iat + (opts.ttlSeconds ?? SESSION_TTL_SECONDS);
-  return new EncryptJWT({ uid: payload.uid, epoch: payload.epoch })
+  return new EncryptJWT({ uid: payload.uid, epoch: payload.epoch, ...(hasHh ? { hh: payload.hh, hhEpoch: payload.hhEpoch } : {}) })
     .setProtectedHeader({ alg: 'dir', enc: 'A256GCM', typ: 'JWT' })
     .setIssuer(ISSUER)
     .setAudience(AUDIENCE)
@@ -56,9 +69,12 @@ export async function unsealSessionToken(token: string | undefined | null, key: 
       contentEncryptionAlgorithms: ['A256GCM'],
       ...(opts.now ? { currentDate: opts.now } : {}),
     });
-    const { uid, epoch, iat, exp } = payload as Record<string, unknown>;
+    const { uid, epoch, iat, exp, hh, hhEpoch } = payload as Record<string, unknown>;
     if (typeof uid !== 'string' || typeof epoch !== 'number' || typeof iat !== 'number' || typeof exp !== 'number') return null;
-    return { uid, epoch, iat, exp };
+    if (hh === undefined && hhEpoch === undefined) return { uid, epoch, iat, exp };
+    // Household claims travel as a pair: one without the other, or a malformed value, invalidates the whole token.
+    if (typeof hh !== 'string' || hh === '' || typeof hhEpoch !== 'number' || !Number.isInteger(hhEpoch)) return null;
+    return { uid, epoch, iat, exp, hh, hhEpoch };
   } catch (err) {
     if (err instanceof joseErrors.JOSEError || err instanceof TypeError) return null;
     return null;

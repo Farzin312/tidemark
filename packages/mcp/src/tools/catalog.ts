@@ -53,16 +53,8 @@ const MassOrHouseholdUnit = {
   description: 'Unit as spoken/typed: g, kg, oz, lb, ml, cup, tbsp, tsp, slice, piece, serving, container, or a portion label.',
 } as const;
 const Quantity = { type: 'number', exclusiveMinimum: 0, maximum: 100000 } as const;
-const LoadMode = { enum: ['external', 'bodyweight_only', 'weighted_bodyweight', 'assisted_bodyweight'] } as const;
 const LoadUnit = { enum: ['kg', 'lb'] } as const;
-const SetType = { enum: ['warmup', 'working', 'top', 'backoff', 'drop', 'amrap', 'failure', 'rest_pause', 'cluster'] } as const;
 const ActivityType = { enum: ['run', 'walk', 'hike', 'cycle', 'indoor_cycle', 'row', 'swim', 'elliptical', 'stair', 'other'] } as const;
-const Distance = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['value', 'unit'],
-  properties: { value: { type: 'number', exclusiveMinimum: 0 }, unit: { enum: ['m', 'km', 'mi', 'yd'] } },
-} as const;
 
 function obj(properties: Json, required: string[] = [], extra: Json = {}): Json & { type: 'object' } {
   return { type: 'object', additionalProperties: false, ...(required.length ? { required } : {}), properties, ...extra };
@@ -357,79 +349,8 @@ export const CADENCE_TOOL_CATALOG: readonly McpToolDescriptor[] = [
     requiredScopes: all('training:write'),
     baseTier: tier(1),
   },
-  {
-    name: 'workout_log_sets',
-    title: 'Add, update or remove sets',
-    description: 'Tier 1 in an in_progress session; Tier 2 (confirm_token) in a completed session.',
-    inputSchema: obj(
-      {
-        session_id: Uuid,
-        op: { enum: ['add', 'update', 'remove'] },
-        sets: {
-          type: 'array',
-          minItems: 1,
-          maxItems: 30,
-          items: obj(
-            {
-              client_set_id: { ...Uuid, description: 'Client-generated; dedupes retries.' },
-              set_id: { ...Uuid, description: 'Required for op=update.' },
-              exercise_id: Uuid,
-              variant_id: Uuid,
-              block_index: { type: 'integer', minimum: 0 },
-              set_index: { type: 'integer', minimum: 0 },
-              set_type: SetType,
-              load_mode: LoadMode,
-              load: obj(
-                { value: { type: 'number', exclusiveMinimum: 0, maximum: 2000 }, unit: LoadUnit },
-                ['value', 'unit'],
-                {
-                  description:
-                    'external: bar/machine load; weighted_bodyweight: ADDED load; assisted_bodyweight: ASSISTANCE magnitude (positive); omit for bodyweight_only.',
-                },
-              ),
-              reps: { type: 'integer', minimum: 0, maximum: 1000 },
-              rir: { type: 'number', minimum: 0, maximum: 10, multipleOf: 0.5 },
-              duration_s: { type: 'integer', minimum: 1, maximum: 86400 },
-              distance: Distance,
-              completed_at: Instant,
-              notes: { type: 'string', maxLength: 300 },
-            },
-            ['client_set_id', 'exercise_id', 'load_mode'],
-          ),
-        },
-        remove_set_ids: { type: 'array', items: Uuid, maxItems: 30 },
-        confirm_token: ConfirmToken,
-        idempotency_key: {
-          ...IdempotencyKey,
-          description: 'Required on commit (in_progress session, or completed session with confirm_token); omitted on Tier-2 preview.',
-        },
-      },
-      ['session_id', 'op'],
-    ),
-    annotations: ann(false, true, true, false),
-    requiredScopes: all('training:write'),
-    // Completed-session edits escalate to Tier 2 server-side (session state is known only to the app).
-    baseTier: tier(1),
-  },
-  {
-    name: 'workout_finish',
-    title: 'Finish (or abandon / reopen) a workout',
-    description: 'finish advances the template cycle; reopen (within 24 h) is the undo; abandon is allowed when no sets are logged.',
-    inputSchema: obj(
-      {
-        session_id: Uuid,
-        action: { enum: ['finish', 'abandon', 'reopen'], default: 'finish' },
-        ended_at: Instant,
-        session_rpe: { type: 'number', minimum: 1, maximum: 10 },
-        notes: { type: 'string', maxLength: 2000 },
-        idempotency_key: IdempotencyKey,
-      },
-      ['session_id', 'idempotency_key'],
-    ),
-    annotations: ann(false, false, true, false),
-    requiredScopes: all('training:write'),
-    baseTier: tier(1),
-  },
+  contractTool('workout_log_sets'),
+  contractTool('workout_finish'),
   {
     name: 'progress_summary',
     title: 'Progress summary (grounded)',
@@ -465,42 +386,7 @@ export const CADENCE_TOOL_CATALOG: readonly McpToolDescriptor[] = [
   },
   contractTool('goals_propose_update'),
   contractTool('preferences_manage'),
-  {
-    name: 'cardio_log',
-    title: 'Log, update or delete a cardio activity',
-    description: 'log is Tier 1; update is Tier 2 (confirm_token); delete is Tier 3 (explicit in-app confirmation).',
-    inputSchema: obj(
-      {
-        op: { enum: ['log', 'update', 'delete'] },
-        cardio_activity_id: Uuid,
-        session_id: { ...Uuid, description: 'Optional parent workout_session.' },
-        activity_type: ActivityType,
-        started_at: Instant,
-        duration_s: { type: 'integer', minimum: 1, maximum: 172800 },
-        distance: Distance,
-        avg_heart_rate: { type: 'integer', minimum: 25, maximum: 250 },
-        max_heart_rate: { type: 'integer', minimum: 25, maximum: 250 },
-        rpe: { type: 'number', minimum: 1, maximum: 10 },
-        notes: { type: 'string', maxLength: 1000 },
-        confirm_token: ConfirmToken,
-        idempotency_key: IdempotencyKey,
-      },
-      ['op'],
-      {
-        oneOf: [
-          { properties: { op: { const: 'log' } }, required: ['activity_type', 'duration_s', 'idempotency_key'] },
-          { properties: { op: { const: 'update' } }, required: ['cardio_activity_id', 'confirm_token', 'idempotency_key'] },
-          { properties: { op: { const: 'delete' } }, required: ['cardio_activity_id', 'confirm_token', 'idempotency_key'] },
-        ],
-      },
-    ),
-    annotations: ann(false, true, true, false),
-    requiredScopes: all('training:write'),
-    baseTier: (a) => {
-      const op = rec(a).op;
-      return op === 'delete' ? 3 : op === 'update' ? 2 : 1;
-    },
-  },
+  contractTool('cardio_log'),
   {
     name: 'cardio_query',
     title: 'Query cardio activities and deterministic pace/HR rollups',

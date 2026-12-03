@@ -5,10 +5,11 @@
  * daily biometric, goal) and executed in order inside one user transaction, each clause isolated by a SAVEPOINT so one
  * failure never discards the others. Every clause returns a receipt with its own undo refs. With `bulk_stage_only`
  * nothing is written: meals are resolved into staging rows and other clauses come back as staged actions.
- * Answers (macro gap, TDEE, next workout, training programs) only quote numbers computed from the database.
+ * Answers (macro gap, TDEE, next workout, training programs, Tide progress) quote numbers computed from the database.
  */
 import type { CommandResultDto, MealSlot, PrepState, ToolName, UndoRef, Warning } from '@cadence/contracts';
 import type { UserTx } from '@cadence/db';
+import { DAILY_COMBO_MIN_QUESTS, MASCOT_UNLOCKS, XP_AWARDS } from '@cadence/domain';
 import type { ActorContext, ProfileInfo } from '../core';
 import { getPreferenceValue, getProfileInfo, insertInvocation, newConfirmToken, setInvocationStatus, todayFor, tokenHash } from '../core';
 import { AppError, Errors, toAppError } from '../errors';
@@ -20,6 +21,7 @@ import { applyPreferenceChange, proposalCard, stagePreferenceConfirmation, type 
 import { logDailyMetric, type AppUndoRef } from './daily-log';
 import { loadMealEntries, normalizeFoodText } from './food-core';
 import { detectPrepState, stripPrepWords } from './foods';
+import { getGamificationSummary, getMascotCustomization } from './gamification';
 import { logHydration } from './hydration';
 import { activeGoals, assertEnergyFloor, createGoal, getGoalOverview, type GoalCreateInput } from './goals';
 import {
@@ -39,7 +41,7 @@ import {
 import { bodySnapshot, computeTdee, loadWeighIns, logMeasurement, weightTrends, type MeasurementInput } from './progress';
 import { listProgramPresets } from './programs';
 import {
-  finishWorkout, getActiveProgram, listTemplates, logSets, nextPlanned, resolveExercise, searchExercises, startWorkout, updateTemplate, withTemplateUndo,
+  finishWorkout, getActiveProgram, getTrainingOverview, listTemplates, logSets, nextPlanned, resolveExercise, searchExercises, startWorkout, updateTemplate, withTemplateUndo,
   type SetInput,
 } from './training';
 
@@ -608,6 +610,9 @@ const QUESTION_GAP = /\b(macros?(?:\s+(?:left|remaining))?|remaining (?:macros|c
 const QUESTION_NEXT = /\b(next workout|next session|what(?:'s| is) next|train(?:ing)? today|what should i (?:train|lift|do today))\b/;
 
 const QUESTION_PROGRAMS = /^(?:(?:show(?: me)?|list|what are|what(?:'s| is))\s+)?(?:(?:the |my |available |starter |workout |training )*(?:programs?|routines?)|my split)[?.!]*$/;
+const QUESTION_TIDE_PROGRESS = /\b(quests?|levels?|xp|streaks?|(?:tide )?rings?)\b/;
+const QUESTION_TIDE_WARDROBE = /\b(customi[sz]e tide|costumes?|wardrobe|unlocks?|medals?|troph(?:y|ies)|outfits?)\b/;
+const QUESTION_WEEKLY_VOLUME = /\b(weekly sets|sets this week|muscle volume|muscles hit|body ?part volume)\b/i;
 
 export function isNonConsumptionStatement(text: string): boolean {
   return /\b(?:i might (?:have|eat|drink)|maybe i(?:'ll| will) (?:have|eat|drink)|i(?:(?:'m| am) planning| plan) to (?:have|eat|drink)|thinking about (?:having|eating|drinking)|(?<!what )should i (?:have|eat|drink)|what if i (?:have|eat|drink)|later i(?:'ll| will)|i(?:'ll| will) (?:have|eat|drink))\b/i
@@ -633,8 +638,12 @@ export async function runOffline(deps: CommandDeps, ctx: ActorContext, input: Co
     const profile = await getProfileInfo(tx);
     const bwUnit: 'kg' | 'lb' = profile.bodyWeightUnit === 'lb' ? 'lb' : 'kg';
 
+    if (!opts.onlyDomains && QUESTION_WEEKLY_VOLUME.test(text)) return say(...(await weeklyVolume(tx, now)));
+
     // Grounded answers (no numbers in the question → not a log).
     if (!opts.onlyDomains && !/\d/.test(lower)) {
+      if (QUESTION_TIDE_WARDROBE.test(lower)) return say(...(await tideWardrobe(tx, profile, now)));
+      if (QUESTION_TIDE_PROGRESS.test(lower)) return say(...(await tideProgress(tx, profile, now)));
       if (QUESTION_TDEE.test(lower)) return say(...(await explainTdee(tx, profile, now)));
       if (QUESTION_GAP.test(lower)) return say(...(await macroGap(tx, profile, now)));
       if (QUESTION_NEXT.test(lower)) return say(...(await nextWorkout(tx, profile, now)));
@@ -1336,6 +1345,69 @@ export async function offlineRevision(
 }
 
 // ─────────────────────────────────────────── grounded answers
+
+async function weeklyVolume(tx: UserTx, now: Date): Promise<[string, CoachCard]> {
+  const { weekly_total_sets, weekly_total_volume_kg, muscle_volume_7d, sessions_last_7d, cardio_last_7d } = await getTrainingOverview(tx, now);
+  const message = `Over the last 7 days you completed ${weekly_total_sets} working sets across ${sessions_last_7d} workouts, for ${n1(weekly_total_volume_kg)} kg of total volume.`;
+  const lines = muscle_volume_7d.filter(({ sets, secondary_sets }) => sets || secondary_sets)
+    .map(({ muscle, sets, secondary_sets }) => `${muscle.replaceAll('_', ' ')} · ${sets} primary sets · ${secondary_sets ?? 0} secondary sets`);
+  if (cardio_last_7d.sessions) {
+    const distance = cardio_last_7d.distance_m === null ? '' : ` · ${n1(cardio_last_7d.distance_m / 1000)} km recorded`;
+    lines.push(`Cardio · ${cardio_last_7d.sessions} sessions · ${n1(cardio_last_7d.moving_s / 60)} min${distance}`);
+  }
+  return [message, { kind: 'help', title: 'Training in the last 7 days', lines: lines.length ? lines : ['No working sets or cardio recorded in this period.'] }];
+}
+
+async function tideProgress(tx: UserTx, profile: ProfileInfo, now: Date): Promise<[string, CoachCard]> {
+  const { level, daily_quests, daily_combo_completed, rings, streak, streak_multiplier } =
+    await getGamificationSummary(tx, now, profile, { ratePerWeekKg: null });
+  const completed = daily_quests.filter((quest) => quest.completed).length;
+  const days = streak.current_days;
+  const message = `Tide is Level ${level.level} (${level.rank_title}) with ${level.xp} XP. Today: ${completed}/${daily_quests.length} quests, ${rings.rings_closed}/4 rings closed, and a ${days}-day streak.`;
+  const baseComboXp = XP_AWARDS.daily_quests;
+  const combo = daily_combo_completed
+    ? `Daily Combo Bonus earned (+${baseComboXp} base XP).`
+    : `Daily Combo Bonus: ${completed}/${DAILY_COMBO_MIN_QUESTS} quests (+${baseComboXp} base XP).`;
+  const lines = [
+    ...daily_quests.map(({ title, completed, progress, target, unit }) => {
+      const status = completed ? 'Complete' : target > 0 ? `${n1(progress)}/${n1(target)} ${unit}` : 'Set a target to start';
+      return `${title}: ${status}`;
+    }),
+    ...(['fuel', 'protein', 'move', 'hydrate'] as const).map((key) => {
+      const { closed, progress } = rings[key];
+      const status = closed ? 'Closed' : progress === null ? 'Set a target to start' : `${Math.round(progress * 100)}%`;
+      return `${key.charAt(0).toUpperCase()}${key.slice(1)} ring · ${status}`;
+    }),
+    combo,
+    `${streak_multiplier}× quest XP at your current streak.`,
+  ];
+  return [message, { kind: 'help', title: 'Tide & Daily Quests', lines }];
+}
+
+async function tideWardrobe(tx: UserTx, profile: ProfileInfo, now: Date): Promise<[string, CoachCard]> {
+  const { unlocks, medals } = await getGamificationSummary(tx, now, profile, { ratePerWeekKg: null });
+  const customization = await getMascotCustomization(tx);
+  const costume = MASCOT_UNLOCKS.find((item) => item.kind === 'costume' && item.value === customization.costume)?.label ?? customization.costume;
+  const next = unlocks.next_unlock;
+  const nextLine = next ? `Next unlock: ${next.label} (${next.unlock_hint}).` : 'You’ve unlocked every wardrobe item.';
+  const guidance = 'Open Progress → Awards to see medals and customize Tide.';
+  const availableCostumes = MASCOT_UNLOCKS
+    .filter((item) => item.kind === 'costume' && unlocks.unlocked_ids.includes(item.id))
+    .map((item) => item.label);
+  const message = `Tide is wearing ${costume}. You’ve unlocked ${unlocks.unlocked_count}/${unlocks.total_count} wardrobe items. ${nextLine} ${guidance}`;
+  const lines = [
+    `Costume: ${costume}`,
+    `Unlocked costumes · ${availableCostumes.join(', ')}`,
+    `Earned titles · ${unlocks.earned_titles.join(', ')}`,
+    `Style: ${customization.gender}`,
+    `Kit: ${customization.kit} · Accessory: ${customization.accessory} · Aura: ${customization.aura.replaceAll('_', ' ')}`,
+    ...(customization.title ? [`Title: ${customization.title}`] : []),
+    `${medals.filter(({ tier }) => tier !== 'locked').length}/${medals.length} medals earned.`,
+    nextLine,
+    guidance,
+  ];
+  return [message, { kind: 'help', title: 'Tide Wardrobe', lines }];
+}
 
 async function programRoutines(tx: UserTx, question: string): Promise<string> {
   const templates = await listTemplates(tx);

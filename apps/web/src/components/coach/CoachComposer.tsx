@@ -1,16 +1,17 @@
 'use client';
 
-import { ArrowUp, Check, ChevronDown, Loader2, SlidersHorizontal } from 'lucide-react';
+import { ArrowUp, Check, ChevronDown, Loader2, PhoneCall, SlidersHorizontal } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { formatEnergy, useUnits } from '../../lib/client/units';
-import { IconNutritionist, IconPrep, IconQuick, IconStrength, IconTdee, type CadenceIcon } from '../ui/CadenceIcons';
+import { IconNutritionist, IconPrep, IconSpark, IconStrength, IconTdee, type CadenceIcon } from '../ui/CadenceIcons';
 import { cx, Kbd } from '../ui/kit';
 import { COACH_MODES, useCoach, type CoachMode, type InstrumentKind } from './CoachProvider';
 import { AttachButton, AttachmentPreview, usePhotoAttachment } from './VisionAttach';
 import { MicButton, useVoiceRecorder, VoicePanel } from './VoiceRecorder';
+import { VoiceCallOverlay } from './VoiceCallOverlay';
 
 export const MODE_ICON: Record<CoachMode, CadenceIcon> = {
-  quick: IconQuick,
+  quick: IconSpark,
   nutritionist: IconNutritionist,
   strength: IconStrength,
   tdee: IconTdee,
@@ -193,6 +194,7 @@ export function CoachComposer({ variant = 'drawer', menuPlacement = 'up', classN
   const units = useUnits();
   const attachment = usePhotoAttachment();
   const [draft, setDraft] = useState('');
+  const [callOpen, setCallOpen] = useState(false);
   const [voiceMeta, setVoiceMeta] = useState<{ confidence?: number } | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const modeMenu = useMenu();
@@ -257,7 +259,7 @@ export function CoachComposer({ variant = 'drawer', menuPlacement = 'up', classN
   const current = COACH_MODES.find((m) => m.id === mode) ?? COACH_MODES[0]!;
   const ModeIcon = MODE_ICON[mode];
   const examples: Record<CoachMode, string> = {
-    quick: engine.hasModel ? 'Ask anything or log a meal, workout, or water…' : 'Log a meal, workout, or water…',
+    quick: current.placeholder,
     strength: `Warm-up ramp to ${units.load_unit === 'lb' ? 225 : 100} ${units.load_unit}`,
     nutritionist: `45g protein under ${formatEnergy(420, units)}?`,
     prep: current.placeholder,
@@ -268,6 +270,7 @@ export function CoachComposer({ variant = 'drawer', menuPlacement = 'up', classN
   return (
     <div className={cx('relative', className)} {...attachment.dropProps}>
       <VoicePanel voice={voice} />
+      {callOpen ? <VoiceCallOverlay onClose={() => setCallOpen(false)} /> : null}
       {attachment.refusal ? (
         <p role="alert" className="mb-2 px-1 text-[12px] text-attn">
           {attachment.refusal}
@@ -304,6 +307,7 @@ export function CoachComposer({ variant = 'drawer', menuPlacement = 'up', classN
       </MenuSurface>
 
       <MenuSurface menu={toolMenu} label="Coach tools" placement={menuPlacement}>
+        <p className="px-2.5 py-2 text-[12px] leading-snug text-ink-2">Tools auto-run on matching questions, or pick one anytime.</p>
         {engine.hasModel ? (
           <div role="group" aria-label="AI Coach capabilities" className="mb-1 rounded-lg bg-accent-soft p-1">
             <p className={cx(MENU_HEADING, 'text-accent-ink')}>AI Coach Capabilities (Full MCP Parity)</p>
@@ -377,7 +381,7 @@ export function CoachComposer({ variant = 'drawer', menuPlacement = 'up', classN
           className="scroll-quiet block w-full resize-none bg-transparent px-4 pb-1 pt-3 text-[16px] leading-snug text-ink outline-none placeholder:text-ink-3 focus-visible:!outline-none sm:text-[15px]"
           style={{ maxHeight }}
         />
-        <div className="flex items-center gap-0.5 px-1.5 pb-1.5">
+        <div className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">
           <button
             ref={modeMenu.triggerRef}
             type="button"
@@ -413,6 +417,17 @@ export function CoachComposer({ variant = 'drawer', menuPlacement = 'up', classN
             className={ICON_BTN}
           />
           <MicButton voice={voice} className="!h-11 !w-11 shrink-0 !rounded-full !border-transparent sm:!h-9 sm:!w-9" />
+          <button
+            type="button"
+            className={ICON_BTN}
+            aria-label="Live Voice Call"
+            aria-haspopup="dialog"
+            title="Live Voice Call"
+            disabled={busy || voice.phase !== 'idle'}
+            onClick={() => setCallOpen(true)}
+          >
+            <PhoneCall size={17} aria-hidden />
+          </button>
           <span className="flex-1" />
           <button
             type="button"

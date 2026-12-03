@@ -615,7 +615,7 @@ class ProgramDispatcher extends FakeMealDispatcher {
 
 describe('Wave 3 parity: planner prompt, food precision and training identity', () => {
   it('guides hydration, Tide customization, long coaching replies and existing tool flows', () => {
-    expect(AGENT_PROMPT_VERSION).toBe('agent-system@1.3.0');
+    expect(AGENT_PROMPT_VERSION).toBe('agent-system@1.4.0');
     const prompt = buildSystemPrompt({
       ...CONTEXT(true), appUrl: 'https://Tidemark.Example/', coachContext: { mascot: { customization: { kit: 'cobalt' } } },
     }, registry, false);
@@ -630,7 +630,11 @@ describe('Wave 3 parity: planner prompt, food precision and training identity', 
     expect(prompt).toContain('Never substitute a different lift or variant');
     expect(prompt).toContain('"base_url":"https://tidemark.example"');
     expect(prompt).toContain('"coach_context":{"mascot":{"customization":{"kit":"cobalt"}}}');
-    for (const text of ['log_hydration', 'set_total_ml', 'day_remaining', 'Daily Combo Bonus', 'mascot.gender', 'up to 20 exercise names', 'Omit em dashes', 'max 2000 characters']) {
+    for (const text of [
+      'log_hydration', 'set_total_ml', 'day_remaining', 'Daily Combo Bonus', 'mascot.gender', 'mascot.costume',
+      'unlocks.unlocked_ids', 'weekly_volume', 'update_meta', 'bulk_log', 'bulk_delete', 'action archive',
+      'up to 20 exercise names', 'Omit em dashes', 'max 2000 characters',
+    ]) {
       expect(prompt).toContain(text);
     }
     expect(prompt).not.toContain(' — ');

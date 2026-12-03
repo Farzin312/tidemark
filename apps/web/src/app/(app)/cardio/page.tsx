@@ -1,13 +1,13 @@
 'use client';
 
-import { CopyPlus, HelpCircle, Layers, Loader2, Plus, Trash2, X } from 'lucide-react';
+import { Check, CheckSquare, CopyPlus, HelpCircle, Layers, Loader2, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { useMemo, useState, type CSSProperties, type ReactNode } from 'react';
-import type { CardioActivityType } from '@cadence/contracts';
+import type { CardioActivityDto, CardioActivityType, CardioPatchInput } from '@cadence/contracts';
 import { api, notifyDataChanged, runUndo, type CardioInput, type CardioOverviewDto, type UndoAction } from '../../../lib/client/api';
 import { playSound } from '../../../lib/client/sound';
 import { useSharedSettings, useUnits, distanceValue, metersToDisplay, formatDistance, formatPace, kmToDisplay, speedUnit, energyValue, type DistanceUnit } from '../../../lib/client/units';
 import { ACTIVITY_LABEL, pacePreview, ZONES, zoneSummary, type SegmentDraft } from '../../../lib/client/cardio-math';
-import { addDays, fmtClock, fmtDate, fmtDuration, fmtTrim, localDate, toNumber, uuid } from '../../../lib/client/format';
+import { addDays, fmtClock, fmtDate, fmtDuration, fmtTrim, localDate, pad2, toNumber, uuid } from '../../../lib/client/format';
 import { linear, linePath, niceTicks } from '../../../lib/client/geometry';
 import { useApi, useMounted } from '../../../lib/client/hooks';
 import { estimateMaxHr, useMaxHr } from '../../../lib/client/maxhr';
@@ -18,14 +18,33 @@ import { useCoach } from '../../../components/coach/CoachProvider';
 import { AiPrefill } from '../../../components/coach/QuickLogBar';
 import { AnimatedNumber } from '../../../components/ui/AnimatedNumber';
 import { IconSpark, CardioIcon } from '../../../components/ui/CadenceIcons';
-import { Num } from '../../../components/ui/Num';
+import { Num, NUM_ESTIMATE_CLASS } from '../../../components/ui/Num';
 import { useToast } from '../../../components/ui/Toast';
 import { TideMascot } from '../../../components/mascot/TideMascot';
-import { cx, EmptyState, InlineError, LoadError, PageHeader, SectionHead, Segmented, Sheet, Skeleton, SkeletonRows, ViewTabs } from '../../../components/ui/kit';
+import { ConfirmDialog, cx, EmptyState, InlineError, LoadError, PageHeader, SectionHead, Segmented, Sheet, Skeleton, SkeletonRows, ViewTabs } from '../../../components/ui/kit';
 
 const TYPES: CardioActivityType[] = ['run', 'walk', 'hike', 'cycle', 'indoor_cycle', 'row', 'swim', 'elliptical', 'stair'];
 type RangeKey = '4' | '12' | '26';
 type CardioTab = 'overview' | 'activities';
+
+const CARDIO_MUSCLES: Record<CardioActivityType, readonly string[]> = {
+  run: ['Quads', 'Calves', 'Glutes'],
+  walk: ['Legs', 'Core'],
+  hike: ['Glutes', 'Quads', 'Calves'],
+  cycle: ['Quads', 'Glutes'],
+  indoor_cycle: ['Quads', 'Glutes'],
+  row: ['Back', 'Legs', 'Core'],
+  swim: ['Back', 'Shoulders', 'Core'],
+  elliptical: ['Quads', 'Glutes', 'Core'],
+  stair: ['Quads', 'Glutes', 'Calves'],
+  other: ['Full body'],
+};
+
+function toDatetimeLocal(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
 
 const seg = (label: string, minutes: number | null, distance: number | null, unit: SegmentDraft['unit'], targetZone: number | null = null): SegmentDraft => ({ id: uuid(), label, minutes, distance, unit, targetZone });
 
@@ -75,18 +94,30 @@ export default function CardioPage() {
   const [tab, setTab] = useState<CardioTab>('overview');
   const [logOpen, setLogOpen] = useState(false);
   const [preset, setPreset] = useState<QuickPreset | null>(null);
+  const [editingActivity, setEditingActivity] = useState<CardioActivityDto | null>(null);
   const coach = useCoach();
   const openLog = (quickPreset: QuickPreset | null = null) => {
+    setEditingActivity(null);
     setPreset(quickPreset);
     setLogOpen(true);
+  };
+  const openEdit = (activity: CardioActivityDto) => {
+    setPreset(null);
+    setEditingActivity(activity);
+    setLogOpen(true);
+  };
+  const closeSheet = () => {
+    setLogOpen(false);
+    setEditingActivity(null);
   };
   const from = today ? addDays(today, -(Number(range) * 7 - 1)) : null;
   const overview = useApi(today && from ? `cardio:${from}:${today}` : null, (signal) => api.cardio.overview({ from: from ?? '', to: today ?? '', limit: 200 }, signal));
   const settings = useSharedSettings();
   const units = useUnits();
   const data = overview.data;
-  const emptyArt = settings?.data?.preferences['ui.mascot_enabled'] !== false
-    ? <TideMascot stage="steady" mood="training" size={88} />
+  const mascotOn = settings?.data?.preferences['ui.mascot_enabled'] !== false;
+  const emptyArt = mascotOn
+    ? <TideMascot stage="steady" pose="running" size={96} />
     : undefined;
 
   return (
@@ -94,7 +125,7 @@ export default function CardioPage() {
       <PageHeader
         title="Cardio"
         eyebrow="Endurance"
-        art={<CardioIcon type="run" size={50} tone="cobalt" />}
+        art={mascotOn ? <TideMascot stage="steady" pose="running" size={56} hideShadow /> : <CardioIcon type="run" size={50} tone="cobalt" />}
         actions={
           <>
             <Segmented
@@ -118,6 +149,11 @@ export default function CardioPage() {
 
       {overview.initial || !today || !units.ready ? (
         <div className="space-y-6">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {Array.from({ length: 4 }, (_, i) => (
+              <Skeleton key={i} className="h-[92px] w-full rounded-2xl" />
+            ))}
+          </div>
           <Skeleton className="h-[220px] w-full rounded-3xl" />
           <SkeletonRows rows={5} />
         </div>
@@ -137,6 +173,7 @@ export default function CardioPage() {
 
           {tab === 'overview' ? (
             <div role="tabpanel" aria-label="Overview" className="@container/cardio animate-enter pt-5">
+              <WeeklyConditioningStrip data={data} />
               <QuickPresets onPick={openLog} />
               <div className="mt-5 grid items-start gap-x-7 @3xl/cardio:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
                 <section className="band min-w-0" aria-label="Weekly volume and pace">
@@ -153,17 +190,128 @@ export default function CardioPage() {
 
           {tab === 'activities' ? (
             <section role="tabpanel" aria-label="Activities" className="animate-enter pt-6">
-              <SectionHead title="Activities" aside={<span className="num text-[11.5px] text-ink-3">{data.activities.length} in range</span>} />
-              <ActivityList emptyArt={emptyArt} data={data} onOpenLog={() => openLog()} />
+              <SectionHead title="Activities" aside={<span className="num text-[12px] text-ink-3">{data.activities.length} in range</span>} />
+              <ActivityList emptyArt={emptyArt} data={data} onOpenLog={() => openLog()} onEdit={openEdit} />
             </section>
           ) : null}
         </div>
       )}
 
-      <Sheet open={logOpen} onClose={() => setLogOpen(false)} eyebrow="Interval builder" title="Log cardio" width={760}>
-        {logOpen && units.ready ? <Builder initialPreset={preset} onLogged={() => setLogOpen(false)} /> : <SkeletonRows rows={3} />}
+      <Sheet
+        open={logOpen}
+        onClose={closeSheet}
+        eyebrow={editingActivity ? fmtDate(editingActivity.local_date, { year: true }) : 'Interval builder'}
+        title={editingActivity ? `Edit ${ACTIVITY_LABEL[editingActivity.activity_type]?.toLowerCase() ?? 'cardio'}` : 'Log cardio'}
+        width={760}
+      >
+        {logOpen && units.ready ? (
+          <Builder
+            key={editingActivity?.id ?? preset?.id ?? 'new'}
+            initialPreset={preset}
+            editingActivity={editingActivity}
+            onLogged={closeSheet}
+          />
+        ) : (
+          <SkeletonRows rows={3} />
+        )}
       </Sheet>
     </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────── 7-day conditioning KPI strip
+
+function WeeklyConditioningStrip({ data }: { data: CardioOverviewDto }) {
+  const units = useUnits();
+  const [maxHr] = useMaxHr();
+
+  const stats = useMemo(() => {
+    const cutoff = addDays(data.range.to, -6);
+    const week = data.activities.filter((a) => a.local_date >= cutoff);
+    const movingS = week.reduce((sum, a) => sum + a.duration_s, 0);
+    let distanceM = 0;
+    let distDurationS = 0;
+    for (const a of week) {
+      if (a.distance_m !== null && a.distance_m > 0) {
+        distanceM += a.distance_m;
+        distDurationS += a.duration_s;
+      }
+    }
+    const avgPaceSPerKm = distanceM > 0 && distDurationS > 0 ? distDurationS / (distanceM / 1000) : null;
+    const localZones = maxHr ? zoneSummary(week, maxHr) : null;
+    const zone2PlusMin = localZones
+      ? localZones.zones.filter((z) => z.zone >= 2).reduce((sum, z) => sum + z.seconds / 60, 0)
+      : (data.zone_totals_7d ?? []).filter((z) => z.zone >= 2).reduce((sum, z) => sum + z.minutes, 0);
+    const modalities = new Set(week.map((a) => a.activity_type)).size;
+    return {
+      sessions: week.length,
+      movingS,
+      distanceM: distanceM > 0 ? distanceM : null,
+      avgPaceSPerKm,
+      zone2PlusMin: zone2PlusMin > 0 ? Math.round(zone2PlusMin) : null,
+      modalities,
+    };
+  }, [data.activities, data.range.to, data.zone_totals_7d, maxHr]);
+
+  return (
+    <section aria-label="Weekly conditioning summary" className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="card p-3.5">
+        <p className="eyebrow !text-[11px] !text-ink-2">Moving time · 7d</p>
+        <p className="num kin mt-1.5 text-[30px] font-semibold leading-none text-accent-ink">
+          {stats.movingS > 0 ? fmtDuration(stats.movingS) : '0 min'}
+        </p>
+        <p className="mt-2 text-[12px] text-ink-3">Active conditioning</p>
+      </div>
+
+      <div className="card p-3.5">
+        <p className="eyebrow !text-[11px] !text-ink-2">Distance · 7d</p>
+        <p className="num kin mt-1.5 text-[30px] font-semibold leading-none text-ink">
+          {stats.distanceM !== null ? (
+            <>
+              {fmtTrim(metersToDisplay(stats.distanceM, units.distance_unit), 1)}
+              <span className="ml-1 font-sans text-[13px] font-normal text-ink-3">{units.distance_unit}</span>
+            </>
+          ) : (
+            <Num value={null} unknownTip="No distance recorded in the last 7 days" />
+          )}
+        </p>
+        <p className="mt-2 text-[12px] text-ink-3">Last 7 days</p>
+      </div>
+
+      <div className="card p-3.5">
+        <p className="eyebrow !text-[11px] !text-ink-2">Sessions · 7d</p>
+        <p className="mt-1.5 flex items-baseline gap-1.5">
+          <AnimatedNumber value={stats.sessions} className="num kin text-[30px] font-semibold leading-none text-ink" />
+          <span className="text-[12px] text-ink-3">{stats.sessions === 1 ? 'session' : 'sessions'}</span>
+        </p>
+        <p className="mt-2 text-[12px] text-ink-3">
+          {stats.modalities > 0 ? `${stats.modalities} modalit${stats.modalities === 1 ? 'y' : 'ies'}` : 'Ready when you are'}
+        </p>
+      </div>
+
+      <div className="card p-3.5">
+        <p className="eyebrow !text-[11px] !text-ink-2">Avg pace / Zone 2+</p>
+        <p className="num kin mt-1.5 text-[30px] font-semibold leading-none text-ink">
+          {stats.avgPaceSPerKm !== null ? (
+            formatPace(stats.avgPaceSPerKm, units)
+          ) : stats.zone2PlusMin !== null ? (
+            <>
+              ~{stats.zone2PlusMin}
+              <span className="ml-1 font-sans text-[13px] font-normal text-ink-3">min Z2+</span>
+            </>
+          ) : (
+            <Num value={null} unknownTip="Log distance or heart rate in the last 7 days" />
+          )}
+        </p>
+        <p className="num mt-2 text-[12px] text-ink-3">
+          {stats.avgPaceSPerKm !== null && stats.zone2PlusMin !== null
+            ? `~${stats.zone2PlusMin} min in Zone 2+`
+            : stats.zone2PlusMin !== null
+              ? 'Aerobic & threshold'
+              : '7-day pace & HR'}
+        </p>
+      </div>
+    </section>
   );
 }
 
@@ -206,8 +354,7 @@ function ZonePanel({ data, birthYear }: { data: CardioOverviewDto; birthYear: nu
           </p>
           <p className="mt-1 text-[30px] font-semibold leading-none text-coral-ink">
             {covered > 0 ? (
-              <span className="num-est" data-tip="Zones estimated from each session's average HR" data-tip-align="left">
-                <span className="tilde" aria-hidden>~</span>
+              <span className={NUM_ESTIMATE_CLASS} data-tip="Zones estimated from each session's average HR" data-tip-align="left" tabIndex={0}>
                 <AnimatedNumber value={covered} format={(n) => fmtTrim(n, 0)} />
                 <span className="ml-1.5 text-[14px] font-normal text-ink-3">min in zones</span>
               </span>
@@ -537,16 +684,40 @@ function presetSegment(p: QuickPreset, unit: DistanceUnit): SegmentDraft {
   return seg(p.segment, p.minutes, null, unit, p.zone);
 }
 
-function Builder({ initialPreset, onLogged }: { initialPreset: QuickPreset | null; onLogged?: () => void }) {
+function initialSegmentsFor(editing: CardioActivityDto | null | undefined, initialPreset: QuickPreset | null, defaultUnit: DistanceUnit): SegmentDraft[] {
+  if (editing) {
+    const minutes = editing.duration_s > 0 ? Number((editing.duration_s / 60).toFixed(2)) : null;
+    const distUnit: SegmentDraft['unit'] = editing.input_distance_unit ?? defaultUnit;
+    const distValue =
+      editing.input_distance !== null
+        ? editing.input_distance
+        : editing.distance_m !== null
+          ? Number(metersToDisplay(editing.distance_m, defaultUnit).toFixed(2))
+          : null;
+    return [seg('Main', minutes, distValue, distUnit)];
+  }
+  return [initialPreset ? presetSegment(initialPreset, defaultUnit) : seg('Main', 30, null, defaultUnit)];
+}
+
+function Builder({
+  initialPreset,
+  editingActivity,
+  onLogged,
+}: {
+  initialPreset: QuickPreset | null;
+  editingActivity?: CardioActivityDto | null;
+  onLogged?: () => void;
+}) {
   const units = useUnits();
   const toast = useToast();
-  const [type, setType] = useState<CardioActivityType>(initialPreset?.type ?? 'run');
-  const [segments, setSegments] = useState<SegmentDraft[]>(() => [initialPreset ? presetSegment(initialPreset, units.distance_unit) : seg('Main', 30, null, units.distance_unit)]);
-  const [avgHr, setAvgHr] = useState('');
-  const [maxHr, setMaxHr] = useState('');
-  const [rpe, setRpe] = useState<number | null>(null);
-  const [when, setWhen] = useState('');
-  const [note, setNote] = useState(initialPreset?.note ?? '');
+  const isEditing = Boolean(editingActivity);
+  const [type, setType] = useState<CardioActivityType>(editingActivity?.activity_type ?? initialPreset?.type ?? 'run');
+  const [segments, setSegments] = useState<SegmentDraft[]>(() => initialSegmentsFor(editingActivity, initialPreset, units.distance_unit));
+  const [avgHr, setAvgHr] = useState(editingActivity?.avg_heart_rate != null ? String(editingActivity.avg_heart_rate) : '');
+  const [maxHr, setMaxHr] = useState(editingActivity?.max_heart_rate != null ? String(editingActivity.max_heart_rate) : '');
+  const [rpe, setRpe] = useState<number | null>(editingActivity?.rpe ?? null);
+  const [when, setWhen] = useState(editingActivity?.started_at ? toDatetimeLocal(editingActivity.started_at) : '');
+  const [note, setNote] = useState(editingActivity?.notes ?? initialPreset?.note ?? '');
   const [batch, setBatch] = useState<Staged[]>([]);
   const [busy, setBusy] = useState<'one' | 'batch' | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -558,8 +729,8 @@ function Builder({ initialPreset, onLogged }: { initialPreset: QuickPreset | nul
     const duration = Math.round(pace.movingSeconds);
     if (duration < 1) return null;
     const withDistance = segments.filter((s) => s.distance !== null && s.distance > 0);
-    const units = new Set(withDistance.map((s) => s.unit));
-    const sameUnit = units.size === 1 ? withDistance[0]?.unit : undefined;
+    const distUnits = new Set(withDistance.map((s) => s.unit));
+    const sameUnit = distUnits.size === 1 ? withDistance[0]?.unit : undefined;
     const distance =
       withDistance.length === 0
         ? undefined
@@ -588,6 +759,36 @@ function Builder({ initialPreset, onLogged }: { initialPreset: QuickPreset | nul
     const mx = toNumber(maxHr);
     return hr !== null && mx !== null && mx < hr ? 'Max HR cannot be below avg HR.' : null;
   })();
+
+  const saveEdit = async () => {
+    if (!editingActivity || !input || busy !== null || hrProblem !== null) return;
+    setBusy('one');
+    setError(null);
+    try {
+      const updatePatch: CardioPatchInput = {
+        activity_type: input.activity_type,
+        duration_s: input.duration_s,
+        distance: input.distance ?? null,
+        avg_heart_rate: input.avg_heart_rate ?? null,
+        max_heart_rate: input.max_heart_rate ?? null,
+        rpe: input.rpe ?? null,
+        notes: input.notes ?? null,
+        ...(input.started_at ? { started_at: input.started_at } : {}),
+      };
+      await api.cardio.update(editingActivity.id, updatePatch);
+      notifyDataChanged();
+      toast.push({
+        title: `${ACTIVITY_LABEL[input.activity_type] ?? 'Cardio'} updated`,
+        detail: describeCardio(input),
+        tone: 'ok',
+      });
+      onLogged?.();
+    } catch (cause) {
+      setError(cause);
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const logMany = async (items: CardioInput[], key: 'one' | 'batch') => {
     setBusy(key);
@@ -641,11 +842,13 @@ function Builder({ initialPreset, onLogged }: { initialPreset: QuickPreset | nul
 
   return (
     <div className="space-y-6">
-      <QuickPresets onPick={(p) => {
-        setType(p.type);
-        setSegments([presetSegment(p, units.distance_unit)]);
-        setNote(p.note ?? '');
-      }} />
+      {!isEditing ? (
+        <QuickPresets onPick={(p) => {
+          setType(p.type);
+          setSegments([presetSegment(p, units.distance_unit)]);
+          setNote(p.note ?? '');
+        }} />
+      ) : null}
       {/* live readout strip */}
       <div className="border-y border-line py-4">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
@@ -668,16 +871,18 @@ function Builder({ initialPreset, onLogged }: { initialPreset: QuickPreset | nul
           </dl>
         </div>
         {pace.missingSegments > 0 && pace.distanceM > 0 ? (
-          <p className="mt-3 border-t border-line pt-2.5 text-[11.5px] leading-snug text-attn">
+          <p className="mt-3 border-t border-line pt-2.5 text-[12px] leading-snug text-attn">
             <span className="num">{pace.missingSegments}</span> segment{pace.missingSegments === 1 ? '' : 's'} without distance (excluded from pace).
           </p>
         ) : null}
       </div>
 
       <div className="min-w-0">
-        <div className="mb-3 flex flex-wrap items-center gap-2">
-          <AiPrefill example={units.distance_unit === 'mi' ? 'Ran 3mi in 24:30 avg hr 156' : 'Ran 5km in 24:30 avg hr 156'} onPlan={prefill} />
-        </div>
+        {!isEditing ? (
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <AiPrefill example={units.distance_unit === 'mi' ? 'Ran 3mi in 24:30 avg hr 156' : 'Ran 5km in 24:30 avg hr 156'} onPlan={prefill} />
+          </div>
+        ) : null}
 
         <div role="radiogroup" aria-label="Activity type" className="flex flex-wrap gap-1.5">
           {TYPES.map((t) => (
@@ -687,26 +892,28 @@ function Builder({ initialPreset, onLogged }: { initialPreset: QuickPreset | nul
           ))}
         </div>
 
-        <div className="mt-4">
-          <span className="label">Templates</span>
-          <div className="flex flex-wrap gap-1.5">
-            {TEMPLATES.map((t) => (
-              <button
-                key={t.name}
-                type="button"
-                className="pill tactile min-h-[44px] border-dashed"
-                title={t.blurb}
-                onClick={() => {
-                  setType(t.type);
-                  setSegments(t.build(units.distance_unit));
-                  setNote(t.note ?? '');
-                }}
-              >
-                {t.name}
-              </button>
-            ))}
+        {!isEditing ? (
+          <div className="mt-4">
+            <span className="label">Templates</span>
+            <div className="flex flex-wrap gap-1.5">
+              {TEMPLATES.map((t) => (
+                <button
+                  key={t.name}
+                  type="button"
+                  className="pill tactile min-h-[44px] border-dashed"
+                  title={t.blurb}
+                  onClick={() => {
+                    setType(t.type);
+                    setSegments(t.build(units.distance_unit));
+                    setNote(t.note ?? '');
+                  }}
+                >
+                  {t.name}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
+        ) : null}
 
         <div className="mt-4">
           <div className="mb-1.5 hidden grid-cols-[1fr_84px_84px_70px_70px_60px] gap-2 px-1 text-[10.5px] font-bold uppercase tracking-[0.1em] text-ink-3 sm:grid">
@@ -808,16 +1015,24 @@ function Builder({ initialPreset, onLogged }: { initialPreset: QuickPreset | nul
         ) : null}
 
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" className="btn btn-primary tactile flex-1 sm:flex-none" disabled={!input || busy !== null || hrProblem !== null} onClick={() => input && void logMany([input], 'one')}>
-            {busy === 'one' ? <Loader2 size={15} className="animate-spin" /> : null} Log {ACTIVITY_LABEL[type]?.toLowerCase()}
-          </button>
-          <button type="button" className="btn tactile flex-1 sm:flex-none" disabled={!input || busy !== null || hrProblem !== null} onClick={() => input && setBatch((list) => [...list, { id: uuid(), input }])}>
-            <Layers size={14} /> Add to batch
-          </button>
-          {!input ? <p className="w-full text-[11.5px] text-ink-3 sm:ml-auto sm:w-auto">Add a duration to log.</p> : null}
+          {isEditing ? (
+            <button type="button" className="btn btn-primary tactile flex-1 sm:flex-none" disabled={!input || busy !== null || hrProblem !== null} onClick={() => void saveEdit()}>
+              {busy === 'one' ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />} Save changes
+            </button>
+          ) : (
+            <>
+              <button type="button" className="btn btn-primary tactile flex-1 sm:flex-none" disabled={!input || busy !== null || hrProblem !== null} onClick={() => input && void logMany([input], 'one')}>
+                {busy === 'one' ? <Loader2 size={15} className="animate-spin" /> : null} Log {ACTIVITY_LABEL[type]?.toLowerCase()}
+              </button>
+              <button type="button" className="btn tactile flex-1 sm:flex-none" disabled={!input || busy !== null || hrProblem !== null} onClick={() => input && setBatch((list) => [...list, { id: uuid(), input }])}>
+                <Layers size={14} /> Add to batch
+              </button>
+            </>
+          )}
+          {!input ? <p className="w-full text-[12px] text-ink-3 sm:ml-auto sm:w-auto">Add a duration to continue.</p> : null}
         </div>
 
-        {batch.length > 0 ? (
+        {!isEditing && batch.length > 0 ? (
           <div className="animate-enter mt-4 border-t border-line pt-4">
             <p className="eyebrow">
               Batch · <span className="num">{batch.length}</span>
@@ -845,10 +1060,39 @@ function Builder({ initialPreset, onLogged }: { initialPreset: QuickPreset | nul
 
 // ─────────────────────────────────────────────────────────────── list
 
-function ActivityList({ data, onOpenLog, emptyArt }: { data: CardioOverviewDto; onOpenLog: () => void; emptyArt?: ReactNode }) {
+function ActivityList({
+  data,
+  onOpenLog,
+  onEdit,
+  emptyArt,
+}: {
+  data: CardioOverviewDto;
+  onOpenLog: () => void;
+  onEdit: (activity: CardioActivityDto) => void;
+  emptyArt?: ReactNode;
+}) {
   const toast = useToast();
   const units = useUnits();
   const [busy, setBusy] = useState<string | null>(null);
+  const [typeFilter, setTypeFilter] = useState<CardioActivityType | 'all'>('all');
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [confirmBulk, setConfirmBulk] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+
+  const presentTypes = useMemo(() => {
+    const counts = new Map<CardioActivityType, number>();
+    for (const a of data.activities) counts.set(a.activity_type, (counts.get(a.activity_type) ?? 0) + 1);
+    const ordered: CardioActivityType[] = [...TYPES, 'other'];
+    return ordered.filter((t) => counts.has(t)).map((t) => ({ type: t, count: counts.get(t) ?? 0 }));
+  }, [data.activities]);
+
+  const activeFilter = typeFilter === 'all' || presentTypes.some((p) => p.type === typeFilter) ? typeFilter : 'all';
+  const filtered = useMemo(
+    () => (activeFilter === 'all' ? data.activities : data.activities.filter((a) => a.activity_type === activeFilter)),
+    [data.activities, activeFilter],
+  );
+
   if (data.activities.length === 0) {
     return (
       <EmptyState
@@ -864,6 +1108,49 @@ function ActivityList({ data, onOpenLog, emptyArt }: { data: CardioOverviewDto; 
       </EmptyState>
     );
   }
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const exitSelect = () => {
+    setSelectMode(false);
+    setSelectedIds(new Set());
+    setConfirmBulk(false);
+  };
+
+  const allFilteredSelected = filtered.length > 0 && filtered.every((a) => selectedIds.has(a.id));
+
+  const toggleSelectAll = () => {
+    if (allFilteredSelected) setSelectedIds(new Set());
+    else setSelectedIds(new Set(filtered.map((a) => a.id)));
+  };
+
+  const handleBulkDelete = async () => {
+    const ids = [...selectedIds];
+    if (ids.length === 0 || bulkDeleting) return;
+    setBulkDeleting(true);
+    try {
+      const res = await api.cardio.bulkRemove(ids);
+      const count = res.count ?? ids.length;
+      notifyDataChanged();
+      toast.push({
+        title: `${count} activit${count === 1 ? 'y' : 'ies'} deleted`,
+        detail: 'Removed from your cardio log.',
+        tone: 'ok',
+      });
+      exitSelect();
+    } catch (error) {
+      toast.fail("Couldn't delete selected activities", error);
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
 
   const remove = async (a: CardioOverviewDto['activities'][number]) => {
     setBusy(a.id);
@@ -897,47 +1184,195 @@ function ActivityList({ data, onOpenLog, emptyArt }: { data: CardioOverviewDto; 
   };
 
   return (
-    <ul className="divide-y divide-line border-y border-line">
-      {data.activities.map((a) => (
-        <li key={a.id} className="flex flex-col gap-3 py-3.5 lg:flex-row lg:items-center lg:gap-4">
-          <div className="flex min-w-0 flex-1 items-center gap-3">
-            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-line bg-cobalt-soft">
-              <CardioIcon type={a.activity_type} size={21} />
-            </span>
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-[14.5px] font-semibold text-ink">
-                {ACTIVITY_LABEL[a.activity_type] ?? a.activity_type} <span className="ml-1 text-[12px] font-normal text-ink-3">{fmtDate(a.local_date)}</span>
-              </p>
-              <p className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                <ChannelBadge channel={a.source_channel === 'agent' ? 'agent' : a.source_channel === 'mcp' ? 'mcp' : 'manual'} />
-                {a.notes ? <span className="max-w-[260px] truncate text-[11.5px] text-ink-3">{a.notes}</span> : null}
-              </p>
-            </div>
-            <button type="button" className="btn btn-quiet btn-icon btn-sm shrink-0 lg:hidden" aria-label={`Remove this ${ACTIVITY_LABEL[a.activity_type] ?? 'activity'}`} disabled={busy === a.id} onClick={() => void remove(a)}>
-              {busy === a.id ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
+    <>
+      {/* Filter pills + Select mode toggle */}
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="Filter activities by type">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={activeFilter === 'all'}
+            data-on={activeFilter === 'all'}
+            data-tone="quiet"
+            className="pill num"
+            onClick={() => setTypeFilter('all')}
+          >
+            All ({data.activities.length})
+          </button>
+          {presentTypes.map(({ type, count }) => (
+            <button
+              key={type}
+              type="button"
+              role="radio"
+              aria-checked={activeFilter === type}
+              data-on={activeFilter === type}
+              data-tone="quiet"
+              className="pill num"
+              onClick={() => setTypeFilter(type)}
+            >
+              <CardioIcon type={type} size={14} active={activeFilter === type} /> {ACTIVITY_LABEL[type]} ({count})
+            </button>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          className={cx('btn btn-sm shrink-0', selectMode ? 'btn-primary' : 'btn-quiet')}
+          aria-pressed={selectMode}
+          onClick={() => (selectMode ? exitSelect() : setSelectMode(true))}
+        >
+          <CheckSquare size={14} aria-hidden /> {selectMode ? 'Done' : 'Select'}
+        </button>
+      </div>
+
+      {/* Multi-select action bar */}
+      {selectMode ? (
+        <div className="animate-enter mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface/65 px-3.5 py-2">
+          <span className="num text-[13px] font-semibold text-ink">{selectedIds.size} selected</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className="btn btn-quiet btn-sm" onClick={toggleSelectAll} disabled={filtered.length === 0}>
+              {allFilteredSelected ? 'Clear all' : 'Select all'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm border-coral bg-coral-soft text-coral-ink hover:!border-coral-ink hover:!bg-coral-soft disabled:border-line disabled:bg-surface disabled:text-ink-3"
+              disabled={selectedIds.size === 0 || bulkDeleting}
+              onClick={() => setConfirmBulk(true)}
+            >
+              <Trash2 size={13} aria-hidden /> Delete {selectedIds.size > 0 ? `${selectedIds.size} selected` : 'selected'}
             </button>
           </div>
-          <div className="grid grid-cols-3 gap-x-3 gap-y-2 sm:grid-cols-5 lg:w-[400px] lg:shrink-0">
-            <Cell label="Distance">
-              <Num value={distanceValue(a.distance_m, units)} decimals={2} unit={units.distance_unit} unknownTip="No distance recorded" />
-            </Cell>
-            <Cell label="Time">
-              <span className="num">{fmtClock(a.duration_s)}</span>
-            </Cell>
-            <Cell label="Pace">{a.avg_pace_s_per_km !== null ? <span className="num">{formatPace(a.avg_pace_s_per_km, units)}</span> : <Num value={null} unknownTip="Needs distance" />}</Cell>
-            <Cell label="Avg HR">
-              <Num value={a.avg_heart_rate} unknownTip="No HR recorded" />
-            </Cell>
-            <Cell label="Energy">
-              <Num value={energyValue(a.energy_kcal_estimate, units)} estimated unit={units.energy_unit} why="MET estimate from activity, duration and weight" unknownTip="No estimate" />
-            </Cell>
-          </div>
-          <button type="button" className={cx('btn btn-quiet btn-icon btn-sm hidden shrink-0 lg:inline-flex')} aria-label={`Remove this ${ACTIVITY_LABEL[a.activity_type] ?? 'activity'}`} disabled={busy === a.id} onClick={() => void remove(a)}>
-            {busy === a.id ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
-          </button>
-        </li>
-      ))}
-    </ul>
+        </div>
+      ) : null}
+
+      <ul className="divide-y divide-line border-y border-line">
+        {filtered.map((a) => {
+          const checked = selectedIds.has(a.id);
+          const muscles = CARDIO_MUSCLES[a.activity_type] ?? [];
+
+          return (
+            <li
+              key={a.id}
+              className={cx(
+                'flex flex-col gap-3 py-3.5 transition-colors lg:flex-row lg:items-center lg:gap-4',
+                selectMode && checked && 'rounded-xl bg-accent-soft/40 px-2.5',
+              )}
+            >
+              <div className="flex min-w-0 flex-1 items-center gap-3">
+                {selectMode ? (
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={checked}
+                    aria-label={`Select ${ACTIVITY_LABEL[a.activity_type] ?? 'activity'} on ${fmtDate(a.local_date)}`}
+                    onClick={() => toggleSelect(a.id)}
+                    className="grid h-11 w-11 shrink-0 place-items-center rounded-xl sm:h-9 sm:w-9"
+                  >
+                    <span
+                      aria-hidden
+                      className={cx(
+                        'grid h-5 w-5 place-items-center rounded-[5px] border transition-colors',
+                        checked ? 'border-accent bg-accent text-on-accent' : 'border-line-strong bg-elevated',
+                      )}
+                    >
+                      {checked ? <Check size={13} strokeWidth={2.6} /> : null}
+                    </span>
+                  </button>
+                ) : null}
+                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-line bg-cobalt-soft">
+                  <CardioIcon type={a.activity_type} size={21} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[14.5px] font-semibold text-ink">
+                    {ACTIVITY_LABEL[a.activity_type] ?? a.activity_type}{' '}
+                    <span className="ml-1 text-[12px] font-normal text-ink-3">{fmtDate(a.local_date)}</span>
+                  </p>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                    <ChannelBadge channel={a.source_channel === 'agent' ? 'agent' : a.source_channel === 'mcp' ? 'mcp' : 'manual'} />
+                    {muscles.map((m) => (
+                      <span key={m} className="chip !h-5 !px-1.5 !text-[12px] text-ink-2">
+                        {m}
+                      </span>
+                    ))}
+                    {a.notes ? <span className="max-w-[260px] truncate text-[12px] text-ink-3">{a.notes}</span> : null}
+                  </div>
+                </div>
+                {!selectMode ? (
+                  <div className="flex shrink-0 items-center gap-1 lg:hidden">
+                    <button
+                      type="button"
+                      className="btn btn-quiet btn-icon btn-sm"
+                      aria-label={`Edit this ${ACTIVITY_LABEL[a.activity_type] ?? 'activity'}`}
+                      onClick={() => onEdit(a)}
+                    >
+                      <Pencil size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-quiet btn-icon btn-sm"
+                      aria-label={`Remove this ${ACTIVITY_LABEL[a.activity_type] ?? 'activity'}`}
+                      disabled={busy === a.id}
+                      onClick={() => void remove(a)}
+                    >
+                      {busy === a.id ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="grid grid-cols-3 gap-x-3 gap-y-2 sm:grid-cols-5 lg:w-[400px] lg:shrink-0">
+                <Cell label="Distance">
+                  <Num value={distanceValue(a.distance_m, units)} decimals={2} unit={units.distance_unit} unknownTip="No distance recorded" />
+                </Cell>
+                <Cell label="Time">
+                  <span className="num">{fmtClock(a.duration_s)}</span>
+                </Cell>
+                <Cell label="Pace">{a.avg_pace_s_per_km !== null ? <span className="num">{formatPace(a.avg_pace_s_per_km, units)}</span> : <Num value={null} unknownTip="Needs distance" />}</Cell>
+                <Cell label="Avg HR">
+                  <Num value={a.avg_heart_rate} unknownTip="No HR recorded" />
+                </Cell>
+                <Cell label="Energy">
+                  <Num value={energyValue(a.energy_kcal_estimate, units)} estimated unit={units.energy_unit} why="MET estimate from activity, duration and weight" unknownTip="No estimate" />
+                </Cell>
+              </div>
+
+              {!selectMode ? (
+                <div className="hidden shrink-0 items-center gap-1 lg:flex">
+                  <button
+                    type="button"
+                    className="btn btn-quiet btn-icon btn-sm"
+                    aria-label={`Edit this ${ACTIVITY_LABEL[a.activity_type] ?? 'activity'}`}
+                    onClick={() => onEdit(a)}
+                  >
+                    <Pencil size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-quiet btn-icon btn-sm"
+                    aria-label={`Remove this ${ACTIVITY_LABEL[a.activity_type] ?? 'activity'}`}
+                    disabled={busy === a.id}
+                    onClick={() => void remove(a)}
+                  >
+                    {busy === a.id ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
+                  </button>
+                </div>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+
+      <ConfirmDialog
+        open={confirmBulk}
+        title={`Delete ${selectedIds.size} activit${selectedIds.size === 1 ? 'y' : 'ies'}?`}
+        description="The selected cardio sessions will be permanently removed from your history and weekly totals."
+        confirmLabel={`Delete ${selectedIds.size}`}
+        tone="danger"
+        busy={bulkDeleting}
+        onConfirm={handleBulkDelete}
+        onCancel={() => setConfirmBulk(false)}
+      />
+    </>
   );
 }
 

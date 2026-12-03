@@ -362,7 +362,7 @@ async function runHybrid(deps: CommandDeps, ctx: ActorContext, input: CommandInp
 }
 
 const MODE_HINTS: Record<CoachMode, string> = {
-  quick_log: 'Mode: full assistant. Be concise on routine logs, and thorough, proactive, and actionable for coaching, multi-day workout programming, nutrition/TDEE analysis, goals, daily quests, medals, and customizing Tide.',
+  quick_log: 'Mode: Auto. Automatically choose and call the right read or write tools for each request, including progress questions, meal, workout and hydration logs, program creation, quest checks and equipping Tide costumes. The user can ask in plain language. Follow all tool confirmation rules. Keep routine receipts concise and give actionable coaching grounded in tool results.',
   nutritionist: 'Mode: nutritionist. Explain macro trade-offs briefly, grounded only in tool results. Not medical advice.',
   strength: 'Mode: strength coach. Use workout tools for sets, loads and progression. Use training_program_manage to inspect or manage routines, install starter presets by ID, skip the next workout (advance) or push it later (defer with defer_days). Use workouts_query get for plan adherence.',
   analyst: 'Mode: analyst. Use progress_summary and body_metrics_trends; label estimates; no causal claims.',

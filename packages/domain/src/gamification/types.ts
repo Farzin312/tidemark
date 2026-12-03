@@ -1,4 +1,6 @@
 export type MascotStage = 'rookie' | 'steady' | 'forged' | 'vanguard' | 'titan' | 'apex';
+export const MASCOT_COSTUMES = ['training', 'streetwear', 'track_pro', 'iron_knight', 'dojo_master', 'apex_champion'] as const;
+export type MascotCostume = (typeof MASCOT_COSTUMES)[number];
 export type MascotMood = 'idle' | 'celebrating' | 'training' | 'fueling' | 'encouraging' | 'strong_bulk';
 export type TrainingStance = 'balanced' | 'lean_mass' | 'endurance' | 'consistency';
 export type MedalTier = 'locked' | 'bronze' | 'silver' | 'gold' | 'obsidian';
@@ -184,39 +186,79 @@ export const MASCOT_STAGES = [
 
 export interface MascotUnlockItem {
   id: string;
-  kind: 'kit' | 'accessory' | 'aura';
+  kind: 'costume' | 'kit' | 'accessory' | 'aura';
   value: string;
   label: string;
   required_level: number;
+  unlock_medal?: { medal_id: MedalId; min_tier: Exclude<MedalTier, 'locked'> };
+  unlock_hint: string;
   stage: MascotStage;
   description: string;
 }
 
 /** Sorted by required level, with catalog order breaking ties for the next unlock. */
 export const MASCOT_UNLOCKS: readonly MascotUnlockItem[] = [
-  { id: 'kit_cobalt', kind: 'kit', value: 'cobalt', label: 'Cobalt Kit', required_level: 1, stage: 'rookie', description: 'Tide’s cobalt training kit.' },
-  { id: 'kit_tangerine', kind: 'kit', value: 'tangerine', label: 'Tangerine Kit', required_level: 1, stage: 'rookie', description: 'Tide’s tangerine training kit.' },
-  { id: 'accessory_none', kind: 'accessory', value: 'none', label: 'No Accessory', required_level: 1, stage: 'rookie', description: 'Wear the kit on its own.' },
-  { id: 'accessory_headband', kind: 'accessory', value: 'headband', label: 'Headband', required_level: 1, stage: 'rookie', description: 'A sporty training headband.' },
-  { id: 'aura_none', kind: 'aura', value: 'none', label: 'No Aura', required_level: 1, stage: 'rookie', description: 'Show Tide without an aura.' },
-  { id: 'aura_cobalt_ring', kind: 'aura', value: 'cobalt_ring', label: 'Cobalt Ring', required_level: 1, stage: 'rookie', description: 'A cobalt ring around Tide.' },
-  { id: 'kit_obsidian', kind: 'kit', value: 'obsidian', label: 'Obsidian Kit', required_level: 3, stage: 'steady', description: 'A dark training kit.' },
-  { id: 'accessory_wristbands', kind: 'accessory', value: 'wristbands', label: 'Wristbands', required_level: 3, stage: 'steady', description: 'A pair of training wristbands.' },
-  { id: 'aura_tangerine_burst', kind: 'aura', value: 'tangerine_burst', label: 'Tangerine Burst', required_level: 3, stage: 'steady', description: 'A burst of tangerine around Tide.' },
-  { id: 'kit_gold', kind: 'kit', value: 'gold', label: 'Gold Kit', required_level: 8, stage: 'forged', description: 'A gold training kit.' },
-  { id: 'accessory_shades', kind: 'accessory', value: 'shades', label: 'Shades', required_level: 8, stage: 'forged', description: 'A pair of sporty shades.' },
-  { id: 'aura_gold_halo', kind: 'aura', value: 'gold_halo', label: 'Gold Halo', required_level: 8, stage: 'forged', description: 'A gold halo around Tide.' },
-  { id: 'kit_platinum', kind: 'kit', value: 'platinum', label: 'Platinum Kit', required_level: 16, stage: 'vanguard', description: 'A platinum training kit.' },
-  { id: 'accessory_laurel', kind: 'accessory', value: 'laurel', label: 'Laurel', required_level: 16, stage: 'vanguard', description: 'A laurel wreath for Tide.' },
-  { id: 'aura_apex_stars', kind: 'aura', value: 'apex_stars', label: 'Apex Stars', required_level: 16, stage: 'vanguard', description: 'A cluster of stars around Tide.' },
-  { id: 'kit_crimson', kind: 'kit', value: 'crimson', label: 'Crimson Kit', required_level: 32, stage: 'titan', description: 'A crimson training kit.' },
-  { id: 'accessory_crown', kind: 'accessory', value: 'crown', label: 'Crown', required_level: 32, stage: 'titan', description: 'A crown for Tide.' },
+  { id: 'costume_training', kind: 'costume', value: 'training', label: 'Starter Kit', required_level: 1, stage: 'rookie', unlock_hint: 'Starter outfit', description: 'Tide’s signature athletic training gear.' },
+  { id: 'kit_cobalt', kind: 'kit', value: 'cobalt', label: 'Cobalt Kit', required_level: 1, stage: 'rookie', unlock_hint: 'Level 1', description: 'Tide’s cobalt training kit.' },
+  { id: 'kit_tangerine', kind: 'kit', value: 'tangerine', label: 'Tangerine Kit', required_level: 1, stage: 'rookie', unlock_hint: 'Level 1', description: 'Tide’s tangerine training kit.' },
+  { id: 'accessory_none', kind: 'accessory', value: 'none', label: 'No Accessory', required_level: 1, stage: 'rookie', unlock_hint: 'Level 1', description: 'Wear the kit on its own.' },
+  { id: 'accessory_headband', kind: 'accessory', value: 'headband', label: 'Headband', required_level: 1, stage: 'rookie', unlock_hint: 'Level 1', description: 'A sporty training headband.' },
+  { id: 'aura_none', kind: 'aura', value: 'none', label: 'No Aura', required_level: 1, stage: 'rookie', unlock_hint: 'Level 1', description: 'Show Tide without an aura.' },
+  { id: 'aura_cobalt_ring', kind: 'aura', value: 'cobalt_ring', label: 'Cobalt Ring', required_level: 1, stage: 'rookie', unlock_hint: 'Level 1', description: 'A cobalt ring around Tide.' },
+  {
+    id: 'kit_obsidian', kind: 'kit', value: 'obsidian', label: 'Obsidian Kit', required_level: 3, stage: 'steady',
+    unlock_medal: { medal_id: 'fuel_architect', min_tier: 'bronze' }, unlock_hint: 'Level 3 or Bronze Fuel Architect', description: 'A dark training kit.',
+  },
+  { id: 'accessory_wristbands', kind: 'accessory', value: 'wristbands', label: 'Wristbands', required_level: 3, stage: 'steady', unlock_hint: 'Level 3', description: 'A pair of training wristbands.' },
+  { id: 'aura_tangerine_burst', kind: 'aura', value: 'tangerine_burst', label: 'Tangerine Burst', required_level: 3, stage: 'steady', unlock_hint: 'Level 3', description: 'A burst of tangerine around Tide.' },
+  {
+    id: 'costume_streetwear', kind: 'costume', value: 'streetwear', label: 'Street Runner', required_level: 3, stage: 'steady',
+    unlock_medal: { medal_id: 'tide_rising', min_tier: 'bronze' }, unlock_hint: 'Lv 3 or Bronze Tide Rising', description: 'Cobalt & tangerine zip hoodie with dark runners and sporty shades.',
+  },
+  {
+    id: 'costume_track_pro', kind: 'costume', value: 'track_pro', label: 'Track Sprinter', required_level: 6, stage: 'steady',
+    unlock_medal: { medal_id: 'cardio_engine', min_tier: 'bronze' }, unlock_hint: 'Lv 6 or Bronze Cardio Engine', description: 'Aero sprint kit with speed stripes and headband.',
+  },
+  {
+    id: 'kit_gold', kind: 'kit', value: 'gold', label: 'Gold Kit', required_level: 8, stage: 'forged',
+    unlock_medal: { medal_id: 'pr_breaker', min_tier: 'silver' }, unlock_hint: 'Level 8 or Silver PR Breaker', description: 'A gold training kit.',
+  },
+  {
+    id: 'accessory_shades', kind: 'accessory', value: 'shades', label: 'Shades', required_level: 8, stage: 'forged',
+    unlock_medal: { medal_id: 'all_rounder', min_tier: 'bronze' }, unlock_hint: 'Level 8 or Bronze All Rounder', description: 'A pair of sporty shades.',
+  },
+  { id: 'aura_gold_halo', kind: 'aura', value: 'gold_halo', label: 'Gold Halo', required_level: 8, stage: 'forged', unlock_hint: 'Level 8', description: 'A gold halo around Tide.' },
+  {
+    id: 'costume_iron_knight', kind: 'costume', value: 'iron_knight', label: 'Iron Vanguard', required_level: 10, stage: 'forged',
+    unlock_medal: { medal_id: 'first_iron', min_tier: 'silver' }, unlock_hint: 'Lv 10 or Silver First Iron', description: 'Armored Cobalt & Silver shoulder pauldrons and gauntlets.',
+  },
+  {
+    id: 'costume_dojo_master', kind: 'costume', value: 'dojo_master', label: 'Dojo Sensei', required_level: 15, stage: 'forged',
+    unlock_medal: { medal_id: 'perfect_week', min_tier: 'silver' }, unlock_hint: 'Lv 15 or Silver Perfect Week', description: 'White & Cobalt martial arts gi with gold-tangerine belt.',
+  },
+  {
+    id: 'kit_platinum', kind: 'kit', value: 'platinum', label: 'Platinum Kit', required_level: 16, stage: 'vanguard',
+    unlock_medal: { medal_id: 'ring_closer', min_tier: 'gold' }, unlock_hint: 'Level 16 or Gold Ring Closer', description: 'A platinum training kit.',
+  },
+  { id: 'accessory_laurel', kind: 'accessory', value: 'laurel', label: 'Laurel', required_level: 16, stage: 'vanguard', unlock_hint: 'Level 16', description: 'A laurel wreath for Tide.' },
+  { id: 'aura_apex_stars', kind: 'aura', value: 'apex_stars', label: 'Apex Stars', required_level: 16, stage: 'vanguard', unlock_hint: 'Level 16', description: 'A cluster of stars around Tide.' },
+  {
+    id: 'costume_apex_champion', kind: 'costume', value: 'apex_champion', label: 'Apex Legend', required_level: 25, stage: 'vanguard',
+    unlock_medal: { medal_id: 'monthly_champion', min_tier: 'gold' }, unlock_hint: 'Lv 25 or Gold Monthly Champion', description: 'Royal Cobalt & Gold champion jacket, cape, and laurel crown.',
+  },
+  {
+    id: 'kit_crimson', kind: 'kit', value: 'crimson', label: 'Crimson Kit', required_level: 32, stage: 'titan',
+    unlock_medal: { medal_id: 'tonnage_titan', min_tier: 'obsidian' }, unlock_hint: 'Level 32 or Obsidian Tonnage Titan', description: 'A crimson training kit.',
+  },
+  { id: 'accessory_crown', kind: 'accessory', value: 'crown', label: 'Crown', required_level: 32, stage: 'titan', unlock_hint: 'Level 32', description: 'A crown for Tide.' },
 ];
 
 export interface MascotUnlocksSummary {
   unlocked_count: number;
   total_count: number;
   next_unlock: MascotUnlockItem | null;
+  unlocked_ids: readonly string[];
+  earned_titles: readonly string[];
 }
 
 export const DAILY_COMBO_MIN_QUESTS = 3;

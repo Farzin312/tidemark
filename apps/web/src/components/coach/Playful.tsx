@@ -42,10 +42,22 @@ const MOVES: Move[] = [
   { name: 'Farmer carry (metres)', reps: 40, hits: ['back', 'core'], zone: 'full' },
 ];
 
-function pickMoves(focus: Exclude<Focus, 'auto'>, least: string[], shuffle: number): Move[] {
+const MUSCLE_ALIAS: Readonly<Record<string, string>> = { abs: 'core', shoulder: 'shoulders' };
+
+function focusFromSeed(seed: string): { zone: Focus; muscle?: string } {
+  const name = seed.trim().toLowerCase().replace(/[-_]/g, ' ');
+  if (/^full body$/.test(name)) return { zone: 'full' };
+  if (/^(?:upper body|arms?)$/.test(name)) return { zone: 'upper' };
+  if (/^(?:lower body|legs?)$/.test(name)) return { zone: 'lower' };
+  const muscle = MUSCLE_ALIAS[name] ?? name;
+  const move = MOVES.find((item) => item.zone !== 'full' && item.hits.includes(muscle));
+  return move ? { zone: move.zone, muscle } : { zone: 'auto' };
+}
+
+function pickMoves(focus: Exclude<Focus, 'auto'>, priority: string[], shuffle: number): Move[] {
   const pool = focus === 'full' ? MOVES : [...MOVES.filter((m) => m.zone === focus), ...MOVES.filter((m) => m.zone === 'full')];
-  // Under-trained groups first; the shuffle counter rotates ties so "Shuffle" gives a different but repeatable set.
-  const scored = pool.map((m, i) => ({ m, score: m.hits.reduce((n, h) => n + (least.includes(h) ? 2 : 0), 0), order: (i + shuffle * 3) % pool.length }));
+  // Focus muscles first; the shuffle counter rotates ties so "Shuffle" gives a different but repeatable set.
+  const scored = pool.map((m, i) => ({ m, score: m.hits.reduce((n, h) => n + (priority.includes(h) ? 2 : 0), 0), order: (i + shuffle * 3) % pool.length }));
   scored.sort((a, b) => b.score - a.score || a.order - b.order);
   return scored.slice(0, 4).map((s) => s.m);
 }
@@ -58,7 +70,8 @@ export function Finisher({ seed }: { seed: string }) {
   const seedMinutes = Number(/\d+/.exec(seed)?.[0] ?? 20);
   const [minutes, setMinutes] = useState<'10' | '15' | '20'>(seedMinutes <= 10 ? '10' : seedMinutes <= 15 ? '15' : '20');
   const [style, setStyle] = useState<Style>('emom');
-  const [focus, setFocus] = useState<Focus>('auto');
+  const seedFocus = focusFromSeed(seed);
+  const [focus, setFocus] = useState<Focus>(seedFocus.zone);
   const [shuffle, setShuffle] = useState(0);
 
   const weekly = overview.data?.weekly_sets_by_muscle ?? null;
@@ -77,7 +90,8 @@ export function Finisher({ seed }: { seed: string }) {
         ? 'core'
         : 'full';
   const zone = focus === 'auto' ? autoZone : focus;
-  const moves = pickMoves(zone, focus === 'auto' ? least : [], shuffle);
+  const priority = focus === 'auto' ? least : focus === seedFocus.zone && seedFocus.muscle ? [seedFocus.muscle] : [];
+  const moves = pickMoves(zone, priority, shuffle);
   const total = Number(minutes);
   const rounds = style === 'emom' ? Math.floor(total / moves.length) : style === 'intervals' ? Math.floor((total * 60) / 60 / moves.length) : null;
 

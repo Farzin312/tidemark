@@ -16,7 +16,7 @@ import { toNum } from '../util/num';
 import { isValidTimezone } from '../util/time';
 import { deleteCardio, restoreCardio } from './cardio';
 import { COACH_PROFILE_PREFS } from './coach-profile';
-import { lockMascotPreferences, prepareMascotPreference } from './gamification';
+import { lockMascotPreferences, MASCOT_PREFERENCE_DEFAULTS, prepareMascotPreference } from './gamification';
 import { decideGoal } from './goals';
 import { HydrationTargetInput } from './hydration';
 import { undoMeal } from './nutrition';
@@ -271,6 +271,7 @@ export async function executeUndo(tx: UserTx, ctx: ActorContext, now: Date, req:
       const dot = a.key.indexOf('.');
       const namespace = a.key.slice(0, dot);
       const key = a.key.slice(dot + 1);
+      if (dot <= 0 || isInternalPref(namespace, key)) throw Errors.forbidden(`Preference '${a.key}' is managed by the server`);
       if (a.value === null || a.value === undefined) {
         if (isMascotPreferenceKey(a.key)) await lockMascotPreferences(tx);
         await tx.query(`DELETE FROM preferences WHERE user_id = $1 AND namespace = $2 AND key = $3`, [tx.userId, namespace, key]);
@@ -424,6 +425,15 @@ const KNOWN_PREFS: Record<string, z.ZodType> = {
   'training.rest_timer_s': z.number().int().min(0).max(900),
   'training.rest_timer_default_s': z.number().int().min(15).max(600),
   'notifications.daily_digest': z.boolean(),
+  /** Owner opt-in: linked household profiles may use (never see or edit) the owner's own model connections. */
+  'household.share_models': z.boolean(),
+  /** Opt-in live voice call mode (BYOM). */
+  'voice.call_enabled': z.boolean(),
+  'voice.tts_mode': z.enum(['off', 'browser', 'provider']),
+  'voice.auto_listen': z.boolean(),
+  'voice.voice_name': z.string().trim().min(1).max(64),
+  /** Reuse an OpenAI (`api.openai.com`) chat connection's key for Whisper STT / `gpt-4o-mini-tts` when no dedicated audio model exists. */
+  'voice.reuse_openai_audio': z.boolean(),
 };
 
 const ProfilePatch = z.object({
@@ -478,7 +488,14 @@ export type SettingsPatchInput = z.infer<typeof SettingsPatchInput>;
 
 /** Server-managed namespaces/keys that the settings endpoint neither lists nor accepts. */
 function isInternalPref(namespace: string, key: string): boolean {
-  return (namespace === 'hydration' && (key.startsWith('log.') || key.startsWith('day_'))) || namespace === 'system' || namespace === 'internal';
+  return (
+    (namespace === 'hydration' && (key.startsWith('log.') || key.startsWith('day_'))) ||
+    namespace === 'system' ||
+    namespace === 'internal' ||
+    // Household link halves are written only by AuthService (create / unlink); a user-writable link would let anyone
+    // claim (or forge) membership of a household.
+    (namespace === 'household' && key !== 'share_models')
+  );
 }
 
 export async function getSettings(tx: UserTx, config: AppConfig): Promise<SettingsDto> {
@@ -487,7 +504,7 @@ export async function getSettings(tx: UserTx, config: AppConfig): Promise<Settin
   if (!user || !profile) throw Errors.unauthenticated();
   const prefs = await identityRepo.listPreferences(tx);
   const consents = await identityRepo.currentConsents(tx);
-  const preferences: Record<string, unknown> = {};
+  const preferences: Record<string, unknown> = { ...MASCOT_PREFERENCE_DEFAULTS };
   for (const p of prefs) if (!isInternalPref(p.namespace, p.key)) preferences[`${p.namespace}.${p.key}`] = p.value_json;
   return {
     account: {

@@ -8,6 +8,7 @@ import { api, notifyDataChanged } from '../../../lib/client/api';
 import { useDayRoute } from '../../../lib/client/calendar';
 import { addDays, fmt, fmtDate, SLOT_LABEL, slotForHour } from '../../../lib/client/format';
 import { useApi } from '../../../lib/client/hooks';
+import { humanizeWarning } from '../../../lib/client/humanize';
 import { mealsFromEntries } from '../../../lib/client/repeat';
 import { playSound } from '../../../lib/client/sound';
 import { energyValue, useSharedSettings, useUnits } from '../../../lib/client/units';
@@ -25,7 +26,7 @@ import { HydrationBar } from '../../../components/today/FuelDial';
 import { IconFuelFlame, IconNutritionist, MealSlotIcon } from '../../../components/ui/CadenceIcons';
 import { celebrateOnce } from '../../../components/ui/Celebrate';
 import { Num, TotalNum, totalsState, type CoreCode } from '../../../components/ui/Num';
-import { cx, EmptyState, LoadError, Meter, PageHeader, SectionHead, Segmented, Skeleton, SkeletonRows, ViewTabs } from '../../../components/ui/kit';
+import { cx, EmptyState, LoadError, Meter, NoticeBanner, PageHeader, SectionHead, Segmented, Skeleton, SkeletonRows, ViewTabs } from '../../../components/ui/kit';
 import { useToast } from '../../../components/ui/Toast';
 
 const SLOT_ORDER = ['breakfast', 'lunch', 'dinner', 'snack', 'pre_workout', 'post_workout', 'other'] as const;
@@ -99,7 +100,7 @@ export default function NutritionPage() {
   const day = useApi(date ? `nutrition:${date}` : null, (s) => api.nutrition.day(date ?? '', s));
   const hydration = useApi(date ? `hydration:${date}` : null, (s) => api.hydration.get(date ?? '', s));
   const view = day.data && day.data.date === date ? day.data : null;
-  // "Repeat yesterday" is offered on today only, and only as an explicit tap — never auto-logged.
+  // Show "Repeat yesterday" on today and wait for the user to tap it.
   const yesterdayDate = date && today && date === today ? addDays(today, -1) : null;
   const yesterday = useApi(yesterdayDate ? `nutrition:${yesterdayDate}` : null, (s) => api.nutrition.day(yesterdayDate ?? '', s));
   // Shortcuts, fetched once here so every MealCard can offer "update the shortcut's default" without its own request.
@@ -250,7 +251,7 @@ export default function NutritionPage() {
 
       {tab === 'log' ? (
         <div role="tabpanel" aria-label="Diary" className="animate-enter space-y-6 pb-4 pt-5">
-          {/* ── Frameless Fuel & Macro Horizon (open on canvas — zero card-in-card nesting) */}
+          {/* Fuel and macro summary */}
           <section aria-label="Fuel and macros">
             {day.error && !view ? (
               <LoadError error={day.error} what="this day's diary" onRetry={day.reload} />
@@ -366,13 +367,13 @@ export default function NutritionPage() {
                 </dl>
 
                 {view && view.warnings.length > 0 ? (
-                  <ul className="mt-4 flex flex-wrap gap-1.5 border-t border-line pt-3">
-                    {view.warnings.map((w, i) => (
-                      <li key={i} className="chip chip-attn !h-auto !whitespace-normal !py-1" data-tip={w.code} data-tip-align="left">
-                        {w.message}
-                      </li>
+                  <div className="mt-4 space-y-2">
+                    {view.warnings.map((w) => (
+                      <NoticeBanner key={`${date}:${w.code}:${w.message}`} tone="attn" dismissible>
+                        {humanizeWarning(w)}
+                      </NoticeBanner>
                     ))}
-                  </ul>
+                  </div>
                 ) : null}
               </div>
             )}
@@ -491,7 +492,7 @@ export default function NutritionPage() {
 
                   {filled.length === 0 ? (
                     <EmptyState
-                      art={mascotOn ? <TideMascot stage="steady" mood="fueling" size={92} ariaLabel="Tide, your training companion, fueling up" /> : undefined}
+                      art={mascotOn ? <TideMascot stage="steady" pose="fueling" size={92} ariaLabel="Tide, your training companion, fueling up" /> : undefined}
                       title={`Nothing logged ${date === today ? 'yet' : 'on this day'}`}
                       action={
                         <button type="button" className="btn btn-primary min-h-[44px] sm:min-h-[36px]" onClick={() => setAdding(nowSlot)}>
@@ -505,7 +506,7 @@ export default function NutritionPage() {
                 </>
               ) : day.error ? (
                 <EmptyState
-                  art={mascotOn ? <TideMascot stage="steady" mood="fueling" size={92} ariaLabel="Tide, your training companion, fueling up" /> : undefined}
+                  art={mascotOn ? <TideMascot stage="steady" pose="fueling" size={92} ariaLabel="Tide, your training companion, fueling up" /> : undefined}
                   title="Diary unavailable"
                   action={
                     <button type="button" className="btn btn-sm min-h-[44px] sm:min-h-[32px]" onClick={day.reload}>

@@ -2,7 +2,9 @@
 
 import { DAILY_COMBO_MIN_QUESTS, MASCOT_STAGES, MASCOT_UNLOCKS, XP_AWARDS } from '@cadence/domain';
 import { Award, CalendarDays, Check, Diamond, LockKeyhole, Repeat2, Sparkles } from 'lucide-react';
-import { useState } from 'react';
+import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
+import { useId, useState } from 'react';
 import type { GamificationSummaryDto, MascotStateDto, MedalProgressDto, MonthlyChallengeDto } from '../../lib/client/api';
 import { playSound } from '../../lib/client/sound';
 import { parseLocalDate } from '../../lib/client/format';
@@ -11,19 +13,19 @@ import { TideMascot, type TideMascotProps } from '../mascot/TideMascot';
 import { cx, EmptyState, Meter, SectionHead, Sheet, Skeleton } from '../ui/kit';
 import { CompanionStudio } from './CompanionStudio';
 import { MedalArt } from './MedalArt';
-import { MONTHLY_TITLES } from './TideCompanionCard';
+import { MONTHLY_TITLES, QUEST_ACTIONS } from './TideCompanionCard';
 
 const CATEGORIES = ['all', 'strength', 'nutrition', 'consistency', 'mastery'] as const;
 type Category = typeof CATEGORIES[number];
 type Tier = MonthlyChallengeDto['tier'] | MedalProgressDto['tier'];
 const STAGE_APPEARANCE = {
-  rookie: { mood: 'idle', kit: 'cobalt', accessory: 'none', aura: 'none' },
-  steady: { mood: 'fueling', kit: 'obsidian', accessory: 'wristbands', aura: 'tangerine_burst' },
-  forged: { mood: 'training', kit: 'gold', accessory: 'shades', aura: 'gold_halo' },
-  vanguard: { mood: 'encouraging', kit: 'platinum', accessory: 'laurel', aura: 'apex_stars' },
-  titan: { mood: 'strong_bulk', kit: 'crimson', accessory: 'crown', aura: 'gold_halo' },
-  apex: { mood: 'celebrating', kit: 'gold', accessory: 'crown', aura: 'apex_stars' },
-} satisfies Record<MascotStateDto['stage'], Required<Pick<TideMascotProps, 'mood' | 'kit' | 'accessory' | 'aura'>>>;
+  rookie: { costume: 'training', pose: 'standing', kit: 'cobalt' },
+  steady: { costume: 'streetwear', pose: 'standing', kit: 'cobalt' },
+  forged: { costume: 'iron_knight', pose: 'standing', kit: 'cobalt' },
+  vanguard: { costume: 'dojo_master', pose: 'standing', kit: 'cobalt' },
+  titan: { costume: 'training', pose: 'flex', kit: 'crimson' },
+  apex: { costume: 'apex_champion', pose: 'standing', kit: 'cobalt' },
+} satisfies Record<MascotStateDto['stage'], Required<Pick<TideMascotProps, 'costume' | 'pose' | 'kit'>>>;
 const TIER_FILL: Record<Tier, string> = {
   locked: 'bg-sunken text-ink-2', bronze: 'bg-coral-soft text-coral-ink', silver: 'bg-sunken text-ink',
   gold: 'border border-gold/30 bg-gold-soft text-gold-ink', platinum: 'bg-accent-soft text-accent-ink', obsidian: 'bg-[#131828] text-[#FBBF24]',
@@ -64,11 +66,11 @@ function EvolutionRoadmap({ mascot, level }: { mascot: MascotStateDto; level: nu
         <>Reach <span className="font-semibold capitalize text-ink">{mascot.next_stage}</span> in {mascot.levels_to_next_stage} more {mascot.levels_to_next_stage === 1 ? 'level' : 'levels'}.</>
       ) : 'All six stages unlocked.'} />
       <ol className="relative grid gap-2 before:absolute before:inset-y-5 before:left-5 before:w-0.5 before:bg-accent @min-[46rem]/awards:grid-cols-6 @min-[46rem]/awards:before:inset-x-[8%] @min-[46rem]/awards:before:top-5 @min-[46rem]/awards:before:h-0.5 @min-[46rem]/awards:before:w-auto">
-        {MASCOT_STAGES.map(({ stage, min_level, rank_title }) => {
+        {MASCOT_STAGES.map(({ stage, min_level }) => {
           const current = stage === mascot.stage;
           const earned = level >= min_level;
           const Icon = current ? Sparkles : earned ? Check : LockKeyhole;
-          const rewards = MASCOT_UNLOCKS.filter((item) => item.stage === stage && item.value !== 'none');
+          const costume = MASCOT_UNLOCKS.find((item) => item.kind === 'costume' && item.value === STAGE_APPEARANCE[stage].costume);
           return (
             <li key={stage} aria-current={current ? 'step' : undefined}
               className="relative grid min-w-0 grid-cols-[2.5rem_1fr] items-center gap-2 @min-[46rem]/awards:flex @min-[46rem]/awards:flex-col">
@@ -78,11 +80,11 @@ function EvolutionRoadmap({ mascot, level }: { mascot: MascotStateDto; level: nu
               </span>
               <div className={cx('grid h-full w-full min-w-0 grid-cols-[auto_1fr] items-center gap-x-3 rounded-xl border p-2 @min-[46rem]/awards:flex @min-[46rem]/awards:flex-col @min-[46rem]/awards:text-center',
                 current ? 'border-accent bg-accent-soft' : 'border-accent/25 bg-elevated')}>
-                <TideMascot stage={stage} {...STAGE_APPEARANCE[stage]} size={64} animated={current} ariaLabel={`Tide at the ${stage} stage`} />
+                <TideMascot stage={stage} {...STAGE_APPEARANCE[stage]} accessory="none" aura="none" size={64} animated={current} ariaLabel={`Tide at the ${stage} stage`} />
                 <div>
                   <p className="text-sm font-semibold capitalize">{stage}</p>
                   <p className="num text-xs font-semibold text-accent-ink">Lv {min_level}</p>
-                  <p className="mt-1 text-xs leading-snug text-ink-2">{rewards.length ? rewards.map((item) => item.label).join(' · ') : rank_title + ' rank'}</p>
+                  <p className="mt-1 text-xs leading-snug text-ink-2">{stage === 'titan' ? 'Crimson Kit' : costume?.label}</p>
                 </div>
               </div>
             </li>
@@ -101,7 +103,7 @@ function DailyQuests({ summary }: { summary: GamificationSummaryDto }) {
     <div className="mb-4 rounded-xl border border-gold/35 bg-gold-soft px-3 py-2.5">
       <div className="mb-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm">
         <h3 className="font-semibold">Daily Combo Bonus</h3>
-        <span className="num text-xs">{Math.min(completed, DAILY_COMBO_MIN_QUESTS)} / {DAILY_COMBO_MIN_QUESTS} quests for +{XP_AWARDS.daily_quests} XP{summary.daily_combo_completed && ' · Earned'}</span>
+        <span className="num text-xs">{Math.min(completed, DAILY_COMBO_MIN_QUESTS)} / {DAILY_COMBO_MIN_QUESTS} quests for +{XP_AWARDS.daily_quests} XP × {summary.streak_multiplier}{summary.daily_combo_completed && ' · Earned'}</span>
       </div>
       <Meter label="Daily Combo Bonus" value={completed} max={DAILY_COMBO_MIN_QUESTS} tone="gold" height={6} />
     </div>
@@ -114,13 +116,14 @@ function DailyQuests({ summary }: { summary: GamificationSummaryDto }) {
         return <li key={quest.id} className="grid grid-rows-[auto_1fr_auto_auto] gap-2 rounded-xl border border-line bg-elevated p-3">
           <div className="flex items-start justify-between gap-1">
             <h3 className="text-sm font-semibold">{quest.title}</h3>
-            {quest.completed && <Check size={16} className="shrink-0 text-accent-ink" role="img" aria-label="Completed" />}
+            {quest.completed && <span className="tide-quest-sparkle inline-flex shrink-0 items-center rounded-md bg-accent-soft px-1 py-0.5 text-accent-ink" aria-label="Completed"><Check size={14} /><Sparkles size={12} className="text-gold-ink" /></span>}
           </div>
           <p className="text-xs text-ink-2">{quest.description}</p>
           <div className="num flex flex-wrap items-center justify-between gap-1 text-xs">
             {quest.target > 0 ? score : 'Set target'}<span className="font-semibold text-gold-ink">+{quest.xp_reward} XP</span>
           </div>
           <Meter label={quest.title} value={progress} max={quest.target} height={5} />
+          {!quest.completed && <Link className="text-xs font-semibold text-accent-ink hover:underline" href={QUEST_ACTIONS[quest.id].href}>{QUEST_ACTIONS[quest.id].label} →</Link>}
         </li>;
       })}
     </ul>
@@ -230,19 +233,48 @@ export function AchievementsHub({ summary }: { summary: GamificationSummaryDto }
   const visible = medals.filter((medal) => category === 'all' || medal.category === category);
   const unlocked = medals.filter((medal) => medal.tier !== 'locked').length;
   const month = challenges[0]?.month ?? summary.as_of_date.slice(0, 7);
+  const sections = [
+    { id: 'quests', label: 'Quests & Path', count: `${summary.daily_quests.filter((q) => q.completed).length}/${summary.daily_quests.length}` },
+    { id: 'wardrobe', label: 'Wardrobe', count: `${summary.unlocks.unlocked_count}/${summary.unlocks.total_count}` },
+    { id: 'monthly', label: 'Monthly Challenges', count: challenges.length },
+    { id: 'trophies', label: 'Trophy Cabinet', count: `${unlocked}/${medals.length}` },
+  ] as const;
+  const requested = useSearchParams().get('section');
+  const section = sections.find(({ id }) => id === requested)?.id ?? 'quests';
+  const groupId = useId();
+  function selectSection(id: string) {
+    const url = new URL(window.location.href);
+    url.searchParams.set('section', id);
+    window.history.replaceState(null, '', url);
+  }
   return (
     <div className="@container/awards min-w-0 space-y-3">
-      <EvolutionRoadmap mascot={mascot} level={level.level} />
-      <CompanionStudio level={level} stage={mascot.stage} unlocks={summary.unlocks} />
-      <DailyQuests summary={summary} />
-      <section className="band" aria-label="Repeatable monthly challenges">
+      <div role="tablist" aria-label="Award sections" className="flex flex-wrap gap-1.5">
+        {sections.map(({ id, label, count }, index) => <button key={id} id={`${groupId}-${id}`} type="button" role="tab"
+          aria-selected={section === id} aria-controls={`${groupId}-panel`} tabIndex={section === id ? 0 : -1}
+          className="pill tactile gap-2" data-tone="accent" data-on={section === id} onClick={() => selectSection(id)}
+          onKeyDown={(event) => {
+            const target = { ArrowLeft: (index + 3) % 4, ArrowRight: (index + 1) % 4, Home: 0, End: 3 }[event.key];
+            if (target === undefined) return;
+            event.preventDefault();
+            const next = sections[target]!.id;
+            document.getElementById(`${groupId}-${next}`)?.focus();
+            selectSection(next);
+          }}>
+          {label}<span className="num rounded bg-sunken px-1.5 text-xs text-ink-2">{count}</span>
+        </button>)}
+      </div>
+      <div role="tabpanel" id={`${groupId}-panel`} aria-labelledby={`${groupId}-${section}`} tabIndex={0}>
+      {section === 'quests' && <><DailyQuests summary={summary} /><EvolutionRoadmap mascot={mascot} level={level.level} /></>}
+      {section === 'wardrobe' && <CompanionStudio level={level} stage={mascot.stage} unlocks={summary.unlocks} />}
+      {section === 'monthly' && <section className="band" aria-label="Repeatable monthly challenges">
         <SectionHead title="Monthly Challenges" aside={<span className="num flex items-center gap-1.5 text-xs text-ink-2"><CalendarDays size={14} aria-hidden /><time dateTime={month}>{MONTH_LABEL.format(parseLocalDate(month))}</time></span>}
           sub="Earn each medal again when a new month begins." />
         <div className="grid grid-cols-2 gap-2.5 @min-[56rem]/awards:grid-cols-4">
           {challenges.map((challenge) => <MonthlyChallenge key={challenge.id} challenge={challenge} />)}
         </div>
-      </section>
-      <section className="band" aria-label="Trophy Cabinet">
+      </section>}
+      {section === 'trophies' && <section className="band" aria-label="Trophy Cabinet">
         <SectionHead title="Trophy Cabinet" aside={<span className="num flex items-center gap-1.5 text-xs text-ink-2"><Award size={15} aria-hidden />{unlocked}/{medals.length} unlocked</span>} />
         <div role="group" aria-label="Filter medals by category" className="no-scrollbar mb-4 flex gap-1.5 overflow-x-auto pb-1 sm:flex-wrap">
           {CATEGORIES.map((option) => <button key={option} type="button" aria-pressed={category === option}
@@ -255,8 +287,9 @@ export function AchievementsHub({ summary }: { summary: GamificationSummaryDto }
             {visible.map((medal) => <MedalTile key={medal.id} medal={medal} onSelect={() => setSelectedId(medal.id)} />)}
           </div>
         ) : <EmptyState title="No medals in this category" />}
-      </section>
-      <Sheet open={Boolean(selected)} onClose={() => setSelectedId(null)} title={selected ? medalTitle(selected.id) : 'Medal'} eyebrow="Trophy Cabinet" side="center" width={430}>
+      </section>}
+      </div>
+      <Sheet open={section === 'trophies' && Boolean(selected)} onClose={() => setSelectedId(null)} title={selected ? medalTitle(selected.id) : 'Medal'} eyebrow="Trophy Cabinet" side="center" width={430}>
         {selected && <MedalDetails medal={selected} />}
       </Sheet>
     </div>

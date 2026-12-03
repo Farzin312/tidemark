@@ -25,6 +25,7 @@ import { AccountSecurity, InstallPanel, InvitesPanel, MembersPanel, Row } from '
 import { ACTIVITY_LEVELS, cmToFtIn, ftInToCm } from '../../../components/settings/coach-profile';
 import { CoachProfilePanel, Pills, RerunOnboarding } from '../../../components/settings/CoachProfile';
 import { AiPermissionsPanel, McpConnect, McpPanel, ModelsPanel, Switch } from '../../../components/settings/Connections';
+import { HouseholdProfilesPanel, VoicePanel } from '../../../components/settings/HouseholdVoicePanels';
 import { ExportPanel, OutboxInspector } from '../../../components/settings/DataPanels';
 import { TideAvatar } from '../../../components/mascot/TideMascot';
 import { useSession } from '../../../components/shell/ShellFrame';
@@ -67,6 +68,8 @@ const LEGACY_ANCHORS: Record<string, { category: Category; anchor?: string }> = 
   training: { category: 'appearance', anchor: 'training-defaults' },
   'coaching-context': { category: 'coach', anchor: 'coaching-context' },
   'coach-preferences': { category: 'coach', anchor: 'coach-preferences' },
+  household: { category: 'account', anchor: 'household' },
+  voice: { category: 'models', anchor: 'voice' },
   permissions: { category: 'models', anchor: 'permissions' },
   mcp: { category: 'apps', anchor: 'mcp' },
   clients: { category: 'apps', anchor: 'clients' },
@@ -310,6 +313,7 @@ export default function SettingsPage() {
                     <Group id="models" title="AI models" sub="Optional bring-your-own-model connections for chat, photo drafts and voice.">
                       <ModelsPanel />
                     </Group>
+                    <Group id="voice" title="Voice Call & Audio"><VoicePanel /></Group>
                     <Group id="permissions" title="Remote AI permissions" sub="Vision and speech-to-text consent: what may be sent to a third-party model. Local models never need these.">
                       <AiPermissionsPanel />
                     </Group>
@@ -340,6 +344,7 @@ export default function SettingsPage() {
 
                 {active === 'account' ? (
                   <>
+                    <HouseholdProfilesPanel />
                     <Group id="security" title="Account & security">
                       <AccountSecurity
                         account={data.account}

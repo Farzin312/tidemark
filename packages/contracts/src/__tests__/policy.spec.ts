@@ -181,7 +181,9 @@ describe('tool catalogue', () => {
       ['exercises_manage', 'create', 'training:write', 1],
       ['exercises_manage', 'add_variant', 'training:write', 1],
       ['exercises_manage', 'update', 'training:write', 2],
+      ['exercises_manage', 'archive', 'training:write', 2],
       ['workouts_query', 'exercise_history', 'training:read', 0],
+      ['workouts_query', 'weekly_volume', 'training:read', 0],
     ] as const;
     for (const [name, action, scope, tier] of cases) {
       expect(requiredScopesFor(name, { action }).allOf).toEqual([scope]);
@@ -298,8 +300,19 @@ describe('base tiers', () => {
       expect(effectiveTier(TOOLS.cardio_log, deleteCardio, ch, allGuards)).toBe(3);
     }
     expect(TOOLS.cardio_log.baseTier(parsed('cardio_log', VALID.cardio_log), mcp, f)).toBe(1);
-    expect(TOOLS.cardio_log.baseTier(parsed('cardio_log', { op: 'update', cardio_activity_id: U1 }), mcp, f)).toBe(2);
+    expect(TOOLS.cardio_log.baseTier(parsed('cardio_log', { op: 'update', cardio_activity_id: U1, notes: null }), mcp, f)).toBe(2);
     expect(TOOLS.cardio_log.baseTier(parsed('cardio_log', { op: 'delete', cardio_activity_id: U1 }), mcp, f)).toBe(3);
+  });
+
+  it('requires confirmation for workout deletion and preserves Tier 3 for bulk cardio deletion', () => {
+    const deletion = { action: 'delete', session_ids: [U1, U2], idempotency_key: IDEM };
+    expect(parseToolInput('workout_finish', { ...deletion, session_id: U1 }).success).toBe(false);
+    expect(parseToolInput('workout_finish', { ...deletion, session_ids: [] }).success).toBe(false);
+    const workout = parsed('workout_finish', { ...deletion, confirm_token: CF });
+    const cardio = parsed('cardio_log', { op: 'bulk_delete', cardio_activity_ids: [U1, U2] });
+    const facts = { ...DEFAULT_POLICY_FACTS, autoExecuteTier1: true, sameRunSelfCorrection: true };
+    expect(effectiveTier(TOOLS.workout_finish, workout, { channel: 'agent' }, facts)).toBe(2);
+    expect(effectiveTier(TOOLS.cardio_log, cardio, { channel: 'agent' }, facts)).toBe(3);
   });
 });
 

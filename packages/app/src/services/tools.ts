@@ -59,7 +59,7 @@ import { getSettings } from './activity-settings-export';
 import { coachingProfileContext, getCoachProfile } from './coach-profile';
 import { getStreaks } from './streaks';
 import { getGamificationSummary, MASCOT_PREFERENCE_DEFAULTS, prepareMascotPreference } from './gamification';
-import { deleteCardio, getCardioOverview, logCardio } from './cardio';
+import { deleteCardio, deleteCardioBulk, getCardioOverview, logCardio, logCardioBulk, updateCardio, type CardioWriteResult } from './cardio';
 import { aggregateTotals, loadMealEntries, sourceRefFromSnapshot } from './food-core';
 import { archiveCustomFood, createCustomFood, foodDetail, listCustomFoods, listFoodAliases, recentFoods, searchFoods, updateCustomFood, upsertFoodAlias } from './foods';
 import { createGoal, decideGoal, getGoalOverview, previewGoalChange, previewGoalDecision } from './goals';
@@ -81,10 +81,10 @@ import { getProgressOverview, loadWeighIns, logMeasurement, voidMeasurement, wei
 import { installProgramPreset, listProgramPresets } from './programs';
 import { archiveRecipe, createRecipe, getRecipe, listRecipes, updateRecipe } from './recipes';
 import {
-  archiveTemplate, createCustomExercise, createExerciseVariant, createTemplate, deleteSets, duplicateTemplate,
+  archiveCustomExercise, archiveTemplate, createCustomExercise, createExerciseVariant, createTemplate, deleteSets, deleteWorkoutSessions, duplicateTemplate,
   exerciseHistory, finishWorkout, getActiveProgram, getActiveWorkout, getExercise, getSession, getTemplate, getTrainingOverview, getWorkoutAdherence,
   listTemplates, listWorkoutSessions, lockWorkoutTemplates, logSets, nextPlanned, searchExercisesByQuery, startWorkout,
-  TemplateInput, updateCustomExercise, updateTemplate, withTemplateUndo,
+  sessionSummaries, TemplateInput, updateCustomExercise, updateTemplate, updateWorkoutSession, withTemplateUndo,
 } from './training';
 
 export type ToolChannel = 'agent' | 'mcp';
@@ -253,7 +253,9 @@ async function dispatchInTx(deps: AppDeps, tx: UserTx, ctx: ActorContext, now: D
   }
 
   const managementTool = name === 'training_program_manage' || name === 'foods_manage' || name === 'recipes_manage' || name === 'exercises_manage';
-  const disposition = managementTool && tier === 2 && opts.mode !== 'propose' ? 'confirm' : opts.mode
+  const trainingMutation = name === 'workout_finish' || name === 'cardio_log';
+  const disposition = trainingMutation && tier >= 2 ? tierDisposition(tier)
+    : managementTool && tier === 2 && opts.mode !== 'propose' ? 'confirm' : opts.mode
     ? opts.mode === 'preview'
       ? 'confirm'
       : opts.mode === 'propose'
@@ -288,8 +290,8 @@ async function dispatchInTx(deps: AppDeps, tx: UserTx, ctx: ActorContext, now: D
       riskTier: tier,
       status: 'awaiting_confirmation',
       input: core,
-      // Preserve oversized management arguments so an in-app approval can replay them.
-      output: managementTool && opts.channel === 'agent' && toolInvocationInputTooLarge(JSON.stringify(core))
+      // Preserve oversized arguments so an in-app approval can replay them.
+      output: (managementTool || trainingMutation) && toolInvocationInputTooLarge(JSON.stringify(core))
         ? { ...preview, confirm_args: core }
         : preview,
       previewTokenHash: tokenHash(confirmToken),
@@ -336,6 +338,7 @@ export function proposalTitle(name: ToolName, input: Record<string, unknown>): s
     case 'meals_revise':
       return 'Delete a logged meal?';
     case 'cardio_log':
+      if (input.op === 'bulk_delete') return 'Delete multiple cardio activities?';
       return input.op === 'update' ? 'Update a cardio activity?' : 'Delete a cardio activity?';
     case 'body_metrics_log':
       return 'Remove a body measurement?';
@@ -419,6 +422,9 @@ export function proposalCard(
     const min = typeof b.duration_s === 'number' ? `${Math.round(b.duration_s / 60)} min` : '';
     card.summary = `${input.op === 'update' ? 'Update' : 'Delete'} ${String(b.activity_type ?? 'cardio').replace(/_/g, ' ')} on ${String(b.local_date ?? '?')}${min ? ` (${min})` : ''}`;
     card.comparison = { before: b, after: input.op === 'update' ? preview.changes ?? null : null };
+  } else if (name === 'cardio_log' && Array.isArray(preview.activities)) {
+    card.summary = `Delete ${preview.activities.length} cardio activities`;
+    card.comparison = { before: { activities: preview.activities }, after: null };
   } else if (name === 'body_metrics_log' && typeof preview.metric === 'string') {
     card.summary = `Remove ${preview.metric.replace(/_/g, ' ')} ${String(preview.value_canonical ?? '?')} ${String(preview.canonical_unit ?? '')} on ${String(preview.local_date ?? '?')}`.replace(/\s+/g, ' ');
     card.comparison = { before: { metric: preview.metric, value: preview.value_canonical, unit: preview.canonical_unit, local_date: preview.local_date }, after: null };
@@ -770,6 +776,11 @@ interface CommitOut {
   previewToken?: string;
 }
 
+function cardioReceipt(activity: CardioWriteResult['activity']) {
+  const { id, local_date, duration_s, distance_m, avg_pace_s_per_km, energy_kcal_estimate } = activity;
+  return { cardio_activity_id: id, local_date, duration_s, distance_m, avg_pace_s_per_km, energy_kcal_estimate };
+}
+
 function totalsOf(items: readonly PreparedItem[]): NutrientTotals {
   return aggregateTotals(items.map((i) => ({ values: i.macros, estimated: i.snapshot.estimated_core_codes ?? [] })));
 }
@@ -877,7 +888,7 @@ async function previewTool(deps: AppDeps, tx: UserTx, ctx: ActorContext, now: Da
       const i = input as ToolInput<'exercises_manage'>;
       const before = i.exercise_id ? await getExercise(tx, i.exercise_id) : null;
       const { data } = await dryRun(tx, () => commitTool(deps, tx, ctx, now, name, input, opts, null));
-      return { action: i.action, diff: { before, after: data.exercise ?? data.variant } };
+      return { action: i.action, diff: { before, after: data.exercise ?? data.variant ?? { exercise_id: i.exercise_id, archived: data.archived } } };
     }
     case 'meals_revise': {
       const i = input as ToolInput<'meals_revise'>;
@@ -937,13 +948,35 @@ async function previewTool(deps: AppDeps, tx: UserTx, ctx: ActorContext, now: Da
     }
     case 'cardio_log': {
       const i = input as ToolInput<'cardio_log'>;
+      if (i.op === 'log' || i.op === 'bulk_log') {
+        const out = await dryRun(tx, () => commitTool(deps, tx, ctx, now, name, input, opts, null));
+        return { preview: out.data };
+      }
+      const ids = i.op === 'bulk_delete' ? i.cardio_activity_ids! : [i.cardio_activity_id!];
       const r = await tx.query<{ activity_type: string; duration_s: number; local_date: string; distance_m: string | null }>(
-        `SELECT activity_type, duration_s, to_char(local_date, 'YYYY-MM-DD') AS local_date, distance_m FROM cardio_activities WHERE id = $1 AND user_id = $2 AND status = 'active'`,
-        [i.cardio_activity_id, tx.userId],
+        `SELECT id, activity_type, duration_s, local_date, distance_m FROM cardio_activities
+          WHERE id = ANY($1::uuid[]) AND user_id = $2 AND status = 'active' ORDER BY started_at DESC`,
+        [ids, tx.userId],
       );
-      const a = r.rows[0];
-      if (!a) throw Errors.notFound('Cardio activity');
-      return { cardio_activity_id: i.cardio_activity_id, op: i.op, before: { ...a, distance_m: toNum(a.distance_m) }, changes: stripUndefined({ duration_s: i.duration_s, distance: i.distance, avg_heart_rate: i.avg_heart_rate, rpe: i.rpe, notes: i.notes }) };
+      const activities = r.rows.map((row) => ({ ...row, distance_m: toNum(row.distance_m) }));
+      if (!activities.length) throw Errors.notFound('Cardio activity');
+      if (i.op === 'bulk_delete') return { activities };
+      const changes = i.op === 'update' ? stripUndefined({
+        activity_type: i.activity_type, started_at: i.started_at, duration_s: i.duration_s, distance: i.distance,
+        avg_heart_rate: i.avg_heart_rate, max_heart_rate: i.max_heart_rate, rpe: i.rpe, notes: i.notes,
+      }) : {};
+      if (i.op === 'update') await dryRun(tx, () => updateCardio(tx, ctx, now, i.cardio_activity_id!, changes));
+      return { cardio_activity_id: i.cardio_activity_id, op: i.op, before: activities[0], changes };
+    }
+    case 'workout_finish': {
+      const i = input as ToolInput<'workout_finish'>;
+      if (i.action === 'delete') {
+        const sessions = await sessionSummaries(tx, 'w.id = ANY($2::uuid[])', [i.session_ids ?? [i.session_id!]], 30);
+        if (!sessions.length) throw Errors.notFound('Workout session');
+        return { preview: { action: 'delete', sessions } };
+      }
+      const out = await dryRun(tx, () => commitTool(deps, tx, ctx, now, name, input, opts, null));
+      return { preview: out.data };
     }
     default: {
       // Generic preview: run the commit inside a savepoint and roll it back.
@@ -1005,6 +1038,10 @@ async function commitTool(
       const { action, exercise_id, idempotency_key: _key, confirm_token: _token, ...fields } = input as ToolInput<'exercises_manage'>;
       if (action === 'get') return { data: { action, exercise: await getExercise(tx, exercise_id!) } };
       return once(async () => {
+        if (action === 'archive') {
+          const result = await archiveCustomExercise(tx, ctx, exercise_id!);
+          return { data: { action, status: 'committed', ...result }, affected: [{ type: 'exercise', id: exercise_id }] };
+        }
         if (action === 'add_variant') {
           const { variant } = await createExerciseVariant(tx, ctx, exercise_id!, ExerciseVariantInput.strip().parse(fields));
           return { data: { action, status: 'committed', exercise_id, variant }, affected: [{ type: 'exercise_variant', id: variant.id }] };
@@ -1024,6 +1061,10 @@ async function commitTool(
       const i = input as ToolInput<'workouts_query'>;
       const { action } = i;
       if (action === 'list') return { data: { action, sessions: await listWorkoutSessions(tx, i) } };
+      if (action === 'weekly_volume') {
+        const { weekly_total_sets, weekly_total_volume_kg, sessions_last_7d, muscle_volume_7d, cardio_last_7d } = await getTrainingOverview(tx, now);
+        return { data: { action, weekly_total_sets, weekly_total_volume_kg, sessions_last_7d, muscles: muscle_volume_7d, cardio_last_7d } };
+      }
       if (action === 'get') {
         const session = await getSession(tx, i.session_id!);
         return { data: { action, session, adherence: await getWorkoutAdherence(tx, session.id), web_url: webUrl(deps.config.publicUrl, 'training') } };
@@ -1442,7 +1483,17 @@ async function commitTool(
     case 'workout_finish': {
       const i = input as ToolInput<'workout_finish'>;
       return once(async () => {
-        const r = await finishWorkout(tx, ctx, now, i.session_id, { action: i.action, ended_at: i.ended_at, session_rpe: i.session_rpe, notes: i.notes });
+        if (i.action === 'delete') {
+          const result = await deleteWorkoutSessions(tx, ctx, i.session_ids ?? [i.session_id!]);
+          return { data: { status: 'committed', action: i.action, ...result }, affected: result.deleted_ids.map((id) => ({ type: 'workout_session', id })) };
+        }
+        if (i.action === 'update_meta') {
+          const session = await updateWorkoutSession(tx, ctx, now, i.session_id!, stripUndefined({
+            title: i.title, notes: i.notes, session_rpe: i.session_rpe, local_date: i.local_date,
+          }));
+          return { data: { status: 'committed', action: i.action, session_id: session.id, session }, affected: [{ type: 'workout_session', id: session.id }] };
+        }
+        const r = await finishWorkout(tx, ctx, now, i.session_id!, { action: i.action, ended_at: i.ended_at, session_rpe: i.session_rpe ?? undefined, notes: i.notes ?? undefined });
         const s = r.session;
         const prs = s.blocks.flatMap((b) => b.sets.filter((x) => x.pr_flags.length > 0).map((x) => ({ exercise: b.exercise_name, flags: x.pr_flags })));
         return {
@@ -1719,57 +1770,33 @@ async function commitTool(
 
     case 'cardio_log': {
       const i = input as ToolInput<'cardio_log'>;
+      const affected = (ids: readonly string[]) => ids.map((id) => ({ type: 'cardio_activity', id }));
       return once(async () => {
         if (i.op === 'delete') {
-          await deleteCardio(tx, ctx, i.cardio_activity_id!);
-          return { data: { status: 'committed', cardio_activity_id: i.cardio_activity_id }, affected: [{ type: 'cardio_activity', id: i.cardio_activity_id }] };
+          const { id } = await deleteCardio(tx, ctx, i.cardio_activity_id!);
+          return { data: { status: 'committed', cardio_activity_id: id }, affected: affected([id]) };
+        }
+        if (i.op === 'bulk_delete') {
+          const result = await deleteCardioBulk(tx, ctx, i.cardio_activity_ids!);
+          return { data: { status: 'committed', ...result }, affected: affected(result.deleted_ids) };
         }
         if (i.op === 'update') {
-          const id = i.cardio_activity_id!;
-          const sets: string[] = [];
-          const vals: unknown[] = [id, tx.userId];
-          const add = (col: string, v: unknown) => {
-            vals.push(v);
-            sets.push(`${col} = $${vals.length}`);
-          };
-          if (i.duration_s !== undefined) add('duration_s', i.duration_s);
-          if (i.distance) {
-            const f = { m: 1, km: 1000, mi: 1609.344, yd: 0.9144 }[i.distance.unit];
-            add('distance_m', round(i.distance.value * f, 2));
-            add('input_distance', i.distance.value);
-            add('input_distance_unit', i.distance.unit);
-          }
-          if (i.avg_heart_rate !== undefined) add('avg_heart_rate', i.avg_heart_rate);
-          if (i.max_heart_rate !== undefined) add('max_heart_rate', i.max_heart_rate);
-          if (i.rpe !== undefined) add('rpe', i.rpe);
-          if (i.notes !== undefined) add('notes', i.notes);
-          if (!sets.length) throw Errors.validation('Nothing to update');
-          const r = await tx.query<{ local_date: string; duration_s: number; distance_m: string | null; avg_pace_s_per_km: string | null }>(
-            `UPDATE cardio_activities SET ${sets.join(', ')} WHERE id = $1 AND user_id = $2 AND status = 'active'
-             RETURNING to_char(local_date,'YYYY-MM-DD') AS local_date, duration_s, distance_m, avg_pace_s_per_km`,
-            vals,
-          );
-          const a = r.rows[0];
-          if (!a) throw Errors.notFound('Cardio activity');
-          await audit(tx, ctx, { action: 'cardio_activity.update', entityType: 'cardio_activity', entityId: id, metadata: { fields: sets.length } });
-          return { data: { status: 'committed', cardio_activity_id: id, local_date: a.local_date, duration_s: a.duration_s, distance_m: toNum(a.distance_m), avg_pace_s_per_km: toNum(a.avg_pace_s_per_km) }, affected: [{ type: 'cardio_activity', id }] };
+          const activity = await updateCardio(tx, ctx, now, i.cardio_activity_id!, {
+            activity_type: i.activity_type, started_at: i.started_at, duration_s: i.duration_s, distance: i.distance,
+            avg_heart_rate: i.avg_heart_rate, max_heart_rate: i.max_heart_rate, rpe: i.rpe, notes: i.notes,
+          });
+          return { data: { status: 'committed', ...cardioReceipt(activity) }, affected: affected([activity.id]) };
         }
-        const r = await logCardio(tx, ctx, now, {
-          activity_type: i.activity_type!,
-          started_at: i.started_at,
-          duration_s: i.duration_s!,
-          distance: i.distance ?? null,
-          avg_heart_rate: i.avg_heart_rate ?? null,
-          max_heart_rate: i.max_heart_rate ?? null,
-          rpe: i.rpe ?? null,
-          notes: i.notes ?? null,
-          session_id: i.session_id ?? null,
+        if (i.op === 'bulk_log') {
+          const results = await logCardioBulk(tx, ctx, now, i.items!);
+          const activities = results.map(({ activity, undo }) => ({ ...cardioReceipt(activity), undo }));
+          return { data: { status: 'committed', activities, count: activities.length }, affected: affected(results.map(({ activity }) => activity.id)) };
+        }
+        const { activity, undo } = await logCardio(tx, ctx, now, {
+          activity_type: i.activity_type!, started_at: i.started_at, duration_s: i.duration_s!, distance: i.distance,
+          avg_heart_rate: i.avg_heart_rate, max_heart_rate: i.max_heart_rate, rpe: i.rpe, notes: i.notes, session_id: i.session_id,
         });
-        const a = r.activity;
-        return {
-          data: { status: 'committed', cardio_activity_id: a.id, local_date: a.local_date, duration_s: a.duration_s, distance_m: a.distance_m, avg_pace_s_per_km: a.avg_pace_s_per_km, undo: r.undo },
-          affected: [{ type: 'cardio_activity', id: a.id }],
-        };
+        return { data: { status: 'committed', ...cardioReceipt(activity), undo }, affected: affected([activity.id]) };
       });
     }
 

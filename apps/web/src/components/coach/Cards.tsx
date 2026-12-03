@@ -5,7 +5,8 @@ import Link from 'next/link';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { distanceMeters, type OfflineCommand } from '@cadence/domain';
 import type { CommandResultDto, PrepState } from '@cadence/contracts';
-import { api, ApiError, DATA_EVENT, errorMessage, notifyDataChanged, runUndo, type CommandResponse, type FoodMatchQuality, type FoodSearchResponseDto, type FoodSearchResult, type StagedItemDto, type UndoAction } from '../../lib/client/api';
+import { api, ApiError, DATA_EVENT, notifyDataChanged, runUndo, type CommandResponse, type FoodMatchQuality, type FoodSearchResponseDto, type FoodSearchResult, type StagedItemDto, type UndoAction } from '../../lib/client/api';
+import { humanizeError, humanizeWarning } from '../../lib/client/humanize';
 import { formatFoodDisplayName } from '../../lib/client/foods';
 import { fmt, localDate, titleCase } from '../../lib/client/format';
 import { energyValue, formatDistance, formatEnergy, formatFluid, formatLength, formatWeight, weightDeltaUnit, weightDeltaValue, useUnits, type Units } from '../../lib/client/units';
@@ -72,7 +73,7 @@ export function UndoButton({ undo, onDone, label = 'Undo' }: { undo: NonNullable
               onDone?.();
               notifyDataChanged();
             })
-            .catch((error: unknown) => setState(errorMessage(error)));
+            .catch((error: unknown) => setState(humanizeError(error)));
         }}
       >
         {state === 'busy' ? <Loader2 size={13} className="animate-spin" /> : <Undo2 size={13} />} {label}
@@ -174,7 +175,7 @@ export function ReceiptCard({ result, engine, onMealCommitted }: { result: Comma
   const trouble = actions.some((c) => !isOk(c.status) && c.status !== 'proposal_created' && c.status !== 'undone');
   const expandable = actions.length > 1 || trouble || failed;
   const [open, setOpen] = useState(failed || trouble);
-  const message = result.message.trim();
+  const message = failed && result.message.trim() ? humanizeError(new Error(result.message)) : result.message.trim();
   const undoRef = result.undo ?? (result.undo_all?.length === 1 ? result.undo_all[0]! : null);
   const showStrip = actions.length > 0 || undoRef !== null;
 
@@ -183,7 +184,7 @@ export function ReceiptCard({ result, engine, onMealCommitted }: { result: Comma
       ? `${saved.length} of ${actions.length} steps saved`
       : 'Nothing changed'
     : actions.length === 1
-      ? (actions[0]?.summary ?? 'Saved')
+      ? (actions[0]?.summary ? (actions[0].status === 'failed' ? humanizeError(new Error(actions[0].summary)) : actions[0].summary) : 'Saved')
       : saved.length === actions.length
         ? `${saved.length} changes saved`
         : `${saved.length} of ${actions.length} saved`;
@@ -218,7 +219,7 @@ export function ReceiptCard({ result, engine, onMealCommitted }: { result: Comma
             <ul className="divide-y divide-line/70 border-t border-line/70 px-3">
               {actions.map((call, i) => (
                 <li key={call.tool_invocation_id ?? i} className="flex items-start justify-between gap-2.5 py-1.5">
-                  <p className="min-w-0 text-[12.5px] leading-snug text-ink-2">{call.summary}</p>
+                  <p className="min-w-0 text-[12.5px] leading-snug text-ink-2">{call.status === 'failed' ? humanizeError(new Error(call.summary)) : call.summary}</p>
                   {isOk(call.status) ? null : <span className={cx('chip shrink-0', STATUS_TONE[call.status])}>{call.status.replace(/_/g, ' ')}</span>}
                 </li>
               ))}
@@ -232,7 +233,7 @@ export function ReceiptCard({ result, engine, onMealCommitted }: { result: Comma
           {result.warnings.map((w, i) => (
             <li key={i} className="flex items-start gap-1.5 text-[12px] leading-snug text-attn">
               <CircleAlert size={13} className="mt-px shrink-0" aria-hidden />
-              <span>{w.message}</span>
+              <span>{humanizeWarning(w)}</span>
             </li>
           ))}
         </ul>
@@ -297,7 +298,7 @@ export function CoachMealPreview({ initialRows, date, onCommitted, onUndo }: {
           quality, missing, reason: meta?.substitute_reason,
         };
       } catch (cause) {
-        return { row: { ...row, candidates: [], food_id: null, checked: false, match_error: errorMessage(cause) } };
+        return { row: { ...row, candidates: [], food_id: null, checked: false, match_error: humanizeError(cause) } };
       }
     };
     void Promise.all(source.map(match)).then((matched) => {
@@ -539,7 +540,7 @@ export function ProposalCard({ proposal, runId }: { proposal: Proposal; runId: C
       notifyDataChanged();
     } catch (cause) {
       playSound('error');
-      setError(errorMessage(cause));
+      setError(humanizeError(cause));
     } finally {
       setBusy(false);
     }
@@ -612,7 +613,7 @@ function PendingChange({ pending, message, runId, onResolved }: {
       })
       .catch((cause: unknown) => {
         playSound('error');
-        setError(errorMessage(cause));
+        setError(humanizeError(cause));
         setErrorDetails(cause instanceof ApiError ? cause.details : undefined);
         setBusy(null);
       });

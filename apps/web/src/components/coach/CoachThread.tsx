@@ -1,16 +1,15 @@
 'use client';
 
 import { RotateCcw } from 'lucide-react';
-import Link from 'next/link';
 import { useEffect, useRef, type ReactNode } from 'react';
 import type { CommandResultDto } from '@cadence/contracts';
 import { api, notifyDataChanged, runUndo } from '../../lib/client/api';
 import { localDate, splitWorkoutTitle } from '../../lib/client/format';
 import { useApi, useOnline } from '../../lib/client/hooks';
 import { formatEnergy, useSharedSettings, useUnits } from '../../lib/client/units';
-import { TideMascot } from '../mascot/TideMascot';
+import { TideAvatar, TideMascot } from '../mascot/TideMascot';
 import { SetStaging } from '../training/SetStaging';
-import { IconCoach, IconLiveBars, IconQuick, IconSpark, IconStrength, IconTrophyCrest } from '../ui/CadenceIcons';
+import { IconQuick, IconStrength, IconTrophyCrest } from '../ui/CadenceIcons';
 import { cx } from '../ui/kit';
 import { CoachMealPreview, ExerciseChoices, ClarificationCard, ConfirmationCard, diffSpecFrom, ReceiptCard, RevisionDiffCard, UndoButton, type OnMealCommitted } from './Cards';
 import { useCoach, type CoachMode, type ThreadItem } from './CoachProvider';
@@ -19,7 +18,7 @@ import { VisionGateNotice, VisionResultCard } from './VisionAttach';
 
 /**
  * The Coach conversation, shared by `/coach` and the drawer. User turns are soft tonal bubbles on the right;
- * everything the Coach says or shows is frameless on the canvas beside a 20px Coach glyph.
+ * everything the Coach says or shows is frameless on the canvas beside a Tide portrait.
  */
 export function CoachThread({ onNavigate, className, endClassName }: { onNavigate?: () => void; className?: string; endClassName?: string }) {
   const { thread, busy, send, retryImage, replace } = useCoach();
@@ -59,22 +58,26 @@ export function CoachThread({ onNavigate, className, endClassName }: { onNavigat
   );
 }
 
-/** The assistant column: a 20px glyph, then the content flush on the canvas. */
+/** The assistant column with Tide beside the conversation. */
 function Assistant({ children, label = 'Coach' }: { children: ReactNode; label?: string }) {
   return (
     <div className="rise flex gap-3" aria-label={label} role="group">
-      <span className="mt-[3px] grid h-5 w-5 shrink-0 place-items-center text-ink" aria-hidden>
-        <IconCoach size={18} tone="accent" />
+      <span className="mt-[3px] grid h-6 w-6 shrink-0 place-items-center" aria-hidden>
+        <TideAvatar size={24} />
       </span>
       <div className="min-w-0 flex-1">{children}</div>
     </div>
   );
 }
 
-function Thinking({ label }: { label: string }) {
+export function Thinking({ label }: { label: string }) {
   return (
     <div className="flex min-h-6 items-center gap-2.5 text-[13px] text-ink-3" role="status">
-      <IconLiveBars size={16} tone="accent" className="shrink-0" />
+      <span className="inline-flex shrink-0 items-center gap-1" aria-hidden>
+        {[0, 150, 300].map((delay) => (
+          <span key={delay} className="tide-thinking-dot size-1.5 rounded-full bg-cobalt motion-safe:animate-pulse" style={{ animationDelay: `${delay}ms` }} />
+        ))}
+      </span>
       <span>{label}</span>
     </div>
   );
@@ -231,7 +234,7 @@ export function useCoachToday(enabled: boolean) {
   };
 }
 
-export function CoachEmptyState({ context, compact = false, variant = 'drawer' }: {
+export function CoachEmptyState({ context, compact = false }: {
   context: ReturnType<typeof useCoachToday>;
   compact?: boolean;
   variant?: 'drawer' | 'page';
@@ -254,9 +257,10 @@ export function CoachEmptyState({ context, compact = false, variant = 'drawer' }
       {mascotOn ? (
         <TideMascot
           stage={tide?.mascot.stage ?? 'steady'}
-          mood={tide?.mascot.mood ?? 'encouraging'}
           stance={tide?.mascot.training_stance}
-          size={variant === 'page' ? 96 : 76}
+          pose="coaching"
+          animated
+          size={124}
           interactive
         />
       ) : null}
@@ -274,7 +278,7 @@ export function CoachEmptyState({ context, compact = false, variant = 'drawer' }
   );
 }
 
-export function CoachStarters({ compact = false, onNavigate }: { compact?: boolean; onNavigate?: () => void }) {
+export function CoachStarters({ compact = false }: { compact?: boolean; onNavigate?: () => void }) {
   const { busy, engine, focusRef, runInstrument, send, setMode } = useCoach();
   const connected = useOnline() && engine.hasModel;
   const focus = (mode: CoachMode) => {
@@ -290,6 +294,10 @@ export function CoachStarters({ compact = false, onNavigate }: { compact?: boole
     compact ? 'h-full w-full rounded-xl' : 'rounded-full',
   );
   const starters = [
+    {
+      label: 'Weekly sets & muscle balance', icon: IconStrength,
+      action: () => ask('Show my weekly sets and muscle balance.', 'strength'),
+    },
     { label: 'Log a meal or water', icon: IconQuick, action: () => focus('quick') },
     {
       label: 'Build a workout', icon: IconStrength,
@@ -314,17 +322,6 @@ export function CoachStarters({ compact = false, onNavigate }: { compact?: boole
           </button>
         </li>
       ))}
-      <li>
-        {connected ? (
-          <button type="button" disabled={busy} className={buttonClass} onClick={() => ask('Customize my Tide companion', 'quick')}>
-            <IconSpark size={15} tone="accent" className="shrink-0" /> Customize Tide
-          </button>
-        ) : (
-          <Link href="/progress?tab=awards#studio" className={buttonClass} onClick={onNavigate}>
-            <IconSpark size={15} tone="accent" className="shrink-0" /> Customize Tide
-          </Link>
-        )}
-      </li>
     </ul>
   );
 }

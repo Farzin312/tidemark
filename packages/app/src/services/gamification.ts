@@ -8,6 +8,7 @@
 import { GamificationSummaryDto, MASCOT_PREFERENCE_SCHEMAS, type GoalDto, type MascotPreferenceKey } from '@cadence/contracts';
 import { MASCOT_UNLOCKS, computeGamificationSummary, type GamificationDaySummary, type GamificationGoals, type GamificationInput } from '@cadence/domain';
 import type { UserTx } from '@cadence/db';
+import type { output } from 'zod/v4';
 import { getProfileInfo, todayFor, type ProfileInfo } from '../core';
 import { Errors } from '../errors';
 import { toNum } from '../util/num';
@@ -53,6 +54,7 @@ export interface GamificationPrefetch {
 
 export const MASCOT_PREFERENCE_DEFAULTS = {
   'mascot.gender': 'auto',
+  'mascot.costume': 'training',
   'mascot.kit': 'cobalt',
   'mascot.accessory': 'none',
   'mascot.aura': 'none',
@@ -64,12 +66,13 @@ export async function getMascotCustomization(tx: UserTx) {
     "SELECT key, value_json FROM preferences WHERE user_id = $1 AND namespace = 'mascot'", [tx.userId],
   );
   const stored = new Map(rows.map(({ key, value_json }) => [`mascot.${key}`, value_json]));
-  function valueFor<K extends MascotPreferenceKey>(key: K) {
+  function valueFor<K extends MascotPreferenceKey>(key: K): output<(typeof MASCOT_PREFERENCE_SCHEMAS)[K]> {
     const parsed = MASCOT_PREFERENCE_SCHEMAS[key].safeParse(stored.get(key));
-    return parsed.success ? parsed.data : MASCOT_PREFERENCE_DEFAULTS[key];
+    return (parsed.success ? parsed.data : MASCOT_PREFERENCE_DEFAULTS[key]) as output<(typeof MASCOT_PREFERENCE_SCHEMAS)[K]>;
   }
   return {
     gender: valueFor('mascot.gender'),
+    costume: valueFor('mascot.costume'),
     kit: valueFor('mascot.kit'),
     accessory: valueFor('mascot.accessory'),
     aura: valueFor('mascot.aura'),
@@ -88,9 +91,9 @@ export async function prepareMascotPreference(tx: UserTx, now: Date, key: Mascot
   await lockMascotPreferences(tx);
   const unlock = MASCOT_UNLOCKS.find((item) => key === `mascot.${item.kind}` && item.value === parsed.data);
   if (unlock && unlock.required_level > 1) {
-    const { level } = await getGamificationSummary(tx, now, undefined, { ratePerWeekKg: null });
-    if (level.level < unlock.required_level) {
-      throw Errors.validation(`${unlock.label} unlocks at Level ${unlock.required_level} (you are Level ${level.level})`, key);
+    const { level, unlocks } = await getGamificationSummary(tx, now, undefined, { ratePerWeekKg: null });
+    if (!unlocks.unlocked_ids.includes(unlock.id)) {
+      throw Errors.validation(`${unlock.label} requires ${unlock.unlock_hint}. You are Level ${level.level}.`, key);
     }
   }
   return parsed.data;

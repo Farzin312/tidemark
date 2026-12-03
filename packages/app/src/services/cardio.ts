@@ -4,7 +4,7 @@
  */
 import { z } from 'zod/v4';
 import type { CardioActivityDto, CardioActivityType, CardioOverviewDto, UndoRef } from '@cadence/contracts';
-import { CARDIO_ACTIVITY_TYPES } from '@cadence/contracts';
+import { CARDIO_ACTIVITY_TYPES, CardioActivityFields, validCardioHeartRates, type CardioPatchInput } from '@cadence/contracts';
 import { cardioPace, distanceMeters, heartRateSummary } from '@cadence/domain';
 import type { UserTx } from '@cadence/db';
 import type { ActorContext } from '../core';
@@ -15,19 +15,12 @@ import { addDays, calendarDateIn, weekStartOf } from '../util/time';
 
 export const CardioInput = z
   .object({
-    activity_type: z.enum(CARDIO_ACTIVITY_TYPES),
-    started_at: z.iso.datetime({ offset: true }).optional(),
-    duration_s: z.number().int().min(1).max(172800),
-    distance: z.object({ value: z.number().gt(0).max(100000), unit: z.enum(['m', 'km', 'mi', 'yd']) }).nullable().optional(),
-    avg_heart_rate: z.number().int().min(25).max(250).nullable().optional(),
-    max_heart_rate: z.number().int().min(25).max(250).nullable().optional(),
+    ...CardioActivityFields.shape,
     elevation_gain_m: z.number().min(0).max(20000).nullable().optional(),
     energy_kcal: z.number().min(0).max(20000).nullable().optional(),
-    rpe: z.number().min(1).max(10).nullable().optional(),
-    notes: z.string().max(1000).nullable().optional(),
     session_id: z.uuid().nullable().optional(),
   })
-  .refine((v) => v.avg_heart_rate == null || v.max_heart_rate == null || v.max_heart_rate >= v.avg_heart_rate, {
+  .refine(validCardioHeartRates, {
     message: 'max_heart_rate must be >= avg_heart_rate',
     path: ['max_heart_rate'],
   });
@@ -137,20 +130,33 @@ export interface CardioWriteResult {
   undo: UndoRef;
 }
 
+function canonicalDistance(distance: CardioInput['distance']): number | null {
+  return distance ? round(distanceMeters(distance.value, distance.unit), 2) : null;
+}
+
+function checkedPace(distanceM: number | null, duration: number): number | null {
+  // The pace column is generated as numeric(8,2).
+  if (distanceM !== null && (distanceM <= 0 || round(duration * 1000 / distanceM, 2) >= 1_000_000)) {
+    throw Errors.validation('Distance is too short for the supplied duration', 'distance');
+  }
+  return cardioPace([{ distanceM, movingSeconds: duration }]).secondsPerKm;
+}
+
+function estimateEnergy(type: CardioActivityType, duration: number, pace: number | null, weightKg: number | null): number | null {
+  return weightKg ? round(metFor(type, pace) * weightKg * (duration / 3600), 1) : null;
+}
+
+type EnergyMethod = 'device' | 'met_formula' | 'user' | null;
+
 async function insertOne(tx: UserTx, ctx: ActorContext, profile: ProfileInfo, now: Date, input: CardioInput, weightKg: number | null): Promise<CardioWriteResult> {
   const startedAt = input.started_at ? new Date(input.started_at) : new Date(now.getTime() - input.duration_s * 1000);
   const local = calendarDateIn(profile.timezone, startedAt);
-  const distanceM = input.distance ? round(distanceMeters(input.distance.value, input.distance.unit), 2) : null;
-  const pace = cardioPace([{ distanceM, movingSeconds: input.duration_s }]).secondsPerKm;
-  let energy: number | null = null;
-  let method: 'device' | 'met_formula' | 'user' | null = null;
-  if (input.energy_kcal !== null && input.energy_kcal !== undefined) {
-    energy = round(input.energy_kcal, 1);
-    method = 'user';
-  } else if (weightKg) {
-    energy = round(metFor(input.activity_type, pace) * weightKg * (input.duration_s / 3600), 1);
-    method = 'met_formula';
-  }
+  const distanceM = canonicalDistance(input.distance);
+  const pace = checkedPace(distanceM, input.duration_s);
+  const energy = input.energy_kcal == null
+    ? estimateEnergy(input.activity_type, input.duration_s, pace, weightKg)
+    : round(input.energy_kcal, 1);
+  const method: EnergyMethod = input.energy_kcal != null ? 'user' : energy === null ? null : 'met_formula';
   const { rows } = await tx.query<CardioRow>(
     `INSERT INTO cardio_activities (user_id, session_id, activity_type, local_date, user_timezone, started_at, duration_s, distance_m, input_distance, input_distance_unit,
                                     avg_heart_rate, max_heart_rate, elevation_gain_m, energy_kcal_estimate, energy_estimate_method, rpe, source_channel, notes)
@@ -200,10 +206,60 @@ export async function logCardioBulk(tx: UserTx, ctx: ActorContext, now: Date, in
   return out;
 }
 
+export async function updateCardio(tx: UserTx, ctx: ActorContext, now: Date, id: string, patch: CardioPatchInput): Promise<CardioActivity> {
+  const { rows } = await tx.query<CardioRow & { user_timezone: string; energy_estimate_method: EnergyMethod }>(
+    `SELECT ${COLS}, user_timezone, energy_estimate_method FROM cardio_activities
+      WHERE user_id = $1 AND id = $2 AND status = 'active' FOR UPDATE`,
+    [tx.userId, id],
+  );
+  const row = rows[0];
+  if (!row) throw Errors.notFound('Cardio activity');
+  const avg = patch.avg_heart_rate === undefined ? row.avg_heart_rate : patch.avg_heart_rate;
+  const max = patch.max_heart_rate === undefined ? row.max_heart_rate : patch.max_heart_rate;
+  if (!validCardioHeartRates({ avg_heart_rate: avg, max_heart_rate: max })) {
+    throw Errors.validation('max_heart_rate must be >= avg_heart_rate', 'max_heart_rate');
+  }
+  const profile = await getProfileInfo(tx);
+  const startedAt = patch.started_at === undefined ? row.started_at : new Date(patch.started_at);
+  const timezone = patch.started_at === undefined ? row.user_timezone : profile.timezone;
+  const type = patch.activity_type ?? row.activity_type;
+  const duration = patch.duration_s ?? row.duration_s;
+  const distanceM = patch.distance === undefined ? toNum(row.distance_m) : canonicalDistance(patch.distance);
+  const pace = checkedPace(distanceM, duration);
+  let energy = toNum(row.energy_kcal_estimate);
+  let method = row.energy_estimate_method;
+  if ((method === null || method === 'met_formula') && (type !== row.activity_type || duration !== row.duration_s || distanceM !== toNum(row.distance_m))) {
+    energy = estimateEnergy(type, duration, pace, await latestWeightKg(tx));
+    method = energy === null ? null : 'met_formula';
+  }
+  const updated = await tx.query<CardioRow>(
+    `UPDATE cardio_activities SET activity_type = $3, started_at = $4, user_timezone = $5, local_date = $6, duration_s = $7,
+            distance_m = $8, input_distance = $9, input_distance_unit = $10, avg_heart_rate = $11, max_heart_rate = $12,
+            rpe = $13, notes = $14, energy_kcal_estimate = $15, energy_estimate_method = $16
+      WHERE user_id = $1 AND id = $2 AND status = 'active' RETURNING ${COLS}`,
+    [tx.userId, id, type, startedAt, timezone, calendarDateIn(timezone, startedAt), duration,
+      distanceM, patch.distance === undefined ? row.input_distance : patch.distance?.value ?? null,
+      patch.distance === undefined ? row.input_distance_unit : patch.distance?.unit ?? null, avg, max,
+      patch.rpe === undefined ? row.rpe : patch.rpe, patch.notes === undefined ? row.notes : patch.notes, energy, method],
+  );
+  await audit(tx, ctx, { action: 'cardio_activity.update', entityType: 'cardio_activity', entityId: id, metadata: { fields: Object.keys(patch) } });
+  return toDto(updated.rows[0]!, refMaxHr(profile, now));
+}
+
+export async function deleteCardioBulk(tx: UserTx, ctx: ActorContext, ids: readonly string[]) {
+  const { rows } = await tx.query<{ id: string }>(
+    `UPDATE cardio_activities SET status = 'deleted', deleted_at = now()
+      WHERE user_id = $1 AND id = ANY($2::uuid[]) AND status = 'active' RETURNING id`,
+    [tx.userId, ids],
+  );
+  const deleted_ids = rows.map(({ id }) => id);
+  for (const id of deleted_ids) await audit(tx, ctx, { action: 'cardio_activity.delete', entityType: 'cardio_activity', entityId: id });
+  return { deleted_ids, count: deleted_ids.length };
+}
+
 export async function deleteCardio(tx: UserTx, ctx: ActorContext, id: string): Promise<{ id: string; deleted: true }> {
-  const res = await tx.query(`UPDATE cardio_activities SET status = 'deleted', deleted_at = now() WHERE id = $1 AND user_id = $2 AND status = 'active'`, [id, tx.userId]);
-  if (!res.rowCount) throw Errors.notFound('Cardio activity');
-  await audit(tx, ctx, { action: 'cardio_activity.delete', entityType: 'cardio_activity', entityId: id });
+  const { count } = await deleteCardioBulk(tx, ctx, [id]);
+  if (!count) throw Errors.notFound('Cardio activity');
   return { id, deleted: true };
 }
 

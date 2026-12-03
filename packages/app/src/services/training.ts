@@ -7,7 +7,7 @@ import { z } from 'zod/v4';
 import {
   CustomExerciseInput, CustomExercisePatchInput, ExerciseVariantInput, LOAD_MODES, SET_TYPES, PlannedExercise, ProgramDefer, ProgramDriftPolicy, ProgramScheduleMode, TemplateDayInput, TemplateDayMetadata, WorkoutPlanDayMetadata, WorkoutPlanSnapshot,
   type ExerciseSetDto, type LoadMode, type NextPlannedSessionDto, type PlannedExerciseDto,
-  type TrainingOverviewDto, type UndoRef, type WorkoutSessionDto, type WorkoutTemplateDto,
+  type TrainingOverviewDto, type UndoRef, type WorkoutSessionDto, type WorkoutSessionPatchInput, type WorkoutTemplateDto,
 } from '@cadence/contracts';
 import { compareTrainingAdherence, distanceMeters, estimatedOneRepMax, nextCyclePosition, nextScheduledSession } from '@cadence/domain';
 import type { UserTx } from '@cadence/db';
@@ -16,6 +16,7 @@ import { audit, getProfileInfo, makeUndo, todayFor, undoExpiry, uuidv7, type Pro
 import { AppError, Errors } from '../errors';
 import { canonicalKg, effectiveLoadKg, round, toNum, toScaled, trimDecimal } from '../util/num';
 import { addDays, daysBetween, localDate, weekStartOf } from '../util/time';
+import { weekCardioTotals } from './cardio';
 import { normalizeFoodText } from './food-core';
 
 const Uuid = z.uuid();
@@ -388,6 +389,16 @@ export async function updateCustomExercise(tx: UserTx, ctx: ActorContext, exerci
   if (!updated.rowCount) throw Errors.notFound('Custom exercise');
   await audit(tx, ctx, { action: 'exercise.update', entityType: 'exercise', entityId: exerciseId });
   return getExercise(tx, exerciseId);
+}
+
+export async function archiveCustomExercise(tx: UserTx, ctx: ActorContext, exerciseId: string) {
+  const updated = await tx.query(
+    'UPDATE exercises SET archived_at = now() WHERE user_id = $1 AND id = $2 AND archived_at IS NULL',
+    [tx.userId, exerciseId],
+  );
+  if (!updated.rowCount) throw Errors.notFound('Custom exercise');
+  await audit(tx, ctx, { action: 'exercise.archive', entityType: 'exercise', entityId: exerciseId });
+  return { exercise_id: exerciseId, archived: true as const };
 }
 
 export async function createExerciseVariant(tx: UserTx, ctx: ActorContext, exerciseId: string, input: z.infer<typeof ExerciseVariantInput>) {
@@ -1211,6 +1222,51 @@ export async function deleteSets(tx: UserTx, ctx: ActorContext, sessionId: strin
   }
   await audit(tx, ctx, { action: 'exercise_set.delete', entityType: 'workout_session', entityId: sessionId, metadata: { set_ids: rows.map((row) => row.id) } });
   return getSession(tx, sessionId);
+}
+
+export async function updateWorkoutSession(
+  tx: UserTx, ctx: ActorContext, now: Date, sessionId: string, patch: WorkoutSessionPatchInput,
+): Promise<WorkoutSessionDto> {
+  const session = await loadSessionRow(tx, sessionId, true);
+  const date = patch.local_date ?? session.local_date;
+  // Move the start in the original timezone. Shift the end by the same elapsed time.
+  await tx.query(
+    `WITH moved AS (
+       SELECT CASE WHEN local_date = $6::date THEN started_at
+                   ELSE ($6::date + (started_at AT TIME ZONE user_timezone)::time) AT TIME ZONE user_timezone
+              END AS start
+         FROM workout_sessions WHERE user_id = $1 AND id = $2
+     )
+     UPDATE workout_sessions w SET title = $3, notes = $4, session_rpe = $5, local_date = $6,
+            started_at = moved.start, ended_at = moved.start + (w.ended_at - w.started_at), updated_at = $7
+       FROM moved WHERE w.user_id = $1 AND w.id = $2`,
+    [tx.userId, sessionId, patch.title === undefined ? session.title : patch.title,
+      patch.notes === undefined ? session.notes : patch.notes, patch.session_rpe === undefined ? session.session_rpe : patch.session_rpe,
+      date, now],
+  );
+  await audit(tx, ctx, { action: 'workout_session.update', entityType: 'workout_session', entityId: sessionId, metadata: { fields: Object.keys(patch) } });
+  return getSession(tx, sessionId);
+}
+
+export async function deleteWorkoutSessions(tx: UserTx, ctx: ActorContext, sessionIds: readonly string[]) {
+  await lockWorkoutRecords(tx);
+  const { rows } = await tx.query<{ id: string }>(
+    `UPDATE workout_sessions SET status = 'deleted', deleted_at = now(), updated_at = now()
+      WHERE user_id = $1 AND id = ANY($2::uuid[]) AND status <> 'deleted' RETURNING id`,
+    [tx.userId, sessionIds],
+  );
+  const deleted_ids = rows.map(({ id }) => id);
+  if (deleted_ids.length) {
+    const { rows: affected } = await tx.query<PrHistoryCursor>(
+      `SELECT DISTINCT ON (exercise_id, variant_id, load_mode) id, exercise_id, variant_id, load_mode, created_at::text AS logged_at
+         FROM exercise_sets WHERE user_id = $1 AND session_id = ANY($2::uuid[]) AND is_completed AND set_type <> 'warmup'
+        ORDER BY exercise_id, variant_id, load_mode, created_at, id`,
+      [tx.userId, deleted_ids],
+    );
+    for (const cursor of affected) await refreshPrHistory(tx, cursor);
+    for (const id of deleted_ids) await audit(tx, ctx, { action: 'workout_session.delete', entityType: 'workout_session', entityId: id });
+  }
+  return { deleted_ids, count: deleted_ids.length };
 }
 
 // ─────────────────────────────────────────── finish / abandon / reopen
@@ -2044,10 +2100,7 @@ export async function getActiveProgram(tx: UserTx): Promise<WorkoutTemplateDto |
 
 // ─────────────────────────────────────────── overview
 
-export type TrainingOverview = TrainingOverviewDto & {
-  muscle_volume_7d: { muscle: string; sets: number; volume_kg: number }[];
-  e1rm_trends: { exercise_id: string; exercise_name: string; points: { date: string; e1rm_kg: number }[] }[];
-};
+export type TrainingOverview = TrainingOverviewDto;
 
 export async function sessionSummaries(tx: UserTx, where: string, params: unknown[], limit: number) {
   const { rows } = await tx.query<{
@@ -2104,28 +2157,63 @@ export async function getTrainingOverview(tx: UserTx, now: Date): Promise<Traini
   const today = todayFor(profile, now);
   const template = await getActiveProgram(tx);
   const active = (await sessionSummaries(tx, `w.status = 'in_progress'`, [], 1))[0] ?? null;
-  const recent = await sessionSummaries(tx, `w.status IN ('completed','abandoned')`, [], 10);
+  const recent = await sessionSummaries(tx, `w.status IN ('completed','abandoned')`, [], 30);
   const weekStart = weekStartOf(today, profile.weekStart);
   const from7 = addDays(today, -6);
-  const muscleRows = await tx.query<{ local_date: string; primary_muscles: string[]; vol: string | null }>(
-    `SELECT w.local_date, e.primary_muscles, (CASE WHEN s.reps > 0 THEN s.effective_load_kg * s.reps ELSE 0 END)::text AS vol
+  const muscleRows = await tx.query<{
+    local_date: string; exercise_id: string; name: string; primary_muscles: string[]; secondary_muscles: string[];
+    sets: number; volume: string | null;
+  }>(
+    `SELECT w.local_date, s.exercise_id, e.name, e.primary_muscles, e.secondary_muscles, count(*)::int AS sets,
+            sum(s.effective_load_kg * s.reps)::text AS volume
        FROM exercise_sets s JOIN workout_sessions w ON w.id = s.session_id JOIN exercises e ON e.id = s.exercise_id
-      WHERE s.user_id = $1 AND s.is_completed AND s.set_type <> 'warmup' AND w.status <> 'deleted' AND w.local_date BETWEEN $2 AND $3`,
+      WHERE s.user_id = $1 AND s.is_completed AND s.set_type <> 'warmup' AND w.status = 'completed' AND w.local_date BETWEEN $2 AND $3
+      GROUP BY w.local_date, s.exercise_id, e.id`,
     [tx.userId, weekStart < from7 ? weekStart : from7, today],
   );
-  const weekly: Record<string, number> = {};
-  const m7 = new Map<string, { sets: number; volume: number }>();
+  const history = await tx.query<{ muscle: string; last_trained_date: string }>(
+    `SELECT muscle, max(w.local_date) AS last_trained_date
+       FROM exercise_sets s JOIN workout_sessions w ON w.id = s.session_id JOIN exercises e ON e.id = s.exercise_id
+       CROSS JOIN LATERAL unnest(e.primary_muscles) AS target(muscle)
+      WHERE s.user_id = $1 AND s.is_completed AND s.set_type <> 'warmup' AND w.status = 'completed' AND w.local_date <= $2
+      GROUP BY muscle`,
+    [tx.userId, today],
+  );
+  type MuscleExercise = NonNullable<TrainingOverview['muscle_volume_7d'][number]['exercises']>[number];
+  const weekly = new Map<string, number>();
+  const muscles = new Map(history.rows.map(({ muscle, last_trained_date }) => [muscle, {
+    muscle, last_trained_date: last_trained_date as string | null, sets: 0, secondary_sets: 0, volume_kg: 0,
+    exercises: new Map<string, MuscleExercise>(),
+  }]));
+  let weeklyTotalSets = 0;
+  let weeklyVolume = 0;
   for (const r of muscleRows.rows) {
-    for (const m of new Set(r.primary_muscles)) {
-      if (r.local_date >= weekStart) weekly[m] = (weekly[m] ?? 0) + 1;
-      if (r.local_date >= from7) {
-        const cur = m7.get(m) ?? { sets: 0, volume: 0 };
-        cur.sets += 1;
-        cur.volume += Number(r.vol ?? 0);
-        m7.set(m, cur);
+    const primary = new Set(r.primary_muscles);
+    if (r.local_date >= weekStart) {
+      for (const muscle of primary) weekly.set(muscle, (weekly.get(muscle) ?? 0) + r.sets);
+    }
+    if (r.local_date < from7) continue;
+    const volume = Number(r.volume ?? 0);
+    weeklyTotalSets += r.sets;
+    weeklyVolume += volume;
+    for (const muscle of new Set([...primary, ...r.secondary_muscles])) {
+      const current = muscles.get(muscle) ?? {
+        muscle, last_trained_date: null, sets: 0, secondary_sets: 0, volume_kg: 0, exercises: new Map<string, MuscleExercise>(),
+      };
+      if (primary.has(muscle)) {
+        current.sets += r.sets;
+        current.volume_kg += volume;
+      } else {
+        current.secondary_sets += r.sets;
       }
+      const exercise = current.exercises.get(r.exercise_id) ?? { exercise_id: r.exercise_id, exercise_name: r.name, sets: 0, volume_kg: 0 };
+      exercise.sets += r.sets;
+      exercise.volume_kg += volume;
+      current.exercises.set(r.exercise_id, exercise);
+      muscles.set(muscle, current);
     }
   }
+  const cardio = await weekCardioTotals(tx, from7, today);
   const sessions7 = await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM workout_sessions WHERE user_id = $1 AND status = 'completed' AND local_date BETWEEN $2 AND $3`, [
     tx.userId,
     from7,
@@ -2154,10 +2242,21 @@ export async function getTrainingOverview(tx: UserTx, now: Date): Promise<Traini
     active_session: active,
     recent_sessions: recent,
     personal_records: await personalRecords(tx, null),
-    weekly_sets_by_muscle: weekly,
+    weekly_sets_by_muscle: Object.fromEntries(weekly),
+    weekly_total_sets: weeklyTotalSets,
+    weekly_total_volume_kg: round(weeklyVolume, 1),
+    cardio_last_7d: { sessions: cardio.count, moving_s: cardio.moving_s, distance_m: cardio.distance_m },
     sessions_last_7d: sessions7.rows[0]?.n ?? 0,
     sessions_target_per_week: goal.rows[0]?.n ?? null,
-    muscle_volume_7d: [...m7.entries()].map(([muscle, v]) => ({ muscle, sets: v.sets, volume_kg: round(v.volume, 1) })).sort((a, b) => b.sets - a.sets),
+    muscle_volume_7d: [...muscles.values()]
+      .map(({ exercises, ...muscle }) => ({
+        ...muscle,
+        volume_kg: round(muscle.volume_kg, 1),
+        exercises: [...exercises.values()]
+          .map((exercise) => ({ ...exercise, volume_kg: round(exercise.volume_kg, 1) }))
+          .sort((a, b) => b.sets - a.sets || a.exercise_name.localeCompare(b.exercise_name)),
+      }))
+      .sort((a, b) => b.sets - a.sets || b.secondary_sets - a.secondary_sets || a.muscle.localeCompare(b.muscle)),
     e1rm_trends: [...trends.values()].sort((a, b) => b.points.length - a.points.length).slice(0, 6),
   };
 }

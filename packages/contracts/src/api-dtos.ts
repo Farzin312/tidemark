@@ -29,6 +29,7 @@ import {
   Warning,
 } from './common';
 import { Scope } from './scopes';
+import { MuscleVolumeDto, WeeklyTrainingTotalsDto } from './training-activity';
 import { BodyweightRefSource, LoggingCompleteness, PrFlag, TdeeEstimate, ToolNameSchema, TrackingType } from './tools';
 
 import { TemplateDayDto, WorkoutTemplateDto } from './training-programs';
@@ -310,10 +311,12 @@ export type MascotStateDto = z.infer<typeof MascotStateDto>;
 
 export const MascotUnlockItemDto = z.strictObject({
   id: z.string(),
-  kind: z.enum(['kit', 'accessory', 'aura']),
+  kind: z.enum(['costume', 'kit', 'accessory', 'aura']),
   value: z.string(),
   label: z.string(),
   required_level: z.number().int().min(1),
+  unlock_medal: z.object({ medal_id: z.string(), min_tier: z.enum(['bronze', 'silver', 'gold', 'obsidian']) }).optional(),
+  unlock_hint: z.string(),
   stage: MascotStageDto,
   description: z.string(),
 });
@@ -323,6 +326,8 @@ export const MascotUnlocksSummaryDto = z.strictObject({
   unlocked_count: NonNegInt,
   total_count: NonNegInt,
   next_unlock: MascotUnlockItemDto.nullable(),
+  unlocked_ids: z.array(z.string()),
+  earned_titles: z.array(z.string()),
 });
 export type MascotUnlocksSummaryDto = z.infer<typeof MascotUnlocksSummaryDto>;
 
@@ -624,6 +629,7 @@ export const PersonalRecordDto = z.strictObject({
 });
 
 export const TrainingOverviewDto = z.strictObject({
+  ...WeeklyTrainingTotalsDto.shape,
   template: WorkoutTemplateDto.partial({ description: true, catch_up_window_days: true, is_active: true })
     .extend({ days: z.array(TemplateDayDto.extend({ planned_exercises: z.array(z.unknown()) })) }).nullable(),
   next_planned: NextPlannedSessionDto.nullable(),
@@ -631,8 +637,13 @@ export const TrainingOverviewDto = z.strictObject({
   recent_sessions: z.array(WorkoutSessionSummaryDto),
   personal_records: z.array(PersonalRecordDto),
   weekly_sets_by_muscle: z.record(z.string(), z.number().int()),
-  sessions_last_7d: z.number().int().min(0),
   sessions_target_per_week: z.number().int().nullable(),
+  muscle_volume_7d: z.array(MuscleVolumeDto),
+  e1rm_trends: z.array(z.strictObject({
+    exercise_id: Uuid,
+    exercise_name: z.string(),
+    points: z.array(z.strictObject({ date: LocalDate, e1rm_kg: z.number() })),
+  })),
 });
 export type TrainingOverviewDto = z.infer<typeof TrainingOverviewDto>;
 

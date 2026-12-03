@@ -206,16 +206,12 @@ export function IconSettings(p: IconProps) {
 
 // ─────────────────────────────────────────────────────────────── coach
 
-/** The Coach's own glyph: a core with a precessing orbit. */
+/** A coaching bubble with a four-point Cobalt spark. */
 export function IconCoach(p: IconProps) {
   return (
     <Base {...p}>
-      <g>
-        <ellipse cx="12" cy="12" rx="9.2" ry="4.2" transform="rotate(-28 12 12)" />
-        <circle cx="20.1" cy="7.7" r="1.5" fill="currentColor" stroke="none" />
-      </g>
-      <circle cx="12" cy="12" r="3.3" {...SOLID} />
-      <path d="M5 2.6l.6 1.7 1.7.6-1.7.6L5 7.2l-.6-1.7-1.7-.6 1.7-.6Z" fill="currentColor" stroke="none" />
+      <path d="M4.5 5.5A2.5 2.5 0 0 1 7 3h10a2.5 2.5 0 0 1 2.5 2.5v8A2.5 2.5 0 0 1 17 16h-5.8L7 19.8V16a2.5 2.5 0 0 1-2.5-2.5Z" />
+      <path d="m12 5.4 1.15 2.95 2.95 1.15-2.95 1.15L12 13.6l-1.15-2.95L7.9 9.5l2.95-1.15Z" {...SOLID} style={{ fill: 'var(--cobalt)' }} />
     </Base>
   );
 }

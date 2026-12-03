@@ -1,11 +1,12 @@
 'use client';
 
-import { CloudOff, RefreshCw, ServerOff, X } from 'lucide-react';
+import { AlertTriangle, CircleAlert, CloudOff, Info, LoaderCircle, RefreshCw, ServerOff, X } from 'lucide-react';
 import Link from 'next/link';
-import { useEffect, useLayoutEffect, useId, useRef, type HTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type TouchEvent } from 'react';
+import { useEffect, useLayoutEffect, useId, useRef, useState, type HTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type TouchEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useMounted } from '../../lib/client/hooks';
-import { ApiError, errorMessage } from '../../lib/client/api';
+import { ApiError } from '../../lib/client/api';
+import { humanizeError } from '../../lib/client/humanize';
 
 export function cx(...parts: (string | false | null | undefined)[]): string {
   return parts.filter(Boolean).join(' ');
@@ -440,8 +441,7 @@ export function LoadError({ error, onRetry, what, compact = false }: { error: un
       <div className="min-w-0 flex-1">
         <p className="text-[13.5px] font-semibold text-ink first-letter:uppercase">{headline}</p>
         <p className="mt-0.5 break-words text-[12.5px] text-ink-3">
-          {errorMessage(error)}
-          {api && !api.offline ? <span className="num ml-1.5">[{api.code}]</span> : null}
+          {humanizeError(error)}
         </p>
       </div>
       {onRetry ? (
@@ -457,9 +457,55 @@ export function InlineError({ error }: { error: unknown }) {
   if (!error) return null;
   return (
     <p role="alert" className="rounded-xl border border-err/45 bg-err/5 px-3 py-2 text-[12.5px] font-medium text-err">
-      {errorMessage(error)}
-      {error instanceof ApiError && error.field ? <span className="num ml-1.5">({error.field})</span> : null}
+      {humanizeError(error)}
     </p>
+  );
+}
+
+export interface NoticeBannerProps {
+  tone?: 'info' | 'attn' | 'err';
+  title?: string;
+  children: ReactNode;
+  dismissible?: boolean;
+  onDismiss?: () => void;
+  action?: ReactNode;
+  className?: string;
+}
+
+const noticeTones = {
+  info: { Icon: Info, border: 'border-l-cobalt', icon: 'text-cobalt-ink' },
+  attn: { Icon: AlertTriangle, border: 'border-l-gold', icon: 'text-gold-ink' },
+  err: { Icon: CircleAlert, border: 'border-l-coral', icon: 'text-coral-ink' },
+};
+
+export function NoticeBanner({ tone = 'info', title, children, dismissible, onDismiss, action, className }: NoticeBannerProps) {
+  const [dismissed, setDismissed] = useState(false);
+  if (dismissed) return null;
+  const { Icon, border, icon } = noticeTones[tone];
+  return (
+    <div className={cx('flex items-start gap-2.5 rounded-xl border border-line border-l-4 bg-elevated px-3.5 py-2.5 text-[13px]', border, className)}>
+      <Icon size={16} className={cx('mt-0.5 shrink-0', icon)} aria-hidden />
+      <div className="min-w-0 flex-1">
+        <div role={tone === 'err' ? 'alert' : 'status'} className="break-words text-ink-2">
+          {title ? <p className="font-semibold text-ink">{title}</p> : null}
+          <div>{children}</div>
+        </div>
+        {action ? <div className="mt-2">{action}</div> : null}
+      </div>
+      {dismissible ? (
+        <button
+          type="button"
+          className="btn btn-quiet btn-icon btn-sm shrink-0"
+          aria-label="Dismiss notice"
+          onClick={() => {
+            setDismissed(true);
+            onDismiss?.();
+          }}
+        >
+          <X size={16} aria-hidden />
+        </button>
+      ) : null}
+    </div>
   );
 }
 
@@ -486,6 +532,95 @@ function lockSheetBackground() {
       unlockBackground = undefined;
     }
   };
+}
+
+export interface ConfirmDialogProps {
+  open: boolean;
+  title: string;
+  description: ReactNode;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  tone?: 'danger' | 'primary';
+  busy?: boolean;
+  onConfirm: () => void | Promise<void>;
+  onCancel: () => void;
+}
+
+export function ConfirmDialog({
+  open,
+  title,
+  description,
+  confirmLabel = 'Confirm',
+  cancelLabel = 'Cancel',
+  tone = 'primary',
+  busy = false,
+  onConfirm,
+  onCancel,
+}: ConfirmDialogProps) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const backdropPress = useRef(false);
+  const mounted = useMounted();
+  const titleId = useId();
+  const descriptionId = useId();
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!open || !dialog) return;
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    backdropPress.current = false;
+    dialog.showModal();
+    cancelRef.current?.focus({ preventScroll: true });
+    const unlock = lockSheetBackground();
+    return () => {
+      unlock();
+      dialog.close();
+      if (trigger?.isConnected && document.activeElement === document.body) trigger.focus({ preventScroll: true });
+    };
+  }, [open, mounted]);
+
+  if (!open || !mounted) return null;
+  return createPortal(
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={titleId}
+      aria-describedby={descriptionId}
+      aria-busy={busy}
+      className="fixed inset-0 m-0 h-dvh max-h-none w-screen max-w-none items-center justify-center border-0 bg-transparent p-4 text-ink open:flex backdrop:bg-[var(--scrim)]"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!busy) onCancel();
+      }}
+      onPointerDown={(event) => {
+        backdropPress.current = event.target === event.currentTarget;
+      }}
+      onClick={(event) => {
+        const clickedBackdrop = backdropPress.current && event.target === event.currentTarget;
+        backdropPress.current = false;
+        if (clickedBackdrop && !busy) onCancel();
+      }}
+    >
+      <div className="max-h-full w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl border border-line-strong bg-elevated p-5 shadow-[var(--shadow-sheet)] sm:p-6">
+        <h2 id={titleId} className="display text-xl">{title}</h2>
+        <div id={descriptionId} className="mt-2 break-words text-[13.5px] leading-relaxed text-ink-2">{description}</div>
+        <div className="mt-5 flex flex-wrap justify-end gap-2">
+          <button ref={cancelRef} type="button" className="btn" disabled={busy} onClick={onCancel}>{cancelLabel}</button>
+          <button
+            type="button"
+            disabled={busy}
+            className={cx('btn', tone === 'danger'
+              ? 'border-coral bg-coral-soft text-coral-ink hover:!border-coral-ink hover:!bg-coral-soft disabled:border-line disabled:bg-surface disabled:text-ink-3 disabled:opacity-100'
+              : 'btn-primary')}
+            onClick={() => void onConfirm()}
+          >
+            {busy ? <LoaderCircle size={16} className="motion-safe:animate-spin" aria-hidden /> : null}
+            {confirmLabel}
+          </button>
+        </div>
+      </div>
+    </dialog>,
+    document.body,
+  );
 }
 
 /**
