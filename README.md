@@ -196,14 +196,14 @@ PWA UI / Offline Outbox / In-App BYOM Agent / MCP OAuth 2.1 Clients
 | Web PWA | `@cadence/web` (`apps/web`) | Next.js App Router PWA, Cobalt & Tangerine Pop design system, 60 animated/static mascot assets, HTTP/OAuth/MCP routes |
 | Tooling & Fixtures | `scripts/`, `fixtures/` | Maintenance worker, streaming USDA importer, encrypted backup/restore, 22-case AI evals, `N1`–`B1` fixtures |
 
-Structural boundaries (`no_cycles`, pure domain, no `@cadence/db` or `@cadence/crypto` imports in agent/MCP/web) and verification gates are enforced by **Waypost 0.3.0** (`.waypost.yaml`, `.waypost.lock`):
+Structural boundaries (`no_cycles`, pure domain, no `@cadence/db` or `@cadence/crypto` imports in agent/MCP/web) and verification gates are enforced by **Waypost 0.6.0** (`.waypost.yaml`, `.waypost.lock`):
 
 ```sh
 waypost graph --check-boundaries
 waypost verify --all
 ```
 
-`waypost verify --all` runs all 9 policy gates: `waypost-boundaries`, `ts-typecheck`, `ts-typecheck-2`, `lint`, `lint-2`, `ts-test`, `db-integration`, `ai-eval-mock`, and `web-build-and-secrets`.
+`waypost verify --all` runs the boundary checks and every configured gate, including `ui-static` with `waypost-ui` 0.3.0.
 
 ---
 

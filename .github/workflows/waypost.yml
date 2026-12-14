@@ -32,7 +32,7 @@ jobs:
         id: waypost
         run: |
           WP="$RUNNER_TEMP/waypost-bin"
-          GOBIN="$WP" CGO_ENABLED=0 GOENV=off GOWORK=off GOTOOLCHAIN=auto go install github.com/Farzin312/waypost/cmd/waypost@v0.5.0
+          GOBIN="$WP" CGO_ENABLED=0 GOENV=off GOWORK=off GOTOOLCHAIN=auto go install github.com/Farzin312/waypost/cmd/waypost@dbf976e8cb01d3677ff0391c4a0cccb14073afab # v0.6.0
           echo "$WP" >> "$GITHUB_PATH"
           echo "sha=$(sha256sum "$WP/waypost" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
           "$WP/waypost" sync --check --offline --ref HEAD
@@ -41,22 +41,17 @@ jobs:
           node-version: "22"
           cache: "npm"
       - run: npm ci
-      - name: Build the pinned Waypost UI verifier
+      - name: Provision bundled Waypost UI
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
         run: |
           set -euo pipefail
-          tool="$RUNNER_TEMP/waypost-ui"
-          mkdir -p "$tool"
-          git -C "$tool" init --quiet
-          git -C "$tool" fetch --quiet --depth=1 https://github.com/Farzin312/waypost-ui.git f28b5801ca937e9ec4d6bb53a69013a00c92a83f
-          git -C "$tool" checkout --quiet --detach FETCH_HEAD
-          npm --prefix "$tool" ci --include=dev --ignore-scripts --no-audit --no-fund
-          npm --prefix "$tool" run build
-          mkdir -p "$tool/bin"
-          ln -s "$tool/dist/cli.js" "$tool/bin/waypost-ui"
-          test "$("$tool/bin/waypost-ui" --version)" = "0.2.0"
-          printf '%s\n' "$tool/bin" >> "$GITHUB_PATH"
+          WP="$RUNNER_TEMP/waypost-bin"
+          echo "${{ steps.waypost.outputs.sha }}  $WP/waypost" | /usr/bin/sha256sum -c -
+          ui="$("$WP/waypost" ui ensure --bundled --format path)"
+          [[ "$ui" == /* && "${ui##*/}" == waypost-ui && -x "$ui" ]]
+          test "$("$ui" --version)" = "0.3.0"
+          printf '%s\n' "$(dirname "$ui")" >> "$GITHUB_PATH"
       - name: Verify Waypost policy
         env:
           EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
