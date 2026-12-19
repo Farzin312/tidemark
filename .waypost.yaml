@@ -1,7 +1,7 @@
 # Waypost v1 repository contract. See https://github.com/Farzin312/waypost
 schema_version: "1"
 name: cadence
-extends: builtin:app-ui@1.3.0
+extends: builtin:app-ui@1.4.0
 description: Tidemark — Open-source, self-hostable, AI-native fitness, nutrition, and training instrument.
 policy:
   fail_closed_on_unmapped: true
