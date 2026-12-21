@@ -7,16 +7,19 @@
  *   driven by the SDK's `OAuthClientProvider` flow (discovery → DCR → authorize → token, RFC 8707 resource).
  * - Tokens are stored in a 0600 file under `~/.config/cadence-mcp/`. OS-keychain storage is a
  *   Slice-6 [U] item (04 §1); the file fallback is used until a keychain library is chosen.
+ * - Hosts start one bridge per agent session, so several processes share that file. Refresh tokens are
+ *   single use and a replay revokes the whole grant, so refreshes are serialized through a lock file.
  */
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile, chmod } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { UnauthorizedError, type OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 
@@ -53,14 +56,16 @@ export function parseBridgeArgs(argv: readonly string[]): BridgeArgs {
 interface StoredState {
   client?: OAuthClientInformationMixed;
   tokens?: OAuthTokens;
-  codeVerifier?: string;
 }
 
-class FileStateStore {
+const LOCK_STALE_MS = 30_000;
+const LOCK_POLL_MS = 50;
+
+export class FileStateStore {
   readonly path: string;
-  constructor(serverUrl: URL) {
+  constructor(serverUrl: URL, dir = process.env.CADENCE_MCP_STATE_DIR ?? join(homedir(), '.config', 'cadence-mcp')) {
     const key = createHash('sha256').update(serverUrl.origin).digest('hex').slice(0, 16);
-    this.path = join(process.env.CADENCE_MCP_STATE_DIR ?? join(homedir(), '.config', 'cadence-mcp'), `${key}.json`);
+    this.path = join(dir, `${key}.json`);
   }
   async load(): Promise<StoredState> {
     try {
@@ -69,19 +74,66 @@ class FileStateStore {
       return {};
     }
   }
+  /** Write-then-rename, so another bridge never reads a half-written file. */
   async save(state: StoredState): Promise<void> {
     await mkdir(join(this.path, '..'), { recursive: true, mode: 0o700 });
-    await writeFile(this.path, JSON.stringify(state), { mode: 0o600 });
-    await chmod(this.path, 0o600);
+    const tmp = `${this.path}.${randomUUID()}.tmp`;
+    await writeFile(tmp, JSON.stringify(state), { mode: 0o600 });
+    await rename(tmp, this.path);
+  }
+  /** Cross-process mutex (`mkdir` is atomic). A lock left by a crashed bridge expires. */
+  async withLock<T>(fn: () => Promise<T>): Promise<T> {
+    const lock = `${this.path}.lock`;
+    await mkdir(join(this.path, '..'), { recursive: true, mode: 0o700 });
+    for (;;) {
+      try {
+        await mkdir(lock);
+        break;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+        const held = await stat(lock).catch(() => null);
+        if (held && Date.now() - held.mtimeMs > LOCK_STALE_MS) await rm(lock, { recursive: true, force: true });
+        else await new Promise((resolve) => setTimeout(resolve, LOCK_POLL_MS));
+      }
+    }
+    try {
+      return await fn();
+    } finally {
+      await rm(lock, { recursive: true, force: true });
+    }
   }
 }
 
-class LoopbackOAuthProvider implements OAuthClientProvider {
+/**
+ * Token-endpoint fetch that rotates each refresh token once across all bridges. If another process
+ * already rotated the token being presented, its result is returned instead of replaying the old one.
+ */
+export function createRefreshSafeFetch(store: FileStateStore, baseFetch: FetchLike = fetch): FetchLike {
+  return async (url, init) => {
+    const body = init?.body;
+    const presented = body instanceof URLSearchParams && body.get('grant_type') === 'refresh_token' ? body.get('refresh_token') : null;
+    if (!presented) return baseFetch(url, init);
+    return store.withLock(async () => {
+      const state = await store.load();
+      if (state.tokens?.refresh_token && state.tokens.refresh_token !== presented) return Response.json(state.tokens);
+      const res = await baseFetch(url, init);
+      if (res.ok) {
+        const rotated = (await res.clone().json()) as OAuthTokens;
+        await store.save({ ...state, tokens: { ...state.tokens, ...rotated } });
+      }
+      return res;
+    });
+  };
+}
+
+export class LoopbackOAuthProvider implements OAuthClientProvider {
+  /** This process's own sign-in, kept apart from the shared file until its tokens arrive. */
+  private pending: { client?: OAuthClientInformationMixed; codeVerifier?: string } = {};
+
   constructor(
     private readonly redirect: string,
     private readonly scope: string,
     private readonly store: FileStateStore,
-    private saved: StoredState,
     private readonly onRedirect: (url: URL) => void,
   ) {}
 
@@ -100,37 +152,42 @@ class LoopbackOAuthProvider implements OAuthClientProvider {
     };
   }
 
-  clientInformation(): OAuthClientInformationMixed | undefined {
-    return this.saved.client;
+  async clientInformation(): Promise<OAuthClientInformationMixed | undefined> {
+    return this.pending.client ?? (await this.store.load()).client;
   }
   async saveClientInformation(info: OAuthClientInformationMixed): Promise<void> {
-    this.saved = { ...this.saved, client: info };
-    await this.store.save(this.saved);
+    this.pending.client = info;
   }
-  tokens(): OAuthTokens | undefined {
-    return this.saved.tokens;
+  /** Always read from disk: another bridge may have refreshed since the last request. */
+  async tokens(): Promise<OAuthTokens | undefined> {
+    return (await this.store.load()).tokens;
   }
+  /** Tokens only work with the client they were issued to, so both are written together. */
   async saveTokens(tokens: OAuthTokens): Promise<void> {
-    this.saved = { ...this.saved, tokens };
-    await this.store.save(this.saved);
+    const client = await this.clientInformation();
+    await this.store.save({ ...(client ? { client } : {}), tokens });
+    this.pending = {};
   }
   redirectToAuthorization(url: URL): void {
     this.onRedirect(url);
   }
   async saveCodeVerifier(v: string): Promise<void> {
-    this.saved = { ...this.saved, codeVerifier: v };
-    await this.store.save(this.saved);
+    const client = await this.clientInformation();
+    this.pending = { ...(client ? { client } : {}), codeVerifier: v };
   }
   codeVerifier(): string {
-    if (!this.saved.codeVerifier) throw new Error('No PKCE code verifier saved');
-    return this.saved.codeVerifier;
+    if (!this.pending.codeVerifier) throw new Error('No PKCE code verifier saved');
+    return this.pending.codeVerifier;
   }
   async invalidateCredentials(scope: 'all' | 'client' | 'tokens' | 'verifier' | 'discovery'): Promise<void> {
-    if (scope === 'all') this.saved = {};
-    else if (scope === 'client') delete this.saved.client;
-    else if (scope === 'tokens') delete this.saved.tokens;
-    else if (scope === 'verifier') delete this.saved.codeVerifier;
-    await this.store.save(this.saved);
+    if (scope === 'verifier') delete this.pending.codeVerifier;
+    if (scope === 'all' || scope === 'client') this.pending = {};
+    if (scope === 'all') await this.store.save({});
+    if (scope === 'client' || scope === 'tokens') {
+      const state = await this.store.load();
+      delete state[scope];
+      await this.store.save(state);
+    }
   }
 }
 
@@ -191,13 +248,13 @@ export async function runStdioBridge(argv: readonly string[]): Promise<void> {
   const store = new FileStateStore(args.server);
   const loopback = await startLoopback();
   let pendingCode: Promise<string> | null = null;
-  const provider = new LoopbackOAuthProvider(loopback.redirectUrl, args.scope, store, await store.load(), (url) => {
+  const provider = new LoopbackOAuthProvider(loopback.redirectUrl, args.scope, store, (url) => {
     pendingCode = loopback.nextCode();
     process.stderr.write(`cadence-mcp: authorize this device in your browser:\n  ${url.toString()}\n`);
     if (!args.noBrowser) openBrowser(url.toString());
   });
 
-  const remote = new StreamableHTTPClientTransport(args.mcpUrl, { authProvider: provider });
+  const remote = new StreamableHTTPClientTransport(args.mcpUrl, { authProvider: provider, fetch: createRefreshSafeFetch(store) });
   const local = new StdioServerTransport();
 
   const forward = async (msg: JSONRPCMessage): Promise<void> => {
@@ -236,6 +293,8 @@ export async function runStdioBridge(argv: readonly string[]): Promise<void> {
     await local.close().catch(() => undefined);
   };
   local.onclose = () => void shutdown();
+  // The SDK transport ignores stdin EOF, so without this a bridge outlives a host that crashed or quit.
+  process.stdin.once('end', () => void shutdown().finally(() => process.exit(0)));
   process.on('SIGINT', () => void shutdown().finally(() => process.exit(0)));
   process.on('SIGTERM', () => void shutdown().finally(() => process.exit(0)));
 
