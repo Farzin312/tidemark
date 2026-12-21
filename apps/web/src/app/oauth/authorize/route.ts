@@ -9,6 +9,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 import { getContainer } from '../../../server/container';
 import { currentSession } from '../../../server/http';
+import { restoreVercelLoopbackRedirectUri } from './loopback';
 
 export const dynamic = 'force-dynamic';
 
@@ -39,6 +40,8 @@ function paramsFrom(src: URLSearchParams | FormData): AuthorizeParams {
     const v = src.get(k);
     if (typeof v === 'string' && v !== '') out[k] = v;
   }
+  const restored = restoreVercelLoopbackRedirectUri(out.redirect_uri);
+  if (restored !== undefined) out.redirect_uri = restored;
   return out;
 }
 
@@ -104,19 +107,25 @@ label{display:flex;gap:.65rem;align-items:center;min-height:44px;padding:.25rem 
 input[type=checkbox]{flex:none;width:1rem;height:1rem;margin:0;accent-color:var(--accent);cursor:pointer}
 .note{color:var(--muted);font-size:.875rem;margin:.9rem 0 0}
 .actions{display:flex;justify-content:flex-end;gap:.65rem;margin-top:1.25rem;padding-top:1rem;border-top:1px solid var(--line)}
-button{min-height:44px;padding:.5rem 1rem;border:1px solid var(--line);border-radius:.5rem;background:transparent;color:var(--fg);font:inherit;font-weight:600;cursor:pointer}
+button,a.btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:.5rem 1rem;border:1px solid var(--line);border-radius:.5rem;background:transparent;color:var(--fg);font:inherit;font-weight:600;text-decoration:none;cursor:pointer}
 button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
-button:hover{background:var(--card)}
+button:hover,a.btn:hover{background:var(--card)}
 button.primary:hover{background:#ad3e29;border-color:#ad3e29}
 :focus-visible{outline:2px solid var(--focus);outline-offset:3px}
 @media (min-width:36rem){.permissions{grid-template-columns:repeat(auto-fit,minmax(14rem,1fr));gap:1.5rem}}
-@media (max-width:24rem){.details div{grid-template-columns:1fr;gap:.125rem}.actions button{flex:1}}
+@media (max-width:24rem){.details div{grid-template-columns:1fr;gap:.125rem}.actions button,.actions a.btn{flex:1}}
 </style></head>
 <body><main>${WORDMARK}${inner}</main></body></html>`;
 }
 
 function errorPage(message: string, status = 400): Response {
-  return html(page('Authorization error', `<h1>Can’t authorize this app</h1><p class="intro">${esc(message)}</p>`), status);
+  return html(
+    page(
+      'Authorization error',
+      `<h1>Can’t authorize this app</h1><p class="intro">${esc(message)}</p><p class="note">Return to the app you started from and try connecting again.</p><div class="actions"><a class="btn" href="/">Open Tidemark</a></div>`,
+    ),
+    status,
+  );
 }
 
 export async function GET(req: NextRequest): Promise<Response> {
@@ -124,7 +133,9 @@ export async function GET(req: NextRequest): Promise<Response> {
   const params = paramsFrom(req.nextUrl.searchParams);
   const session = await currentSession(req);
   if (!session) {
-    const next = `/oauth/authorize?${req.nextUrl.searchParams.toString()}`;
+    const nextParams = new URLSearchParams(req.nextUrl.searchParams);
+    if (params.redirect_uri) nextParams.set('redirect_uri', params.redirect_uri);
+    const next = `/oauth/authorize?${nextParams.toString()}`;
     return Response.redirect(new URL(`/login?next=${encodeURIComponent(next)}`, c.config.publicUrl), 303);
   }
   const v = await c.oauth.validateAuthorizationRequest(params, { userId: session.user.id });
