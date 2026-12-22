@@ -1,6 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "ignoreCommand": "[ \"$VERCEL_ENV\" = production ] || exit 0; [ -n \"$VERCEL_GIT_PREVIOUS_SHA\" ] || exit 1; git diff --quiet \"$VERCEL_GIT_PREVIOUS_SHA\" HEAD -- :/ ':(top,exclude)docs' ':(top,exclude).agents' ':(top,exclude).claude' ':(top,exclude).github' ':(top,exclude)AGENTS.md' ':(top,exclude,glob).waypost*' && exit 0; exit 1",
+  "ignoreCommand": "[ \"$VERCEL_ENV\" = production ] || exit 0; [ -n \"$VERCEL_GIT_PREVIOUS_SHA\" ] || exit 1; git diff --quiet \"$VERCEL_GIT_PREVIOUS_SHA\" HEAD -- :/ ':!/docs' ':!/.agents' ':!/.claude' ':!/.github' ':!/AGENTS.md' ':!/.waypost*' || exit 1",
   "installCommand": "npm install",
   "buildCommand": "npm run build",
   "crons": [
