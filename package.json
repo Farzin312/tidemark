@@ -33,7 +33,7 @@
     "dev": "npm --workspace @cadence/web run dev",
     "build": "npm --workspace @cadence/web run build",
     "start": "npm --workspace @cadence/web run start",
-    "build:bridge": "esbuild packages/mcp/bin/cadence-mcp.ts --bundle --platform=node --format=esm --target=node22 --outfile=packages/mcp/dist/cadence-mcp.mjs",
+    "build:bridge": "esbuild packages/mcp/src/cli/main.ts --bundle --platform=node --format=esm --target=node22 '--banner:js=#!/usr/bin/env node' --outfile=packages/mcp/dist/cadence-mcp.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "npm --workspace @cadence/web run lint",
     "test": "vitest run --exclude \"**/*.db.spec.ts\"",

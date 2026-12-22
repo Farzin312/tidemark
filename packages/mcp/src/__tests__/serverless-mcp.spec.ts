@@ -211,6 +211,7 @@ it('refuses an idle SSE stream on the instance that owns the session', async () 
   expect(get.headers.get('allow')).toBe('POST, DELETE');
   expectCors(get);
   expect((await warm.handle(request(token, 'GET', 'missing-session'))).status).toBe(404);
+  expect((await warm.handle(request(token, 'GET'))).status).toBe(405);
   const listed = await warm.handle(request(token, 'POST', sessionId, list));
   expect(listed.status).toBe(200);
   expect(warm.sessionCount()).toBe(1);

@@ -46,6 +46,11 @@ function jsonRpcError(status: number, code: number, message: string, headers: Re
   });
 }
 
+/** This server never pushes messages, so on Vercel an open stream would sit idle until the function times out. */
+function noStream(): Response {
+  return jsonRpcError(405, -32000, 'No live SSE stream on this instance. Use POST for MCP requests.', { allow: 'POST, DELETE' });
+}
+
 const MCP_METHODS = 'GET, POST, DELETE, OPTIONS';
 const OAUTH_METHODS = 'POST, OPTIONS';
 
@@ -228,10 +233,7 @@ export function createMcpHttpHandler(opts: McpHttpHandlerOptions): McpHttpHandle
         sessions.delete(sessionId);
         return res;
       }
-      if (req.method === 'GET' && (!entry || opts.enableJsonResponse)) {
-        // This server never pushes messages, so on Vercel an open stream would sit idle until the function times out.
-        return jsonRpcError(405, -32000, 'No live SSE stream on this instance. Use POST for MCP requests.', { allow: 'POST, DELETE' });
-      }
+      if (req.method === 'GET' && (!entry || opts.enableJsonResponse)) return noStream();
       if (!entry) {
         if (msgs.some((m) => isInitializeRequest(m))) {
           return jsonRpcError(400, -32600, 'Invalid Request: Server already initialized');
@@ -246,6 +248,7 @@ export function createMcpHttpHandler(opts: McpHttpHandlerOptions): McpHttpHandle
 
     const forbidden = scopeCheck(principal, msgs);
     if (forbidden) return forbidden;
+    if (req.method === 'GET' && opts.enableJsonResponse) return noStream();
     if (req.method !== 'POST') {
       return jsonRpcError(400, -32000, 'Bad Request: Mcp-Session-Id header is required');
     }

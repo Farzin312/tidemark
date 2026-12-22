@@ -8,7 +8,8 @@
  * - Tokens are stored in a 0600 file under `~/.config/cadence-mcp/`. OS-keychain storage is a
  *   Slice-6 [U] item (04 §1); the file fallback is used until a keychain library is chosen.
  * - Hosts start one bridge per agent session, so several processes share that file. Refresh tokens are
- *   single use and a replay revokes the whole grant, so refreshes are serialized through a lock file.
+ *   single use and a replay revokes the whole grant, so that file is only written under a lock, and
+ *   never with tokens another process has already replaced.
  */
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -58,11 +59,31 @@ interface StoredState {
   tokens?: OAuthTokens;
 }
 
-const LOCK_STALE_MS = 30_000;
 const LOCK_POLL_MS = 50;
+/** A lock that names no process: a bridge died while writing it, or it is an older bridge's directory. */
+const LOCK_UNOWNED_MS = 30_000;
+/** Longer than any request can take (fetch gives up after 5 + 5 minutes), so its process id was reused. */
+const LOCK_MAX_MS = 10 * 60_000;
+/** Hosts stop a bridge that has not quit after about 2 seconds, so ending the remote session must not hold it up. */
+const END_SESSION_MS = 1_000;
+
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
+const isTaken = (e: unknown): boolean => (e as NodeJS.ErrnoException).code === 'EEXIST';
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 export class FileStateStore {
   readonly path: string;
+  /** Refresh tokens this process got from a refresh, which stored them itself. */
+  readonly refreshed = new Set<string>();
+  private readonly running = new Set<Promise<unknown>>();
   constructor(serverUrl: URL, dir = process.env.CADENCE_MCP_STATE_DIR ?? join(homedir(), '.config', 'cadence-mcp')) {
     const key = createHash('sha256').update(serverUrl.origin).digest('hex').slice(0, 16);
     this.path = join(dir, `${key}.json`);
@@ -81,32 +102,76 @@ export class FileStateStore {
     await writeFile(tmp, JSON.stringify(state), { mode: 0o600 });
     await rename(tmp, this.path);
   }
-  /** Cross-process mutex (`mkdir` is atomic). A lock left by a crashed bridge expires. */
+  /** Cross-process mutex: a file that names its owner. It is kept while the owner runs, however slow the owner is. */
   async withLock<T>(fn: () => Promise<T>): Promise<T> {
     const lock = `${this.path}.lock`;
+    const owner = `${process.pid} ${randomUUID()}`;
     await mkdir(join(this.path, '..'), { recursive: true, mode: 0o700 });
     for (;;) {
       try {
-        await mkdir(lock);
+        await writeFile(lock, owner, { flag: 'wx', mode: 0o600 });
         break;
       } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-        const held = await stat(lock).catch(() => null);
-        if (held && Date.now() - held.mtimeMs > LOCK_STALE_MS) await rm(lock, { recursive: true, force: true });
-        else await new Promise((resolve) => setTimeout(resolve, LOCK_POLL_MS));
+        if (!isTaken(e)) throw e;
+        if (await this.isAbandoned(lock)) await this.clearAbandoned(lock);
+        else await sleep(LOCK_POLL_MS);
       }
     }
+    const run = (async () => {
+      try {
+        return await fn();
+      } finally {
+        if ((await readFile(lock, 'utf8').catch(() => '')) === owner) await rm(lock, { force: true });
+      }
+    })();
+    this.running.add(run);
     try {
-      return await fn();
+      return await run;
     } finally {
-      await rm(lock, { recursive: true, force: true });
+      this.running.delete(run);
+    }
+  }
+  /** Resolves once this process holds no lock, so exiting cannot lose a token the server has just rotated. */
+  async settled(): Promise<void> {
+    while (this.running.size > 0) await Promise.allSettled(this.running);
+  }
+  private async isAbandoned(lock: string): Promise<boolean> {
+    const held = await stat(lock).catch(() => null);
+    if (!held) return false;
+    const age = Date.now() - held.mtimeMs;
+    const pid = Number.parseInt(await readFile(lock, 'utf8').catch(() => ''), 10);
+    return pid > 0 ? !isRunning(pid) || age > LOCK_MAX_MS : age > LOCK_UNOWNED_MS;
+  }
+  /** One process at a time, looking again first: otherwise a slow one could remove the lock that replaced the abandoned one. */
+  private async clearAbandoned(lock: string): Promise<void> {
+    const guard = `${lock}.clearing`;
+    try {
+      await mkdir(guard);
+    } catch (e) {
+      if (!isTaken(e)) throw e;
+      const held = await stat(guard).catch(() => null);
+      if (held && Date.now() - held.mtimeMs > LOCK_UNOWNED_MS) await rm(guard, { recursive: true, force: true });
+      else await sleep(LOCK_POLL_MS);
+      return;
+    }
+    try {
+      if (await this.isAbandoned(lock)) await rm(lock, { recursive: true, force: true });
+    } finally {
+      await rm(guard, { recursive: true, force: true });
     }
   }
 }
 
+async function oauthError(res: Response): Promise<unknown> {
+  const body: unknown = await res.clone().json().catch(() => null);
+  return body && typeof body === 'object' && 'error' in body ? body.error : undefined;
+}
+
 /**
- * Token-endpoint fetch that rotates each refresh token once across all bridges. If another process
- * already rotated the token being presented, its result is returned instead of replaying the old one.
+ * Token-endpoint fetch that rotates each refresh token once across all bridges. Only the stored client and
+ * token are ever sent, always as the pair they were issued as. If another process replaced the token being
+ * presented, the stored one is returned instead, and a pair the server rejects is removed here, while it is
+ * certain which pair that was.
  */
 export function createRefreshSafeFetch(store: FileStateStore, baseFetch: FetchLike = fetch): FetchLike {
   return async (url, init) => {
@@ -115,11 +180,23 @@ export function createRefreshSafeFetch(store: FileStateStore, baseFetch: FetchLi
     if (!presented) return baseFetch(url, init);
     return store.withLock(async () => {
       const state = await store.load();
-      if (state.tokens?.refresh_token && state.tokens.refresh_token !== presented) return Response.json(state.tokens);
-      const res = await baseFetch(url, init);
+      const stored = state.tokens?.refresh_token;
+      if (!stored) return Response.json({ error: 'invalid_grant', error_description: 'No longer signed in' }, { status: 400 });
+      if (stored !== presented) {
+        store.refreshed.add(stored);
+        return Response.json(state.tokens);
+      }
+      const params = new URLSearchParams(body);
+      if (state.client) params.set('client_id', state.client.client_id);
+      const res = await baseFetch(url, { ...init, body: params });
       if (res.ok) {
-        const rotated = (await res.clone().json()) as OAuthTokens;
-        await store.save({ ...state, tokens: { ...state.tokens, ...rotated } });
+        const tokens = { ...state.tokens, ...((await res.clone().json()) as OAuthTokens) };
+        store.refreshed.add(tokens.refresh_token ?? stored);
+        await store.save({ ...state, tokens });
+      } else {
+        const error = await oauthError(res);
+        if (error === 'invalid_client' || error === 'unauthorized_client') await store.save({});
+        else if (error === 'invalid_grant') await store.save(state.client ? { client: state.client } : {});
       }
       return res;
     });
@@ -164,9 +241,16 @@ export class LoopbackOAuthProvider implements OAuthClientProvider {
   }
   /** Tokens only work with the client they were issued to, so both are written together. */
   async saveTokens(tokens: OAuthTokens): Promise<void> {
-    const client = await this.clientInformation();
-    await this.store.save({ ...(client ? { client } : {}), tokens });
-    this.pending = {};
+    const { client: own, codeVerifier } = this.pending;
+    const refreshed = this.store.refreshed.has(tokens.refresh_token ?? '');
+    await this.store.withLock(async () => {
+      const state = await this.store.load();
+      // The refresh stored these already. This only adds the SDK's issuer stamp, unless another bridge has moved on.
+      if (refreshed && state.tokens?.refresh_token !== tokens.refresh_token) return;
+      const client = own && (!refreshed || own.client_id === state.client?.client_id) ? own : state.client;
+      await this.store.save({ ...(client ? { client } : {}), tokens });
+    });
+    if (!refreshed || !codeVerifier) this.pending = {}; // else this process's own sign-in is still open in the browser
   }
   redirectToAuthorization(url: URL): void {
     this.onRedirect(url);
@@ -181,13 +265,12 @@ export class LoopbackOAuthProvider implements OAuthClientProvider {
   }
   async invalidateCredentials(scope: 'all' | 'client' | 'tokens' | 'verifier' | 'discovery'): Promise<void> {
     if (scope === 'verifier') delete this.pending.codeVerifier;
-    if (scope === 'all' || scope === 'client') this.pending = {};
-    if (scope === 'all') await this.store.save({});
-    if (scope === 'client' || scope === 'tokens') {
-      const state = await this.store.load();
-      delete state[scope];
-      await this.store.save(state);
-    }
+    if (scope !== 'all' && scope !== 'client') return; // a refresh that fails removes its own tokens
+    const rejected = this.pending.client?.client_id;
+    this.pending = {};
+    await this.store.withLock(async () => {
+      if (rejected && (await this.store.load()).client?.client_id === rejected) await this.store.save({});
+    });
   }
 }
 
@@ -288,7 +371,8 @@ export async function runStdioBridge(argv: readonly string[]): Promise<void> {
 
   const shutdown = async () => {
     loopback.server.close();
-    await remote.terminateSession().catch(() => undefined);
+    await Promise.race([remote.terminateSession().catch(() => undefined), sleep(END_SESSION_MS)]);
+    await store.settled();
     await remote.close().catch(() => undefined);
     await local.close().catch(() => undefined);
   };
