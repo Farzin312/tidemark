@@ -203,6 +203,34 @@ it('rejects cold GET and terminates a cold session across instances on DELETE', 
   await warm.closeAll();
 });
 
+it('refuses an idle SSE stream on the instance that owns the session', async () => {
+  const token = await tokenFor('user-a');
+  const { warm, sessionId } = await initialized(token);
+  const get = await warm.handle(request(token, 'GET', sessionId));
+  expect(get.status).toBe(405);
+  expect(get.headers.get('allow')).toBe('POST, DELETE');
+  expectCors(get);
+  expect((await warm.handle(request(token, 'GET', 'missing-session'))).status).toBe(404);
+  expect((await warm.handle(request(token, 'GET'))).status).toBe(405);
+  const listed = await warm.handle(request(token, 'POST', sessionId, list));
+  expect(listed.status).toBe(200);
+  expect(warm.sessionCount()).toBe(1);
+  await warm.closeAll();
+});
+
+it('keeps the SSE stream on hosts that answer with SSE', async () => {
+  const token = await tokenFor('user-a');
+  const mcp = handler({ enableJsonResponse: false });
+  const started = await mcp.handle(request(token, 'POST', undefined, {
+    id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } },
+  }));
+  const get = await mcp.handle(request(token, 'GET', started.headers.get('mcp-session-id')!));
+  expect(get.status).toBe(200);
+  expect(get.headers.get('content-type')).toBe('text/event-stream');
+  await get.body?.cancel();
+  await mcp.closeAll();
+});
+
 it('rejects a different user or unknown session on a cold instance', async () => {
   const token = await tokenFor('user-a');
   const other = await tokenFor('user-b');

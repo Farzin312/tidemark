@@ -146,15 +146,15 @@ Cursor remote configuration:
 }
 ```
 
-Or use the local stdio-to-HTTP OAuth bridge (RFC 8252 loopback callback) from a local checkout:
+Or use the local stdio-to-HTTP OAuth bridge (RFC 8252 loopback callback) from a local checkout, after `npm run build:bridge` (Node 22.13 or newer):
 
 ```json
 {
   "mcpServers": {
     "tidemark": {
-      "command": "/absolute/path/to/tidemark/node_modules/.bin/tsx",
+      "command": "node",
       "args": [
-        "/absolute/path/to/tidemark/packages/mcp/bin/cadence-mcp.ts",
+        "/absolute/path/to/tidemark/packages/mcp/dist/cadence-mcp.mjs",
         "--server", "https://YOUR-HOST",
         "--scope", "nutrition:read"
       ]

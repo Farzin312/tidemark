@@ -17,7 +17,7 @@ export interface McpHttpHandlerOptions {
   allowedOrigins?: readonly string[];
   /** Per-token limits: 120 req/min overall, 30 writes/min, 10 `meals_preview_log`/min (04 §2.3 step 9). */
   rateLimiter?: RateLimiterPort;
-  /** Return plain JSON instead of SSE for POST responses (tests / simple hosts). */
+  /** Never use SSE: POST answers in plain JSON and GET answers 405 (serverless hosts, tests). */
   enableJsonResponse?: boolean;
   supportedProtocolVersions?: readonly string[];
   /** Upper bound on live in-memory sessions in this process. */
@@ -44,6 +44,11 @@ function jsonRpcError(status: number, code: number, message: string, headers: Re
     status,
     headers: { 'content-type': 'application/json', ...headers },
   });
+}
+
+/** This server never pushes messages, so on Vercel an open stream would sit idle until the function times out. */
+function noStream(): Response {
+  return jsonRpcError(405, -32000, 'No live SSE stream on this instance. Use POST for MCP requests.', { allow: 'POST, DELETE' });
 }
 
 const MCP_METHODS = 'GET, POST, DELETE, OPTIONS';
@@ -228,10 +233,8 @@ export function createMcpHttpHandler(opts: McpHttpHandlerOptions): McpHttpHandle
         sessions.delete(sessionId);
         return res;
       }
+      if (req.method === 'GET' && (!entry || opts.enableJsonResponse)) return noStream();
       if (!entry) {
-        if (req.method === 'GET') {
-          return jsonRpcError(405, -32000, 'No live SSE stream on this instance. Use POST for MCP requests.', { allow: 'POST, DELETE' });
-        }
         if (msgs.some((m) => isInitializeRequest(m))) {
           return jsonRpcError(400, -32600, 'Invalid Request: Server already initialized');
         }
@@ -245,6 +248,7 @@ export function createMcpHttpHandler(opts: McpHttpHandlerOptions): McpHttpHandle
 
     const forbidden = scopeCheck(principal, msgs);
     if (forbidden) return forbidden;
+    if (req.method === 'GET' && opts.enableJsonResponse) return noStream();
     if (req.method !== 'POST') {
       return jsonRpcError(400, -32000, 'Bad Request: Mcp-Session-Id header is required');
     }

@@ -112,21 +112,21 @@ Cursor supports a remote MCP entry in its MCP configuration.
 {"mcpServers":{"cadence":{"url":"https://YOUR-HOST/api/mcp"}}}
 ```
 
-For a desktop client with stdio support, install Node 22 and run `npm ci` in a local Cadence checkout. Configure the client to launch the checkout's `node_modules/.bin/tsx` with the absolute bridge path. The bridge opens a browser for sign-in, consent and a loopback callback. Cloud-hosted connectors need network access from their own infrastructure. A local desktop bridge lets the host stay on the tailnet.
+For a desktop client with stdio support, install Node 22.13 or newer and run `npm ci` in a local Cadence checkout. Run `npm run build:bridge` there and configure the client to launch the bundle it writes. Each client session starts its own bridge, and the bundle needs about half the memory of running the TypeScript source through `tsx`. Rebuild it after an update. The bridge opens a browser for sign-in, consent and a loopback callback. Cloud-hosted connectors need network access from their own infrastructure. A local desktop bridge lets the host stay on the tailnet.
 
 ```json
 {
   "mcpServers": {
     "cadence": {
-      "command": "/absolute/path/to/cadence/node_modules/.bin/tsx",
-      "args": ["/absolute/path/to/cadence/packages/mcp/bin/cadence-mcp.ts",
+      "command": "node",
+      "args": ["/absolute/path/to/cadence/packages/mcp/dist/cadence-mcp.mjs",
                "--server", "https://YOUR-HOST", "--scope", "nutrition:read"]
     }
   }
 }
 ```
 
-Grant only the scopes the integration needs. The desktop bridge stores OAuth state under `~/.config/cadence-mcp/`. Revoke a client from Cadence's MCP client settings when retiring the integration.
+Grant only the scopes the integration needs. The desktop bridge stores OAuth state under `~/.config/cadence-mcp/`, and every bridge for the same host shares one sign-in. Revoke a client from Cadence's MCP client settings when retiring the integration.
 
 ## Community and family accounts
 
