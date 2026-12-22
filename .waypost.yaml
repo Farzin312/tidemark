@@ -1,7 +1,7 @@
 # Waypost v1 repository contract. See https://github.com/Farzin312/waypost
 schema_version: "1"
 name: cadence
-extends: builtin:app-ui@1.4.0
+extends: builtin:app-ui@1.5.0
 description: Tidemark — Open-source, self-hostable, AI-native fitness, nutrition, and training instrument.
 policy:
   fail_closed_on_unmapped: true
@@ -13,6 +13,7 @@ policy:
     - "AGENTS.md"
     - "CLAUDE.md"
     - ".agents/**"
+    - ".claude/**"
     - ".github/workflows/**"
     - "package.json"
     - "package-lock.json"
@@ -127,6 +128,11 @@ skills:
     trigger: on-demand
     components: [cadence-crypto, cadence-db]
     paths: ["packages/crypto/**", "packages/db/migrations/**", "packages/app/src/auth.ts", "apps/web/src/middleware.ts", "Dockerfile", "docker-compose.yml", "vercel.json", ".env*.example"]
+agents:
+  - id: tidemark-trust-and-math-reviewer
+    kind: invariant
+    purpose: context-isolation
+    read_only: true
 guard_policy:
   mode: ratchet
   baseline: .waypost.guard-baseline.json
@@ -297,6 +303,7 @@ components:
       - AGENTS.md
       - CLAUDE.md
       - .agents/**
+      - .claude/**
       - .waypost.yaml
       - .waypost.lock
       - .waypost.guard-baseline.json
