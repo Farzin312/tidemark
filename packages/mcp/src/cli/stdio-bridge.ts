@@ -59,9 +59,10 @@ interface StoredState {
 
 const LOCK_POLL_MS = 50;
 const SQLITE_BUSY = 5;
-/** How often a bridge waiting for its own browser sign-in checks whether another one has signed in. */
+/** How long one bridge keeps its sign-in page open, and how long the others wait for it before they report an error. */
+const SIGN_IN_LIMIT_MS = 3 * 60_000;
+const SIGN_IN_WAIT_MS = 60_000;
 const SIGN_IN_POLL_MS = 1_000;
-const SIGN_IN_LIMIT_MS = 10 * 60_000;
 /** Hosts stop a bridge that has not quit after about 2 seconds, so ending the remote session must not hold it up. */
 const END_SESSION_MS = 1_000;
 
@@ -79,8 +80,9 @@ export class FileStateStore {
   async load(): Promise<StoredState> {
     try {
       return JSON.parse(await readFile(this.path, 'utf8')) as StoredState;
-    } catch {
-      return {};
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT' || e instanceof SyntaxError) return {};
+      throw e; // Reading it as empty would let a refresh replace a good sign-in with nothing.
     }
   }
   /** Call it inside `withLock`. Write-then-rename, so another bridge never reads a half-written file. */
@@ -89,28 +91,9 @@ export class FileStateStore {
     await writeFile(tmp, JSON.stringify(state), { mode: 0o600 });
     await rename(tmp, this.path);
   }
-  /**
-   * Cross-process mutex: an open SQLite transaction on an empty database. The operating system holds that lock and
-   * drops it when the process ends, so it needs no expiry, which a slow request or a sleeping computer could outlast.
-   */
-  async withLock<T>(fn: () => Promise<T>): Promise<T> {
-    const file = `${this.path}.lock.sqlite`;
-    await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-    await writeFile(file, '', { flag: 'a', mode: 0o600 });
-    const { DatabaseSync } = await import('node:sqlite');
-    const lock = new DatabaseSync(file);
-    const tryLock = (): boolean => {
-      try {
-        lock.exec('BEGIN IMMEDIATE');
-        return true;
-      } catch (e) {
-        if (((e as { errcode?: number }).errcode ?? 0) % 256 === SQLITE_BUSY) return false;
-        throw e;
-      }
-    };
-    try {
-      while (!tryLock()) await sleep(LOCK_POLL_MS);
-      if (this.closing) throw new Error('The bridge is closing');
+  /** For reading and replacing the stored sign-in. `close` waits for it. */
+  withLock<T>(fn: () => Promise<T>): Promise<T> {
+    return this.lock('lock', LOCK_POLL_MS, Infinity, async () => {
       const run = fn();
       this.running.add(run);
       try {
@@ -118,9 +101,48 @@ export class FileStateStore {
       } finally {
         this.running.delete(run);
       }
+    });
+  }
+  /** Held while a sign-in page is open, so bridges that all need one open a single page. */
+  withSignInLock<T>(fn: () => Promise<T>): Promise<T> {
+    return this.lock('sign-in', SIGN_IN_POLL_MS, SIGN_IN_WAIT_MS, fn);
+  }
+  /**
+   * Cross-process mutex: an open SQLite transaction on an empty database. The operating system holds that lock and
+   * drops it when the process ends, so it needs no expiry, which a slow request or a sleeping computer could outlast.
+   */
+  private async lock<T>(name: string, pollMs: number, waitMs: number, fn: () => Promise<T>): Promise<T> {
+    this.assertOpen();
+    const file = `${this.path}.${name}.sqlite`;
+    await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+    // Only creates it. Opening and closing the file outside SQLite would drop a lock this process already holds.
+    await writeFile(file, '', { flag: 'wx', mode: 0o600 }).catch(() => undefined);
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(file);
+    const tryLock = (): boolean => {
+      try {
+        db.exec('BEGIN IMMEDIATE');
+        return true;
+      } catch (e) {
+        if (((e as { errcode?: number }).errcode ?? 0) % 256 === SQLITE_BUSY) return false;
+        throw e;
+      }
+    };
+    try {
+      const deadline = Date.now() + waitMs;
+      while (!tryLock()) {
+        if (Date.now() > deadline) throw new Error('Another session is waiting for you to sign in. Finish that in the browser, then try again.');
+        await sleep(pollMs);
+        this.assertOpen();
+      }
+      this.assertOpen();
+      return await fn();
     } finally {
-      lock.close();
+      db.close();
     }
+  }
+  assertOpen(): void {
+    if (this.closing) throw new Error('The bridge is closing');
   }
   /** Starts no more locked work and waits for what is running, so exiting cannot lose a token the server just rotated. */
   async close(): Promise<void> {
@@ -133,6 +155,8 @@ export class FileStateStore {
 class SignInAttempt implements OAuthClientProvider {
   authorizationUrl: URL | undefined;
   private verifier: string | undefined;
+  private redeemed = false;
+  private readonly nonce = randomUUID();
 
   constructor(
     readonly redirectUrl: string,
@@ -173,11 +197,18 @@ class SignInAttempt implements OAuthClientProvider {
   saveCodeVerifier(verifier: string): void {
     this.verifier = verifier;
   }
+  /** Returned with the answer, so a page left over from an earlier attempt cannot complete this one. */
+  state(): string {
+    return this.nonce;
+  }
   codeVerifier(): string {
     if (!this.verifier) throw new Error('No PKCE code verifier saved');
+    this.redeemed = true;
     return this.verifier;
   }
   invalidateCredentials(scope: 'all' | 'client' | 'tokens' | 'verifier' | 'discovery'): void {
+    // The SDK would send a refused code again, and the server treats a code it sees twice as stolen.
+    if (this.redeemed) throw new Error('The server refused this sign-in. Try again.');
     if (scope === 'verifier') this.verifier = undefined;
     else if (scope === 'tokens') this.pair = this.pair.client ? { client: this.pair.client } : {};
     else if (scope !== 'discovery') this.pair = {};
@@ -191,6 +222,7 @@ export interface SignedInFetchOptions {
   redirectUrl: string;
   /** Shows the sign-in page and resolves with the authorization code. */
   askToSignIn: (url: URL) => Promise<string>;
+  signInLimitMs?: number;
   baseFetch?: FetchLike;
 }
 
@@ -199,7 +231,7 @@ export interface SignedInFetchOptions {
  * writes credentials in separate steps, which many bridges sharing one file cannot do safely, so it runs in here.
  */
 export function createSignedInFetch(options: SignedInFetchOptions): FetchLike {
-  const { mcpUrl, store, askToSignIn, baseFetch = fetch } = options;
+  const { mcpUrl, store, askToSignIn, signInLimitMs = SIGN_IN_LIMIT_MS, baseFetch = fetch } = options;
   let renewing: Promise<void> | undefined;
   let lostSession: string | undefined;
 
@@ -218,38 +250,37 @@ export function createSignedInFetch(options: SignedInFetchOptions): FetchLike {
   const renew = async (refused: string | undefined, res: Response): Promise<void> => {
     const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(res);
     const request = { serverUrl: mcpUrl, resourceMetadataUrl, scope, fetchFn: baseFetch };
-    const attempt = await store.withLock(async () => {
-      if (await isRenewed(refused)) return null;
-      const current = new SignInAttempt(options.redirectUrl, options.scope, await store.load());
-      try {
-        if ((await auth(current, request)) === 'AUTHORIZED') return null;
-      } finally {
-        await store.save(current.result);
-      }
-      if (current.tokens()) throw new Error('The server could not renew the sign-in just now. Try again.');
-      return current;
-    });
-    if (!attempt?.authorizationUrl) return;
 
-    let done = false;
-    const signedInElsewhere = async (): Promise<null> => {
-      const deadline = Date.now() + SIGN_IN_LIMIT_MS;
-      while (!done && !(await isRenewed(refused))) {
-        if (Date.now() > deadline) throw new Error('The sign-in was not finished in time. Try again.');
-        await sleep(SIGN_IN_POLL_MS);
+    const renewed = await store.withLock(async () => {
+      if (await isRenewed(refused)) return true;
+      const attempt = new SignInAttempt(options.redirectUrl, options.scope, await store.load());
+      if (!attempt.tokens()) return false;
+      try {
+        if ((await auth(attempt, request)) === 'AUTHORIZED') return true;
+      } finally {
+        await store.save(attempt.result);
       }
-      return null;
-    };
-    try {
-      const authorizationCode = await Promise.race([askToSignIn(attempt.authorizationUrl), signedInElsewhere()]);
-      if (authorizationCode === null) return;
+      if (attempt.tokens()) throw new Error('The server could not renew the sign-in just now. Try again.');
+      return false;
+    });
+    if (renewed) return;
+
+    await store.withSignInLock(async () => {
+      if (await isRenewed(refused)) return;
+      const attempt = new SignInAttempt(options.redirectUrl, options.scope, {});
+      await auth(attempt, request);
+      if (!attempt.authorizationUrl) return;
+      store.assertOpen();
+      let timer: NodeJS.Timeout | undefined;
+      const tooLate = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('The sign-in was not finished in time. Try again.')), signInLimitMs);
+      });
+      const authorizationCode = await Promise.race([askToSignIn(attempt.authorizationUrl), tooLate]).finally(() => clearTimeout(timer));
       await store.withLock(async () => {
         await auth(attempt, { ...request, authorizationCode });
         await store.save(attempt.result);
       });
-    } finally {
-      done = true;
-    }
+    });
   };
 
   return async (url, init) => {
@@ -284,20 +315,24 @@ function openBrowser(url: string): void {
 }
 
 /** Loopback listener bound to 127.0.0.1 on an ephemeral port (RFC 8252 §7.3). */
-async function startLoopback(): Promise<{ server: Server; redirectUrl: string; nextCode: () => Promise<string> }> {
-  let waiter: { resolve: (c: string) => void; reject: (e: Error) => void } | null = null;
+async function startLoopback(): Promise<{ server: Server; redirectUrl: string; nextCode: (state: string | null) => Promise<string> }> {
+  let waiter: { state: string | null; resolve: (c: string) => void; reject: (e: Error) => void } | null = null;
   const server = createServer((req, res) => {
     const u = new URL(req.url ?? '/', 'http://127.0.0.1');
     if (u.pathname !== '/callback') {
       res.writeHead(404).end();
       return;
     }
+    if (!waiter || u.searchParams.get('state') !== waiter.state) {
+      res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' }).end('Cadence: this sign-in page is out of date. Use the newest one.');
+      return;
+    }
     const code = u.searchParams.get('code');
     const error = u.searchParams.get('error');
     res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
     res.end(code ? 'Cadence: authorization complete. You can close this tab.' : `Cadence: authorization failed (${error ?? 'unknown'}).`);
-    if (code) waiter?.resolve(code);
-    else waiter?.reject(new Error(`Authorization failed: ${error ?? 'unknown'}`));
+    if (code) waiter.resolve(code);
+    else waiter.reject(new Error(`Authorization failed: ${error ?? 'unknown'}`));
     waiter = null;
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -306,9 +341,9 @@ async function startLoopback(): Promise<{ server: Server; redirectUrl: string; n
   return {
     server,
     redirectUrl: `http://127.0.0.1:${port}/callback`,
-    nextCode: () =>
+    nextCode: (state) =>
       new Promise<string>((resolve, reject) => {
-        waiter = { resolve, reject };
+        waiter = { state, resolve, reject };
       }),
   };
 }
@@ -332,7 +367,7 @@ export async function runStdioBridge(argv: readonly string[]): Promise<void> {
   const askToSignIn = (url: URL): Promise<string> => {
     process.stderr.write(`cadence-mcp: authorize this device in your browser:\n  ${url.toString()}\n`);
     if (!args.noBrowser) openBrowser(url.toString());
-    return loopback.nextCode();
+    return loopback.nextCode(url.searchParams.get('state'));
   };
   const remote = new StreamableHTTPClientTransport(args.mcpUrl, {
     fetch: createSignedInFetch({ mcpUrl: args.mcpUrl, scope: args.scope, store, redirectUrl: loopback.redirectUrl, askToSignIn }),
@@ -360,13 +395,16 @@ export async function runStdioBridge(argv: readonly string[]): Promise<void> {
   const stop = async (): Promise<void> => {
     if (stopping) return;
     stopping = true;
-    await Promise.race([remote.terminateSession().catch(() => undefined), sleep(END_SESSION_MS)]);
-    await store.close();
+    const ended = Promise.race([remote.terminateSession().catch(() => undefined), sleep(END_SESSION_MS)]);
+    await Promise.all([ended, store.close()]);
     process.exit(0);
   };
   local.onclose = () => void stop();
   // The SDK transport ignores stdin EOF, so without this a bridge outlives a host that crashed or quit.
   process.stdin.once('end', () => void stop());
+  // Without these, writing to a host that has gone ends the process at once and loses a refresh in progress.
+  process.stdout.on('error', () => void stop());
+  process.stderr.on('error', () => undefined);
   process.on('SIGINT', () => void stop());
   process.on('SIGTERM', () => void stop());
 

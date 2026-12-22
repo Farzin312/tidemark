@@ -4,7 +4,7 @@ import { mkdtemp, readdir, rm, stat, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { createMcpHttpHandler, createOAuthRoutes, InMemoryOAuthStore, OAuthService } from '../index';
+import { createMcpHttpHandler, createOAuthRoutes, InMemoryOAuthStore, InMemoryRateLimiter, OAuthService } from '../index';
 import { FileStateStore, createSignedInFetch } from '../cli/stdio-bridge';
 
 const SERVER = new URL('https://cadence.example');
@@ -24,7 +24,7 @@ beforeEach(async () => {
   clock = Date.now();
   records = new InMemoryOAuthStore();
   records.userStatus.set('user-a', 'active');
-  oauth = new OAuthService({ publicUrl: SERVER.origin, now: () => new Date(clock) }, { store: records });
+  oauth = new OAuthService({ publicUrl: SERVER.origin, now: () => new Date(clock) }, { store: records, rateLimiter: new InMemoryRateLimiter(() => clock) });
   requests = [];
   before = () => undefined;
 });
@@ -41,7 +41,7 @@ async function server(input: string | URL, init?: RequestInit): Promise<Response
   if (answer) return answer;
   const routes = createOAuthRoutes(oauth);
   if (path === '/oauth/token') return routes.token(request);
-  if (path === '/oauth/register') return routes.register(request);
+  if (path === '/oauth/register') return routes.register(request, { ipKey: 'one home' });
   if (path === '/.well-known/oauth-authorization-server') return routes.authorizationServerMetadata(request);
   if (path.startsWith('/.well-known/oauth-protected-resource')) return routes.protectedResourceMetadata(request);
   if (path !== '/api/mcp') return new Response(null, { status: 404 });
@@ -56,7 +56,7 @@ async function approve(url: URL): Promise<string> {
   return new URL(redirectTo).searchParams.get('code')!;
 }
 
-function bridge(port: number, askToSignIn: (url: URL) => Promise<string> = approve) {
+function bridge(port: number, askToSignIn: (url: URL) => Promise<string> = approve, signInLimitMs?: number) {
   const store = new FileStateStore(SERVER, dir);
   const asked: URL[] = [];
   const fetch = createSignedInFetch({
@@ -69,6 +69,7 @@ function bridge(port: number, askToSignIn: (url: URL) => Promise<string> = appro
       return askToSignIn(url);
     },
     baseFetch: server,
+    signInLimitMs,
   });
   const post = (method: string, params: object, extra: Record<string, string>) =>
     fetch(MCP_URL, {
@@ -86,7 +87,7 @@ function bridge(port: number, askToSignIn: (url: URL) => Promise<string> = appro
 
 const revokeAll = () => records.tokens.forEach((token) => (token.revokedAt = new Date(clock)));
 const never = () => new Promise<string>(() => undefined);
-const refreshes = () => requests.filter((r) => r === 'POST /oauth/token').length;
+const count = (request: string) => requests.filter((r) => r === request).length;
 const replays = () => records.audit.filter((e) => e.action.includes('reuse') || e.action.includes('replay'));
 
 /** The stored client and tokens belong together and still work: an hour later one bridge can renew them. */
@@ -113,20 +114,35 @@ it('renews once when many bridges find the access token expired together', async
   requests = [];
   const all = Array.from({ length: 8 }, (_, i) => bridge(53010 + i, never));
   expect(await Promise.all(all.flatMap((b) => [b.call(), b.call()]))).toEqual(Array(16).fill(200));
-  expect(refreshes()).toBe(1);
+  expect(count('POST /oauth/token')).toBe(1);
   await expectWorkingSignIn();
 });
 
-it('asks again after access is revoked, and takes over a sign-in finished in another bridge', async () => {
+it('opens one page when access is revoked, however many bridges need it', async () => {
   await bridge(53001).call();
   revokeAll();
-  const waiting = bridge(53002, never);
-  const result = waiting.call();
-  await expect.poll(() => waiting.asked).toHaveLength(1);
-  expect(await waiting.store.load()).toEqual({});
-  expect(await bridge(53003).call()).toBe(200);
-  expect(await result).toBe(200);
+  requests = [];
+  const all = Array.from({ length: 15 }, (_, i) => bridge(53010 + i));
+  expect(await Promise.all(all.map((b) => b.call()))).toEqual(Array(15).fill(200));
+  expect(all.flatMap((b) => b.asked)).toHaveLength(1);
+  expect(count('POST /oauth/register')).toBe(1);
   await expectWorkingSignIn();
+});
+
+it('gives up on a page nobody finishes, so another bridge can ask', async () => {
+  await expect(bridge(53001, never, 20).call()).rejects.toThrow('not finished in time');
+  expect(await bridge(53002).call()).toBe(200);
+});
+
+it('sends a refused code once, because a second time counts as theft', async () => {
+  const b = bridge(53001, async (url) => {
+    const code = await approve(url);
+    clock += HOUR; // the code expires, for example while the computer sleeps
+    return code;
+  });
+  await expect(b.call()).rejects.toThrow('refused this sign-in');
+  expect(count('POST /oauth/token')).toBe(1);
+  expect(replays()).toEqual([]);
 });
 
 it('carries on when a newer sign-in ends the session it opened', async () => {
@@ -139,18 +155,6 @@ it('carries on when a newer sign-in ends the session it opened', async () => {
   requests = [];
   expect(await b.call(session)).toBe(200);
   expect(requests).toEqual(['POST /api/mcp']);
-});
-
-it('stores one whole sign-in when two bridges finish theirs together', async () => {
-  let release = () => {};
-  const both = new Promise<void>((resolve) => (release = resolve));
-  const slow = async (url: URL) => (await both, approve(url));
-  const pair = [bridge(53001, slow), bridge(53002, slow)];
-  const results = Promise.all(pair.map((b) => b.call()));
-  await expect.poll(() => pair.map((b) => b.asked.length)).toEqual([1, 1]);
-  release();
-  expect(await results).toEqual([200, 200]);
-  await expectWorkingSignIn();
 });
 
 it('keeps the sign-in and opens no browser when the server fails to renew it', async () => {
@@ -200,8 +204,11 @@ it('finishes a refresh before closing, and starts nothing after', async () => {
   await closed;
   expect((await b.store.load()).tokens?.refresh_token).not.toBe(old);
   await call;
-  await expect(b.store.withLock(async () => 'ran')).rejects.toThrow('closing');
   await expectWorkingSignIn();
+  requests = [];
+  clock += 2 * HOUR;
+  await expect(b.call()).rejects.toThrow('closing');
+  expect(requests).toEqual(['POST /api/mcp']);
 });
 
 it('does not sign in again just to end a session', async () => {
@@ -210,12 +217,29 @@ it('does not sign in again just to end a session', async () => {
   expect(b.asked).toEqual([]);
 });
 
+const takeLock = (file: string) => {
+  const script = `new (require('node:sqlite').DatabaseSync)(${JSON.stringify(file)}).exec('BEGIN IMMEDIATE'); console.log('held'); setInterval(() => {}, 1000)`;
+  return spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'] });
+};
+
+it('keeps other processes out while two calls in this one overlap', async () => {
+  const store = new FileStateStore(SERVER, dir);
+  let release: (() => void) | undefined;
+  const first = store.withLock(() => new Promise<void>((resolve) => (release = resolve)));
+  await expect.poll(() => release).toBeDefined();
+  const second = store.withLock(async () => undefined);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const [code] = await once(takeLock(`${store.path}.lock.sqlite`), 'exit');
+  expect(code).toBe(1);
+  release!();
+  await Promise.all([first, second]);
+});
+
 it('waits for another process however old its lock is, and goes on once that process is killed', async () => {
   const store = new FileStateStore(SERVER, dir);
   await store.withLock(async () => undefined);
   const file = `${store.path}.lock.sqlite`;
-  const script = `new (require('node:sqlite').DatabaseSync)(${JSON.stringify(file)}).exec('BEGIN IMMEDIATE'); console.log('held'); setInterval(() => {}, 1000)`;
-  const holder = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'] });
+  const holder = takeLock(file);
   await once(holder.stdout, 'data');
   const longAgo = new Date(Date.now() - 24 * HOUR);
   await utimes(file, longAgo, longAgo);
@@ -231,6 +255,6 @@ it('keeps its files private and leaves no temporary ones', async () => {
   const b = bridge(53001);
   await b.call();
   const names = await readdir(dir);
-  expect(names).toHaveLength(2);
+  expect(names).toHaveLength(3);
   for (const name of names) expect((await stat(join(dir, name))).mode & 0o777).toBe(0o600);
 });
