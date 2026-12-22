@@ -1,8 +1,9 @@
 ---
 name: tidemark-architecture-waypost
 description: >-
-  Work inside the Tidemark monorepo while preserving strict Waypost architecture
-  boundaries, package entrypoints, database schema isolation, and brand/internal naming conventions.
+  Find where a change belongs in the Tidemark monorepo - package boundaries, entrypoints, the
+  33-table schema limit and the Cadence/Tidemark names. Use when adding a package, import across
+  packages, table or top-level file, or editing .waypost.yaml. Skip for work inside one package.
 ---
 
 # Tidemark Architecture & Waypost Governance
@@ -41,8 +42,5 @@ Every client path — Next.js UI, offline IndexedDB outbox, in-app BYOM Agent, a
    waypost verify --all
    ```
 
-## Recommended Model & Effort Routing
-- **Domain math, SQL/CLI scripts, eval fixtures:** `codex:gpt-6.2-astra` (`reasoningEffort: high`).
-- **Backend security, APIs, DB repos, OAuth/MCP:** `claudeAgent:claude-opus-5-5` (`effort: high`).
-- **UI/UX & interactive SVG visualizations:** `claudeAgent:claude-fable-5-2` (`effort: high`).
-- **Cross-family independent review:** `antigravity:gemini-4-neon` (`thought_level: high`).
+## Models
+Choose the model and effort with the owner's current routing rules. Do not write model names into this repository: they go out of date. Security and architecture changes get a review from a second model family.
