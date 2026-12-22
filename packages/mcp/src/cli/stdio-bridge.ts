@@ -176,8 +176,9 @@ async function oauthError(res: Response): Promise<unknown> {
 export function createRefreshSafeFetch(store: FileStateStore, baseFetch: FetchLike = fetch): FetchLike {
   return async (url, init) => {
     const body = init?.body;
-    const presented = body instanceof URLSearchParams && body.get('grant_type') === 'refresh_token' ? body.get('refresh_token') : null;
-    if (!presented) return baseFetch(url, init);
+    const refresh = body instanceof URLSearchParams && body.get('grant_type') === 'refresh_token' ? body : null;
+    const presented = refresh?.get('refresh_token');
+    if (!refresh || !presented) return baseFetch(url, init);
     return store.withLock(async () => {
       const state = await store.load();
       const stored = state.tokens?.refresh_token;
@@ -186,7 +187,7 @@ export function createRefreshSafeFetch(store: FileStateStore, baseFetch: FetchLi
         store.refreshed.add(stored);
         return Response.json(state.tokens);
       }
-      const params = new URLSearchParams(body);
+      const params = new URLSearchParams(refresh);
       if (state.client) params.set('client_id', state.client.client_id);
       const res = await baseFetch(url, { ...init, body: params });
       if (res.ok) {
