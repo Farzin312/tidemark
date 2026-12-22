@@ -146,7 +146,7 @@ Cursor remote configuration:
 }
 ```
 
-Or use the local stdio-to-HTTP OAuth bridge (RFC 8252 loopback callback) from a local checkout, after `npm run build:bridge`:
+Or use the local stdio-to-HTTP OAuth bridge (RFC 8252 loopback callback) from a local checkout, after `npm run build:bridge` (Node 22.13 or newer):
 
 ```json
 {

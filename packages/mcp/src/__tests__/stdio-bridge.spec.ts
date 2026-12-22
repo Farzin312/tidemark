@@ -1,221 +1,236 @@
-import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, readdir, rm, stat, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { FileStateStore, LoopbackOAuthProvider, createRefreshSafeFetch } from '../cli/stdio-bridge';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { createMcpHttpHandler, createOAuthRoutes, InMemoryOAuthStore, OAuthService } from '../index';
+import { FileStateStore, createSignedInFetch } from '../cli/stdio-bridge';
 
 const SERVER = new URL('https://cadence.example');
-const REDIRECT = 'http://127.0.0.1:53111/callback';
+const MCP_URL = new URL('/api/mcp', SERVER);
+const HOUR = 60 * 60_000;
 
 let dir: string;
+let clock: number;
+let records: InMemoryOAuthStore;
+let oauth: OAuthService;
+let requests: string[];
+/** Runs before the real server sees a request, and may answer it instead. */
+let before: (path: string) => Promise<Response | void> | void;
+
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'cadence-mcp-'));
+  clock = Date.now();
+  records = new InMemoryOAuthStore();
+  records.userStatus.set('user-a', 'active');
+  oauth = new OAuthService({ publicUrl: SERVER.origin, now: () => new Date(clock) }, { store: records });
+  requests = [];
+  before = () => undefined;
 });
 afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-const store = () => new FileStateStore(SERVER, dir);
-const provider = (s = store()) => new LoopbackOAuthProvider(REDIRECT, 'nutrition:read', s, () => undefined);
-const tokens = (n: number) => ({ access_token: `at_${n}`, token_type: 'Bearer', refresh_token: `rt_${n}` });
-const refreshBody = (token: string, client = 'c1') => ({
-  method: 'POST',
-  body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: token, client_id: client }),
-});
-const TOKEN_URL = 'https://cadence.example/oauth/token';
-const agesAgo = (ms: number) => new Date(Date.now() - ms);
-
-/** Rotates like the real token endpoint: a second use of a refresh token is a replay. */
-function rotatingEndpoint() {
-  let current = 1;
-  const calls: string[] = [];
-  const endpoint = async (_url: string | URL, init?: RequestInit): Promise<Response> => {
-    const presented = (init?.body as URLSearchParams).get('refresh_token') ?? '';
-    calls.push(presented);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    if (presented !== `rt_${current}`) return Response.json({ error: 'invalid_grant' }, { status: 400 });
-    current += 1;
-    return Response.json(tokens(current));
-  };
-  return { endpoint, calls };
+/** The real OAuth and MCP handlers, called without a network. */
+async function server(input: string | URL, init?: RequestInit): Promise<Response> {
+  const request = new Request(input, init);
+  const path = new URL(request.url).pathname;
+  requests.push(`${request.method} ${path}`);
+  const answer = await before(path);
+  if (answer) return answer;
+  const routes = createOAuthRoutes(oauth);
+  if (path === '/oauth/token') return routes.token(request);
+  if (path === '/oauth/register') return routes.register(request);
+  if (path === '/.well-known/oauth-authorization-server') return routes.authorizationServerMetadata(request);
+  if (path.startsWith('/.well-known/oauth-protected-resource')) return routes.protectedResourceMetadata(request);
+  if (path !== '/api/mcp') return new Response(null, { status: 404 });
+  const executor = { execute: async () => ({ ok: true as const, structuredContent: {} }) };
+  return createMcpHttpHandler({ oauth, executor, enableJsonResponse: true }).handle(request);
 }
 
-describe('stdio bridge shared state', () => {
-  it('rotates a refresh token once when several bridges refresh together', async () => {
-    await store().save({ client: { client_id: 'c1' }, tokens: tokens(1) });
-    const { endpoint, calls } = rotatingEndpoint();
-    const responses = await Promise.all(
-      [1, 2, 3].map(() => createRefreshSafeFetch(store(), endpoint)(TOKEN_URL, refreshBody('rt_1'))),
-    );
-    expect(calls).toEqual(['rt_1']);
-    for (const r of responses) expect(await r.json()).toMatchObject({ access_token: 'at_2', refresh_token: 'rt_2' });
-    expect(await store().load()).toMatchObject({ client: { client_id: 'c1' }, tokens: { refresh_token: 'rt_2' } });
+async function approve(url: URL): Promise<string> {
+  const checked = await oauth.validateAuthorizationRequest(Object.fromEntries(url.searchParams), { userId: 'user-a' });
+  if (!checked.ok) throw checked.error;
+  const { redirectTo } = await oauth.decideAuthorization({ request: checked.request, userId: 'user-a', decision: 'approve' });
+  return new URL(redirectTo).searchParams.get('code')!;
+}
+
+function bridge(port: number, askToSignIn: (url: URL) => Promise<string> = approve) {
+  const store = new FileStateStore(SERVER, dir);
+  const asked: URL[] = [];
+  const fetch = createSignedInFetch({
+    mcpUrl: MCP_URL,
+    scope: 'nutrition:read',
+    store,
+    redirectUrl: `http://127.0.0.1:${port}/callback`,
+    askToSignIn: (url) => {
+      asked.push(url);
+      return askToSignIn(url);
+    },
+    baseFetch: server,
   });
-
-  it('removes a rejected grant, keeps it through a server error and passes other requests through', async () => {
-    const client = { client_id: 'c1' };
-    await store().save({ client, tokens: tokens(9) });
-    expect((await createRefreshSafeFetch(store(), async () => new Response('down', { status: 503 }))(TOKEN_URL, refreshBody('rt_9'))).status).toBe(503);
-    expect((await store().load()).tokens).toEqual(tokens(9));
-
-    const { endpoint, calls } = rotatingEndpoint();
-    const safeFetch = createRefreshSafeFetch(store(), endpoint);
-    expect((await safeFetch(TOKEN_URL, refreshBody('rt_9'))).status).toBe(400);
-    expect(await store().load()).toEqual({ client });
-    expect((await safeFetch(TOKEN_URL, refreshBody('rt_9'))).status).toBe(400);
-    await safeFetch(TOKEN_URL, { method: 'POST', body: new URLSearchParams({ grant_type: 'authorization_code' }) });
-    expect(calls).toEqual(['rt_9', '']);
-
-    await store().save({ client, tokens: tokens(9) });
-    await createRefreshSafeFetch(store(), async () => Response.json({ error: 'invalid_client' }, { status: 401 }))(TOKEN_URL, refreshBody('rt_9'));
-    expect(await store().load()).toEqual({});
-  });
-
-  it('never puts back a token another bridge has already replaced', async () => {
-    const client = { client_id: 'c1' };
-    await store().save({ client, tokens: tokens(1) });
-    const { endpoint } = rotatingEndpoint();
-    const [slow, quick] = [store(), store()];
-    const mine = await (await createRefreshSafeFetch(slow, endpoint)(TOKEN_URL, refreshBody('rt_1'))).json();
-    await createRefreshSafeFetch(quick, endpoint)(TOKEN_URL, refreshBody('rt_2'));
-    await provider(slow).saveTokens(mine); // the SDK saves again after every refresh
-    expect(await store().load()).toEqual({ client, tokens: tokens(3) });
-
-    const fresh = { client: { client_id: 'c2' }, tokens: tokens(8) };
-    await store().save(fresh);
-    await provider(quick).saveTokens(tokens(3));
-    expect(await store().load()).toEqual(fresh);
-  });
-
-  it('adds the issuer the SDK stamps on tokens it has just refreshed', async () => {
-    await store().save({ client: { client_id: 'c1' }, tokens: tokens(1) });
-    const s = store();
-    await createRefreshSafeFetch(s, rotatingEndpoint().endpoint)(TOKEN_URL, refreshBody('rt_1'));
-    const p = provider(s);
-    await p.saveClientInformation({ client_id: 'c1', issuer: SERVER.href });
-    await p.saveTokens({ ...tokens(2), issuer: SERVER.href });
-    expect(await store().load()).toEqual({
-      client: { client_id: 'c1', issuer: SERVER.href },
-      tokens: { ...tokens(2), issuer: SERVER.href },
+  const post = (method: string, params: object, extra: Record<string, string>) =>
+    fetch(MCP_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...extra },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     });
-  });
+  const call = async (extra = {}) => (await post('tools/list', {}, extra)).status;
+  const openSession = async () => {
+    const client = { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } };
+    return (await post('initialize', client, {})).headers.get('mcp-session-id')!;
+  };
+  return { store, asked, call, openSession, fetch };
+}
 
-  it('refreshes stored tokens as the client they were issued to, even while its own sign-in is open', async () => {
-    const client = { client_id: 'b' };
-    const s = store();
-    const p = provider(s);
-    await p.saveClientInformation({ client_id: 'a' });
-    await p.saveCodeVerifier('va');
-    await store().save({ client, tokens: tokens(1) });
-    const { endpoint } = rotatingEndpoint();
-    let sentAs: string | null = null;
-    const watched = async (url: string | URL, init?: RequestInit) => {
-      sentAs = (init?.body as URLSearchParams).get('client_id');
-      return endpoint(url, init);
-    };
-    await p.saveTokens(await (await createRefreshSafeFetch(s, watched)(TOKEN_URL, refreshBody('rt_1', 'a'))).json());
-    expect(sentAs).toBe('b');
-    expect(await store().load()).toEqual({ client, tokens: tokens(2) });
-    expect(p.codeVerifier()).toBe('va');
-    await p.saveTokens(tokens(7));
-    expect(await store().load()).toEqual({ client: { client_id: 'a' }, tokens: tokens(7) });
-  });
+const revokeAll = () => records.tokens.forEach((token) => (token.revokedAt = new Date(clock)));
+const never = () => new Promise<string>(() => undefined);
+const refreshes = () => requests.filter((r) => r === 'POST /oauth/token').length;
+const replays = () => records.audit.filter((e) => e.action.includes('reuse') || e.action.includes('replay'));
 
-  it('forgets only the client that was rejected', async () => {
-    const other = { client: { client_id: 'b' }, tokens: tokens(4) };
-    const p = provider();
-    await p.saveClientInformation({ client_id: 'a' });
-    await store().save(other);
-    await p.invalidateCredentials('tokens');
-    await p.invalidateCredentials('all');
-    expect(await store().load()).toEqual(other);
-    await p.saveCodeVerifier('v'); // now signing in as the stored client
-    await p.invalidateCredentials('all');
-    expect(await store().load()).toEqual({});
-  });
+/** The stored client and tokens belong together and still work: an hour later one bridge can renew them. */
+async function expectWorkingSignIn() {
+  clock += 2 * HOUR;
+  const later = bridge(53999, never);
+  expect(await later.call()).toBe(200);
+  expect(later.asked).toEqual([]);
+  expect(replays()).toEqual([]);
+}
 
-  it('uses tokens another bridge saved after this one started', async () => {
-    const early = provider();
-    expect(await early.tokens()).toBeUndefined();
-    await provider().saveTokens(tokens(2));
-    expect(await early.tokens()).toEqual(tokens(2));
-  });
+it('signs in through the browser once and keeps the sign-in for later bridges', async () => {
+  const first = bridge(53001);
+  expect(await Promise.all([first.call(), first.call()])).toEqual([200, 200]);
+  expect(first.asked).toHaveLength(1);
+  const second = bridge(53002, never);
+  expect(await second.call()).toBe(200);
+  await expectWorkingSignIn();
+});
 
-  it('keeps each concurrent sign-in on its own client and verifier', async () => {
-    const [a, b] = [provider(), provider()];
-    await a.saveClientInformation({ client_id: 'a' });
-    await a.saveCodeVerifier('va');
-    await b.saveClientInformation({ client_id: 'b' });
-    await b.saveCodeVerifier('vb');
-    await b.saveTokens(tokens(2));
-    expect(a.codeVerifier()).toBe('va');
-    expect(await a.clientInformation()).toEqual({ client_id: 'a' });
-    await a.saveTokens(tokens(3));
-    expect(await store().load()).toEqual({ client: { client_id: 'a' }, tokens: tokens(3) });
-  });
+it('renews once when many bridges find the access token expired together', async () => {
+  await bridge(53001).call();
+  clock += 2 * HOUR;
+  requests = [];
+  const all = Array.from({ length: 8 }, (_, i) => bridge(53010 + i, never));
+  expect(await Promise.all(all.flatMap((b) => [b.call(), b.call()]))).toEqual(Array(16).fill(200));
+  expect(refreshes()).toBe(1);
+  await expectWorkingSignIn();
+});
 
-  it('writes a 0600 file, leaves no temp files and recovers a stale lock', async () => {
-    const s = store();
-    await s.save({ tokens: tokens(1) });
-    expect((await stat(s.path)).mode & 0o777).toBe(0o600);
-    const lock = `${s.path}.lock`;
-    await mkdir(lock);
-    await utimes(lock, agesAgo(60_000), agesAgo(60_000));
-    expect(await s.withLock(async () => 'ran')).toBe('ran');
-    expect(await readdir(dir)).toHaveLength(1);
-  });
+it('asks again after access is revoked, and takes over a sign-in finished in another bridge', async () => {
+  await bridge(53001).call();
+  revokeAll();
+  const waiting = bridge(53002, never);
+  const result = waiting.call();
+  await expect.poll(() => waiting.asked).toHaveLength(1);
+  expect(await waiting.store.load()).toEqual({});
+  expect(await bridge(53003).call()).toBe(200);
+  expect(await result).toBe(200);
+  await expectWorkingSignIn();
+});
 
-  it('waits for a slow owner that is still running, and not for one that has died', async () => {
-    const lock = `${store().path}.lock`;
-    let release = () => {};
-    let second = 'waiting';
-    const first = store().withLock(() => new Promise<void>((resolve) => (release = resolve)));
-    await expect.poll(() => readFile(lock, 'utf8').catch(() => '')).toMatch(new RegExp(`^${process.pid} `));
-    await utimes(lock, agesAgo(120_000), agesAgo(120_000));
-    const next = store().withLock(async () => (second = 'ran'));
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(second).toBe('waiting');
-    release();
-    await Promise.all([first, next]);
-    expect(second).toBe('ran');
+it('carries on when a newer sign-in ends the session it opened', async () => {
+  const b = bridge(53001);
+  const session = { 'mcp-session-id': await b.openSession() };
+  expect(await b.call(session)).toBe(200);
+  revokeAll();
+  expect(await bridge(53002).call()).toBe(200);
+  expect(await Promise.all([b.call(session), b.call(session)])).toEqual([200, 200]);
+  requests = [];
+  expect(await b.call(session)).toBe(200);
+  expect(requests).toEqual(['POST /api/mcp']);
+});
 
-    const dead = spawnSync(process.execPath, ['-e', '']).pid;
-    await writeFile(lock, `${dead} gone`);
-    expect(await store().withLock(async () => 'ran')).toBe('ran');
-    expect(await readdir(dir)).toEqual([]);
-  });
+it('stores one whole sign-in when two bridges finish theirs together', async () => {
+  let release = () => {};
+  const both = new Promise<void>((resolve) => (release = resolve));
+  const slow = async (url: URL) => (await both, approve(url));
+  const pair = [bridge(53001, slow), bridge(53002, slow)];
+  const results = Promise.all(pair.map((b) => b.call()));
+  await expect.poll(() => pair.map((b) => b.asked.length)).toEqual([1, 1]);
+  release();
+  expect(await results).toEqual([200, 200]);
+  await expectWorkingSignIn();
+});
 
-  it('lets one bridge at a time in when many find an abandoned lock', async () => {
-    const lock = `${store().path}.lock`;
-    const dead = spawnSync(process.execPath, ['-e', '']).pid;
-    let inside = 0;
-    let most = 0;
-    for (let round = 0; round < 5; round++) {
-      await writeFile(lock, `${dead} gone`);
-      await Promise.all(
-        Array.from({ length: 6 }, () =>
-          store().withLock(async () => {
-            most = Math.max(most, ++inside);
-            await new Promise((resolve) => setTimeout(resolve, 1));
-            inside--;
-          }),
-        ),
-      );
-    }
-    expect(most).toBe(1);
-  });
+it('keeps the sign-in and opens no browser when the server fails to renew it', async () => {
+  const b = bridge(53001);
+  await b.call();
+  const stored = await b.store.load();
+  clock += 2 * HOUR;
+  before = async (path) => {
+    if (path === '/oauth/token') return new Response('down', { status: 503 });
+  };
+  await expect(b.call()).rejects.toThrow('could not renew');
+  expect(await b.store.load()).toEqual(stored);
+  expect(b.asked).toHaveLength(1);
+  before = () => undefined;
+  expect(await b.call()).toBe(200);
+  await expectWorkingSignIn();
+});
 
-  it('settles only after the lock it holds is released', async () => {
-    const s = store();
-    let done = false;
-    void s.withLock(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      done = true;
-    });
-    await expect.poll(() => readdir(dir)).toHaveLength(1);
-    await s.settled();
-    expect(done).toBe(true);
-    expect(await readdir(dir)).toEqual([]);
-  });
+it('registers again when the server no longer knows the client', async () => {
+  const b = bridge(53001);
+  await b.call();
+  const { client } = await b.store.load();
+  records.clients.clear();
+  records.tokens.clear();
+  expect(await b.call()).toBe(200);
+  expect((await b.store.load()).client?.client_id).not.toBe(client?.client_id);
+  await expectWorkingSignIn();
+});
+
+it('finishes a refresh before closing, and starts nothing after', async () => {
+  const b = bridge(53001);
+  await b.call();
+  const old = (await b.store.load()).tokens?.refresh_token;
+  clock += 2 * HOUR;
+  let release = () => {};
+  let started = false;
+  before = async (path) => {
+    if (path !== '/oauth/token') return;
+    started = true;
+    await new Promise<void>((resolve) => (release = resolve));
+  };
+  const call = b.call();
+  await expect.poll(() => started).toBe(true);
+  const closed = b.store.close();
+  before = () => undefined;
+  release();
+  await closed;
+  expect((await b.store.load()).tokens?.refresh_token).not.toBe(old);
+  await call;
+  await expect(b.store.withLock(async () => 'ran')).rejects.toThrow('closing');
+  await expectWorkingSignIn();
+});
+
+it('does not sign in again just to end a session', async () => {
+  const b = bridge(53001);
+  expect((await b.fetch(MCP_URL, { method: 'DELETE' })).status).toBe(401);
+  expect(b.asked).toEqual([]);
+});
+
+it('waits for another process however old its lock is, and goes on once that process is killed', async () => {
+  const store = new FileStateStore(SERVER, dir);
+  await store.withLock(async () => undefined);
+  const file = `${store.path}.lock.sqlite`;
+  const script = `new (require('node:sqlite').DatabaseSync)(${JSON.stringify(file)}).exec('BEGIN IMMEDIATE'); console.log('held'); setInterval(() => {}, 1000)`;
+  const holder = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'] });
+  await once(holder.stdout, 'data');
+  const longAgo = new Date(Date.now() - 24 * HOUR);
+  await utimes(file, longAgo, longAgo);
+  let ran = false;
+  const next = store.withLock(async () => (ran = true));
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(ran).toBe(false);
+  holder.kill('SIGKILL');
+  expect(await next).toBe(true);
+});
+
+it('keeps its files private and leaves no temporary ones', async () => {
+  const b = bridge(53001);
+  await b.call();
+  const names = await readdir(dir);
+  expect(names).toHaveLength(2);
+  for (const name of names) expect((await stat(join(dir, name))).mode & 0o777).toBe(0o600);
 });
