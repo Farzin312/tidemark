@@ -14,8 +14,8 @@
 ## Project Identity & Agent Skills
 
 - **Product Name:** **Tidemark** (selected over working codename *Cadence*). Internal npm workspace package scopes (`@cadence/*`), PostgreSQL roles/helpers (`cadence_*`), and environment keys (`CADENCE_*`) remain intentionally stable across code and deployments.
-- **Project-Specific Agent Skills (`.agents/skills/`):** Read the matching skill before modifying its subsystem:
-  - [`tidemark-architecture-waypost`](.agents/skills/tidemark-architecture-waypost/SKILL.md) — Monorepo boundaries, package entrypoints, Waypost gates, and model routing.
+- **Project-Specific Agent Skills (`.agents/skills/`, linked from `.claude/skills/` for Claude Code):** Read the matching skill before modifying its subsystem:
+  - [`tidemark-architecture-waypost`](.agents/skills/tidemark-architecture-waypost/SKILL.md) — Monorepo boundaries, package entrypoints and Waypost gates.
   - [`tidemark-domain-math`](.agents/skills/tidemark-domain-math/SKILL.md) — Pure deterministic nutrition, yield, Kalman/TDEE, load-mode, cardio math & `N1`–`B1` fixtures.
   - [`tidemark-ai-coach-mcp`](.agents/skills/tidemark-ai-coach-mcp/SKILL.md) — 24 MCP/agent tools, taint-based risk tiering, offline smart coach parity, OAuth 2.1, BYOM egress, and 22-case evals.
   - [`tidemark-ui-design-system`](.agents/skills/tidemark-ui-design-system/SKILL.md) — Professional `Geist` + `Geist Mono` + `Barlow Condensed` typography, Atelier/Chronicle/Kinetic modes, bespoke SVGs, honest `—`/`0`/`~`/`≥` grammar, bulk UI, PWA outbox.

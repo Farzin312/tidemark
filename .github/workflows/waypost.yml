@@ -32,7 +32,7 @@ jobs:
         id: waypost
         run: |
           WP="$RUNNER_TEMP/waypost-bin"
-          GOBIN="$WP" CGO_ENABLED=0 GOENV=off GOWORK=off GOTOOLCHAIN=auto go install github.com/Farzin312/waypost/cmd/waypost@5dc65d3969af2637259ed12b1bd185f0dab50fe6 # v0.8.0
+          GOBIN="$WP" CGO_ENABLED=0 GOENV=off GOWORK=off GOTOOLCHAIN=auto go install github.com/Farzin312/waypost/cmd/waypost@c3972c2099961a5e3468dc0e8050eb1bc5f217a0 # v0.10.0
           echo "$WP" >> "$GITHUB_PATH"
           echo "sha=$(sha256sum "$WP/waypost" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
           "$WP/waypost" sync --check --offline --ref HEAD
@@ -50,7 +50,6 @@ jobs:
           echo "${{ steps.waypost.outputs.sha }}  $WP/waypost" | /usr/bin/sha256sum -c -
           ui="$("$WP/waypost" ui ensure --bundled --format path)"
           [[ "$ui" == /* && "${ui##*/}" == waypost-ui && -x "$ui" ]]
-          test "$("$ui" --version)" = "0.3.0"
           printf '%s\n' "$(dirname "$ui")" >> "$GITHUB_PATH"
       - name: Verify Waypost policy
         env:

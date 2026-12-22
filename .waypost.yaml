@@ -103,7 +103,7 @@ skills:
     review_after: "2027-03-01"
     trigger: on-demand
     components: [cadence-monorepo]
-    description: Monorepo identity, execution spine, and boundary orientation; restates enforced boundaries and pins era-specific model routing, so prune once boundaries and routing skills cover it.
+    description: Monorepo identity, execution spine, and boundary orientation; restates enforced boundaries, so prune once the boundary rules cover it.
   - id: tidemark-domain-math
     source: repo
     kind: invariant
