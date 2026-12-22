@@ -8,6 +8,7 @@
 - Use `waypost spec --component ID` and `waypost history` for contracts and their changes.
 - Inspect architecture with `waypost graph` and reconcile policy with `waypost sync --apply`.
 - On consequential multi-option forks (architecture, UX, story, strategy), weigh independent perspectives before committing and record rejected options.
+- Run `waypost review` before reporting completion; skip when tier is none, otherwise follow its project-adaptive review loop (reproduce findings, fix confirmed issues, re-verify, max 2 passes).
 - Run `waypost verify` before reporting completion. Policy lives in `.waypost.yaml` and `.waypost.lock`.
 <!-- waypost:end -->
 
