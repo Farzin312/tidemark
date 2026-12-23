@@ -26,6 +26,16 @@ import {
 
 export { sanitizeWireToolSchema as sanitizeOpenAIToolSchema };
 
+const VERCEL_AI_GATEWAY_HOST = 'ai-gateway.vercel.sh';
+
+function isVercelAiGateway(baseUrl: string): boolean {
+  try {
+    return new URL(baseUrl).hostname === VERCEL_AI_GATEWAY_HOST;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * OpenAI-compatible `/v1/chat/completions` adapter. Covers OpenAI, Ollama (`/v1`), LM Studio,
  * vLLM, OpenRouter and any endpoint speaking the same wire format. `baseUrl` must include the
@@ -81,6 +91,13 @@ export class OpenAICompatibleAdapter implements ChatProvider {
         };
       });
       body.tool_choice = req.toolChoice ?? 'auto';
+    }
+    if (isVercelAiGateway(this.connection.baseUrl)) {
+      // Privacy is enforced per request: route only to zero-retention, no-training providers and store nothing.
+      // No `only` (standard gateway keys must work too) and no `tags` (they add a paid reporting surcharge).
+      body.store = false;
+      body.providerOptions = { gateway: { zeroDataRetention: true, disallowPromptTraining: true } };
+      if (req.disableReasoning === true) body.reasoning = { enabled: false };
     }
     return body;
   }

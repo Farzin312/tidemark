@@ -8,6 +8,8 @@ import {
   OpenAICompatibleTtsAdapter,
   ProviderError,
   probeModelConnection,
+  type ChatProvider,
+  type ChatRequest,
   type FetchFn,
   type ResolvedConnection,
 } from '../index';
@@ -90,6 +92,38 @@ describe('OpenAICompatibleAdapter', () => {
     const bad = new OpenAICompatibleAdapter({ connection: base, fetchFn: mockFetch([() => json({ error: 'x' }, 400)]), ...noSleep });
     await expect(bad.complete({ messages: [] })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
+
+  it('enforces zero retention, no training and store:false on Vercel AI Gateway', async () => {
+    const cap: Captured[] = [];
+    const ok = () => json({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] });
+    const a = new OpenAICompatibleAdapter({
+      connection: { ...base, baseUrl: 'https://AI-Gateway.vercel.sh/v1', model: 'deepseek/deepseek-v4.1-flash-1214', isLocal: false },
+      fetchFn: mockFetch([ok, ok], cap),
+      ...noSleep,
+    });
+    await a.complete({ messages: [] });
+    await a.complete({ messages: [], disableReasoning: true });
+    const [plain, direct] = cap.map((c) => JSON.parse(c.init.body as string) as Record<string, unknown>);
+    // Exact match: no `only` (standard keys must work) and no `tags` (paid reporting).
+    const providerOptions = { gateway: { zeroDataRetention: true, disallowPromptTraining: true } };
+    expect(plain).toMatchObject({ store: false });
+    expect(plain!.providerOptions).toEqual(providerOptions);
+    expect(plain).not.toHaveProperty('reasoning');
+    expect(direct).toMatchObject({ store: false, reasoning: { enabled: false } });
+    expect(direct!.providerOptions).toEqual(providerOptions);
+  });
+
+  it.each([
+    'https://api.openai.com/v1',
+    'https://openrouter.ai/api/v1',
+    'http://127.0.0.1:11434/v1',
+    'https://ai-gateway.vercel.sh.example.test/v1',
+    'https://proxy.example.test/ai-gateway.vercel.sh/v1',
+    'not a url',
+  ])('sends no gateway-only fields to %s', (baseUrl) => {
+    const a = new OpenAICompatibleAdapter({ connection: { ...base, baseUrl }, fetchFn: mockFetch([]), ...noSleep });
+    expect(a.buildBody({ messages: [], maxOutputTokens: 9, disableReasoning: true })).toEqual({ model: 'qwen', messages: [], stream: false, max_tokens: 9 });
+  });
 });
 
 describe('AnthropicMessagesAdapter', () => {
@@ -169,6 +203,23 @@ describe('probeModelConnection', () => {
     expect(res.mode).toBe('native');
     expect(res.capabilities).toMatchObject({ tools: true, strictToolSchemas: false, forcedToolChoice: false, source: 'probe' });
     expect(res.checks).toEqual({ modelListed: true, toolSelected: true, argsCompliant: true, noToolWhenNotNeeded: true });
+  });
+
+  it('leaves reasoning models room to answer: larger budgets, thinking off for the short checks', async () => {
+    const seen: ChatRequest[] = [];
+    const provider: ChatProvider = {
+      kind: 'openai_compatible',
+      connection: base,
+      listModels: async () => [],
+      complete: async (req) => {
+        seen.push(req);
+        const toolCalls = seen.length === 1 ? [{ id: 'a', name: 'echo_quantity', arguments: { quantity: 42, unit: 'g' } }] : [];
+        return { message: { content: 'red', toolCalls }, finishReason: 'stop', usage: null };
+      },
+    };
+    const res = await probeModelConnection(provider);
+    expect(res).toMatchObject({ mode: 'native_strict', capabilities: { tools: true, vision: true } });
+    expect(seen.map((r) => [r.maxOutputTokens, r.disableReasoning])).toEqual([[512, undefined], [128, true], [64, true]]);
   });
 });
 

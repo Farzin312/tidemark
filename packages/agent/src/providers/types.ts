@@ -100,6 +100,11 @@ export interface ChatRequest {
   /** Send provider-side strict schemas (only when the probe confirmed support). */
   strictTools?: boolean;
   maxOutputTokens?: number;
+  /**
+   * Ask for a direct answer without reasoning tokens (short probes, where thinking would use up the output budget).
+   * Only sent to endpoints with a verified switch (Vercel AI Gateway); other providers ignore it.
+   */
+  disableReasoning?: boolean;
 }
 
 export interface TokenUsage {

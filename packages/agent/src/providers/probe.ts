@@ -43,6 +43,7 @@ export interface VisionProbeResult {
  * image AND the reply names the colour — text-only servers that silently drop image parts (some OpenAI-compatible
  * local runtimes) answer something else and are reported as `vision: false`. Provider rejection (400 "image input
  * not supported", 404, auth, timeouts) is caught and reported as `vision: false`; it never fails the probe.
+ * Reasoning is switched off where possible: a thinking model can spend a tiny budget before it writes the answer.
  */
 export async function probeVision(provider: ChatProvider, signal?: AbortSignal): Promise<VisionProbeResult> {
   try {
@@ -56,7 +57,8 @@ export async function probeVision(provider: ChatProvider, signal?: AbortSignal):
           },
         ],
         toolChoice: 'none',
-        maxOutputTokens: 16,
+        maxOutputTokens: 64,
+        disableReasoning: true,
       },
       signal,
     );
@@ -141,7 +143,8 @@ export async function probeModelConnection(provider: ChatProvider, signal?: Abor
     tools: [ECHO_QUANTITY_TOOL],
     toolChoice: 'auto',
     strictTools: strict,
-    maxOutputTokens: 256,
+    // Room for a reasoning model to think and still emit the tool call.
+    maxOutputTokens: 512,
   });
 
   let toolSelected = false;
@@ -175,7 +178,8 @@ export async function probeModelConnection(provider: ChatProvider, signal?: Abor
           messages: [{ role: 'user', content: 'Reply with the single word OK. Do not call any tool.' }],
           tools: [ECHO_QUANTITY_TOOL],
           toolChoice: 'auto',
-          maxOutputTokens: 64,
+          maxOutputTokens: 128,
+          disableReasoning: true,
         },
         signal,
       );

@@ -310,6 +310,73 @@ describe('Open Food Facts client', () => {
     expect(f.portions).toEqual([{ label: '15 g', unitKey: 'serving', unitQuantity: 1, gramWeight: 15 }]);
   });
 
+  describe('free-text search (Search-a-licious)', () => {
+    const userAgent = 'CadenceTest/1.0 (test@cadence.invalid)';
+    const HIT = { code: '9310653105382', product_name: 'Chobani <b>Greek</b> yogurt', brands: ['xx:chobani'], nutriments: { 'energy-kcal_100g': 74, proteins_100g: 8.2 } };
+    const recorder = (body: unknown) => {
+      const urls: URL[] = [];
+      const fetcher: HttpFetcher = async (url) => {
+        urls.push(new URL(url));
+        return { status: 200, json: <T>() => body as T };
+      };
+      return { urls, fetcher };
+    };
+
+    it('queries search.openfoodfacts.org and maps hits as untrusted ODbL candidates', async () => {
+      const { urls, fetcher } = recorder({ hits: [HIT, { code: 'nope' }] });
+      const foods = await new OpenFoodFactsClient({ userAgent, fetcher }).searchFoods('chobani greek yogurt', 3);
+      expect(urls[0]!.href).toMatch(/^https:\/\/search\.openfoodfacts\.org\/search\?q=chobani%20greek%20yogurt&page_size=3&fields=code,product_name,/);
+      expect(foods).toHaveLength(1);
+      expect(foods[0]).toMatchObject({
+        externalId: '9310653105382', name: 'Chobani Greek yogurt', brandName: 'chobani', license: 'odbl', isUntrustedText: true,
+        per100g: { energy_kcal: 74, protein_g: 8.2, fat_g: null },
+      });
+    });
+
+    it.each([
+      ["Reese's: cups", "Reese's cups"],
+      ['milk (2%', 'milk 2%'],
+      ['a "quote', 'a quote'],
+      ['yogurt - vanilla -', 'yogurt vanilla'],
+      ['Dannon Light + Fit', 'Dannon Light Fit'],
+      ['tuna AND', 'tuna and'],
+      ['brands:x || [y] && z/w', 'brands x y z w'],
+      ['coca-cola 7-Up', 'coca-cola 7-Up'],
+      ["Ben & Jerry's crème brûlée", "Ben & Jerry's crème brûlée"],
+    ])('sends %s without Lucene operators', async (query, expected) => {
+      const { urls, fetcher } = recorder({ hits: [] });
+      await new OpenFoodFactsClient({ userAgent, fetcher }).searchFoods(query);
+      expect(urls[0]!.searchParams.get('q')).toBe(expected);
+    });
+
+    it('rejects a query made only of operators without a request', async () => {
+      const { urls, fetcher } = recorder({ hits: [] });
+      await expect(new OpenFoodFactsClient({ userAgent, fetcher }).searchFoods('(*)')).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+      expect(urls).toHaveLength(0);
+    });
+
+    it('prefers searchBaseUrl, then an explicit baseUrl, and still reads a products array', async () => {
+      const { urls, fetcher } = recorder({ products: [HIT] });
+      const mirror = { userAgent, fetcher, baseUrl: 'https://mirror.example/' };
+      await expect(new OpenFoodFactsClient(mirror).searchFoods('x')).resolves.toHaveLength(1);
+      await new OpenFoodFactsClient({ ...mirror, searchBaseUrl: 'https://find.example/' }).searchFoods('x');
+      expect(urls.map((u) => u.origin + u.pathname)).toEqual(['https://mirror.example/search', 'https://find.example/search']);
+    });
+
+    it.each([
+      [['xx:chobani'], 'chobani'],
+      [['en:chobani', 'en:other'], 'chobani'],
+      [['', 'xx:', 'xx:Sinless <i>Raw</i>'], 'Sinless Raw'],
+      [[], null],
+      ['Brand A, Brand B', 'Brand A'],
+      [undefined, null],
+    ])('reads brands %j as %j', (brands, expected) => {
+      const f = normalizeOffProduct({ code: '96385074', product_name: 'P', brands });
+      expect(f.brandName).toBe(expected);
+      expect(f.rawPayload).toMatchObject({ brands: expected });
+    });
+  });
+
   it('drops implausible values instead of failing the insert', () => {
     const f = normalizeOffProduct({ code: '96385074', product_name: 'Bad', nutriments: { 'energy-kcal_100g': 4000, proteins_100g: 90, fat_100g: 90 } });
     expect(f.per100g.energy_kcal).toBeNull();

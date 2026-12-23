@@ -187,9 +187,9 @@ function offWith(fetcher: HttpFetcher) {
 }
 
 const offProducts = {
-  products: [
-    { code: '0036632070110', product_name: 'Light + Fit Greek Nonfat Yogurt Vanilla', brands: 'Dannon', nutriments: { 'energy-kcal_100g': 53, proteins_100g: 9.4, carbohydrates_100g: 4.7, fat_100g: 0 } },
-    { code: '0048000000019', product_name: 'Chunk Light Tuna in Water', brands: 'StarKist', nutriments: { 'energy-kcal_100g': 90 } },
+  hits: [
+    { code: '0036632070110', product_name: 'Light + Fit Greek Nonfat Yogurt Vanilla', brands: ['xx:Dannon'], nutriments: { 'energy-kcal_100g': 53, proteins_100g: 9.4, carbohydrates_100g: 4.7, fat_100g: 0 } },
+    { code: '0048000000019', product_name: 'Chunk Light Tuna in Water', brands: ['xx:StarKist'], nutriments: { 'energy-kcal_100g': 90 } },
     { code: 'not-a-code', product_name: 'Broken' },
   ],
 };
@@ -199,17 +199,18 @@ afterEach(() => clearExternalFoodCache());
 describe('external catalogue fallback', () => {
   it('uses the product phrase for OFF lookup and classification even with a protein annotation', async () => {
     const phrase = 'Dannon Light + Fit Greek yogurt';
+    const sent = 'Dannon Light Fit Greek yogurt'; // "+" is a Lucene operator, so the client drops it
     const urls: string[] = [];
     const off = offWith(async (url) => {
-      const search = new URL(url).searchParams.get('search_terms')!;
+      const search = new URL(url).searchParams.get('q')!;
       urls.push(search);
-      return { status: 200, json: <T,>() => (search === phrase ? offProducts : { products: [] }) as T };
+      return { status: 200, json: <T,>() => (search === sent ? offProducts : { hits: [] }) as T };
     });
     const actor = { userId: USER, actor: 'user', channel: 'manual' } as const;
     const res = await searchFoods(deps({ off }), actor, { q: `${phrase} (12g protein)`, limit: 10 });
     expect(res.external_candidates).toEqual([expect.objectContaining({ brand: 'Dannon', match_quality: 'strong' })]);
     await searchFoods(deps({ off }), actor, { q: phrase, limit: 10 });
-    expect(urls).toEqual([phrase]);
+    expect(urls).toEqual([sent]);
   });
   it('is opt-in: no clients configured → no network, unresolved, no external candidates', async () => {
     const res = await searchFoods(deps({}), { userId: USER, actor: 'user', channel: 'manual' }, { q: 'Dannon Light + Fit Greek yogurt', limit: 10 });
@@ -225,7 +226,7 @@ describe('external catalogue fallback', () => {
     });
     const res = await searchFoods(deps({ off }), { userId: USER, actor: 'user', channel: 'manual' }, { q: 'Dannon Light + Fit Greek yogurt', limit: 10 });
     expect(urls).toHaveLength(1);
-    expect(urls[0]).toMatch(/^https:\/\/world\.openfoodfacts\.org\/cgi\/search\.pl\?search_terms=Dannon%20Light%20%2B%20Fit%20Greek%20yogurt&/);
+    expect(urls[0]).toMatch(/^https:\/\/search\.openfoodfacts\.org\/search\?q=Dannon%20Light%20Fit%20Greek%20yogurt&/);
     expect(res.external_candidates).toEqual([
       expect.objectContaining({
         source: 'open_food_facts', external_id: '0036632070110', brand: 'Dannon', license: 'odbl', read_only: true, untrusted_text: true,
@@ -251,7 +252,7 @@ describe('external catalogue fallback', () => {
 
   it('degrades to a warning when the external source is offline or rate limited', async () => {
     const off = offWith(async () => {
-      throw new Error('getaddrinfo ENOTFOUND world.openfoodfacts.org');
+      throw new Error('getaddrinfo ENOTFOUND search.openfoodfacts.org');
     });
     const usda = new UsdaFdcClient({ apiKey: 'test-key-123456', fetcher: async () => ({ status: 429, json: <T,>() => ({}) as T }) });
     const res = await searchFoods(deps({ off, usda }), { userId: USER, actor: 'user', channel: 'manual' }, { q: 'Stop & Shop chocolate mini croissants', limit: 10 });
@@ -297,7 +298,7 @@ describe('OpenFoodFactsClient.searchFoods', () => {
   it('fails fast on its own search rate limit instead of sleeping', async () => {
     const off = new OpenFoodFactsClient({
       userAgent: 'CadenceTest/1.0 (test@cadence.invalid)', searchesPerMinute: 1,
-      fetcher: async () => ({ status: 200, json: <T,>() => ({ products: [] }) as T }),
+      fetcher: async () => ({ status: 200, json: <T,>() => ({ hits: [] }) as T }),
     });
     await expect(off.searchFoods('yogurt')).resolves.toEqual([]);
     await expect(off.searchFoods('yogurt')).rejects.toMatchObject({ code: 'RATE_LIMITED' });

@@ -1,5 +1,6 @@
 /**
- * Open Food Facts API client — barcode lookup (API v2) and read-only free-text search (`/cgi/search.pl`).
+ * Open Food Facts API client — barcode lookup (API v2) and read-only free-text search
+ * (Search-a-licious, `search.openfoodfacts.org`; the old `/cgi/search.pl` now needs an account and answers 503).
  *
  * Licence: database ODbL 1.0, product content DbCL. OFF rows are a per-instance runtime cache (license 'odbl',
  * `cache_expires_at` set) and every text field is untrusted (`is_untrusted_text = true`): it is sanitised here and
@@ -27,6 +28,7 @@ import {
 } from './types';
 
 export const OFF_BASE_URL = 'https://world.openfoodfacts.org';
+export const OFF_SEARCH_BASE_URL = 'https://search.openfoodfacts.org';
 export const OFF_ATTRIBUTION = 'Open Food Facts contributors — data under the Open Database License (ODbL 1.0), https://world.openfoodfacts.org';
 export const OFF_CACHE_TTL_DAYS = 30;
 export const OFF_PRODUCT_FIELDS = [
@@ -92,6 +94,8 @@ export interface OpenFoodFactsOptions {
   /** Required by OFF: "AppName/Version (contact URL or e-mail)". Must not contain user personal data. */
   userAgent: string;
   baseUrl?: string;
+  /** Free-text search host. Defaults to `baseUrl` when that is set, otherwise `OFF_SEARCH_BASE_URL`. */
+  searchBaseUrl?: string;
   timeoutMs?: number;
   /** Max product reads per minute (default 90, under OFF's 100/min guidance). */
   requestsPerMinute?: number;
@@ -107,7 +111,8 @@ interface OffProduct {
   code?: string;
   product_name?: string;
   product_name_en?: string;
-  brands?: string;
+  /** Comma-separated string (product API) or taxonomy tags such as `["xx:chobani"]` (Search-a-licious). */
+  brands?: string | string[];
   quantity?: string;
   serving_size?: string;
   serving_quantity?: number | string;
@@ -117,9 +122,22 @@ interface OffProduct {
   last_modified_t?: number;
 }
 
+/**
+ * Search-a-licious parses `q` as Lucene, so ordinary food text can break it (`Reese's: cups` and `milk (2%` answer 400)
+ * or change its meaning (`a - b` excludes b). Drop operators, keep in-word hyphens (`coca-cola`) and lower-case booleans.
+ */
+function toPlainSearchTerms(q: string): string {
+  return q
+    .replace(/["()[\]{}^~*?:!\\/+]|&&|\|\||(?<![\p{L}\p{N}])-|-(?![\p{L}\p{N}])/gu, ' ')
+    .replace(/\b(?:AND|OR|NOT)\b/g, (op) => op.toLowerCase())
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export class OpenFoodFactsClient {
   readonly #ua: string;
   readonly #base: string;
+  readonly #searchBase: string;
   readonly #fetch: HttpFetcher;
   readonly #searchFetch: HttpFetcher;
   readonly #limiter: RateLimiter;
@@ -132,6 +150,7 @@ export class OpenFoodFactsClient {
     }
     this.#ua = ua;
     this.#base = (opts.baseUrl ?? OFF_BASE_URL).replace(/\/+$/, '');
+    this.#searchBase = (opts.searchBaseUrl ?? opts.baseUrl ?? OFF_SEARCH_BASE_URL).replace(/\/+$/, '');
     this.#limiter = new RateLimiter(opts.requestsPerMinute ?? 90, 60_000, opts.clock ?? systemClock);
     this.#searchLimiter = new RateLimiter(opts.searchesPerMinute ?? 8, 60_000, opts.clock ?? systemClock, 0);
     const timeoutMs = opts.timeoutMs ?? 8_000;
@@ -149,13 +168,11 @@ export class OpenFoodFactsClient {
    * a short timeout and a fail-fast client-side rate limit. Products without a valid code are skipped.
    */
   async searchFoods(query: string, limit = 5, now: Date = new Date()): Promise<NormalizedFood[]> {
-    const q = sanitizeFoodText(query, { maxLength: 120 });
+    const q = toPlainSearchTerms(sanitizeFoodText(query, { maxLength: 120 }));
     if (!q) throw new FoodSourceError('INVALID_INPUT', 'empty query');
     const pageSize = Math.min(Math.max(Math.trunc(limit) || 5, 1), 20);
     await this.#searchLimiter.acquire();
-    const url =
-      `${this.#base}/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1` +
-      `&page_size=${pageSize}&fields=${OFF_PRODUCT_FIELDS.join(',')}`;
+    const url = `${this.#searchBase}/search?q=${encodeURIComponent(q)}&page_size=${pageSize}&fields=${OFF_PRODUCT_FIELDS.join(',')}`;
     let res;
     try {
       res = await this.#searchFetch(url, { method: 'GET', headers: { 'user-agent': this.#ua, accept: 'application/json' } });
@@ -164,14 +181,15 @@ export class OpenFoodFactsClient {
     }
     if (res.status === 429) throw new FoodSourceError('RATE_LIMITED', 'Open Food Facts rate limit reached', { status: 429 });
     if (res.status < 200 || res.status >= 300) throw new FoodSourceError('UPSTREAM_ERROR', `Open Food Facts responded ${res.status}`, { status: res.status });
-    let data: { products?: OffProduct[] };
+    let data: { hits?: OffProduct[]; products?: OffProduct[] };
     try {
       data = res.json();
     } catch (err) {
       throw new FoodSourceError('INVALID_RESPONSE', 'Open Food Facts returned invalid JSON', { cause: err });
     }
+    const products = Array.isArray(data?.hits) ? data.hits : Array.isArray(data?.products) ? data.products : [];
     const out: NormalizedFood[] = [];
-    for (const product of Array.isArray(data?.products) ? data.products.slice(0, pageSize) : []) {
+    for (const product of products.slice(0, pageSize)) {
       try {
         out.push(normalizeOffProduct(product, now));
       } catch {
@@ -241,6 +259,12 @@ const MICRO_FIELDS: [string, string, Micronutrient['unit'], number][] = [
   ['vitamin-d_100g', 'vitamin_d', 'ug', 1_000_000],
 ];
 
+/** First brand: `"Brand A, Brand B"` → `Brand A`; `["xx:chobani"]` → `chobani` (taxonomy language prefix removed). */
+function firstBrand(brands: OffProduct['brands']): string {
+  if (!Array.isArray(brands)) return String(brands ?? '').split(',')[0] ?? '';
+  return brands.map((b) => String(b ?? '').trim().replace(/^[a-z]{2}:/i, '').trim()).find(Boolean) ?? '';
+}
+
 /** Pure mapper (exported for tests). Values per 100 g only; per-serving-only products get no nutrients. */
 export function normalizeOffProduct(p: OffProduct, fetchedAt: Date = new Date()): NormalizedFood {
   const code = String(p.code ?? '').replace(/\D/g, '');
@@ -278,7 +302,7 @@ export function normalizeOffProduct(p: OffProduct, fetchedAt: Date = new Date())
   }
 
   const name = sanitizeFoodText(p.product_name || p.product_name_en, { field: 'name' }) || `Product ${code}`;
-  const brand = sanitizeOptionalFoodText(String(p.brands ?? '').split(',')[0], { field: 'brand' });
+  const brand = sanitizeOptionalFoodText(firstBrand(p.brands), { field: 'brand' });
   const portions: NormalizedPortion[] = [];
   const servingGrams = toNutrientNumber(p.serving_quantity);
   if (servingGrams && servingGrams > 0 && servingGrams <= 10000) {

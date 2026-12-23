@@ -92,6 +92,23 @@ describe('vision probe', () => {
     expect(body.messages[0]!.content[1]!.image_url!.url).toBe(`data:image/png;base64,${VISION_PROBE_PNG_BASE64}`);
   });
 
+  it('probeVision is not starved by a reasoning model behind Vercel AI Gateway', async () => {
+    const cap: Captured[] = [];
+    // Mirrors the live failure: with thinking on, or too small a budget, the reply is empty with finish_reason "length".
+    const fetchFn: FetchFn = async (url, init) => {
+      cap.push({ url, init: init ?? {} });
+      const body = JSON.parse(init!.body as string) as { max_tokens: number; reasoning?: { enabled: boolean } };
+      const answered = body.reasoning?.enabled === false && body.max_tokens >= 64;
+      return json({ choices: [{ message: { content: answered ? 'red' : '' }, finish_reason: answered ? 'stop' : 'length' }] });
+    };
+    const connection = { ...openai, baseUrl: 'https://ai-gateway.vercel.sh/v1', model: 'deepseek/deepseek-v4.1-flash-1214' };
+    expect(await probeVision(new OpenAICompatibleAdapter({ connection, fetchFn, ...noSleep }))).toEqual({ vision: true });
+    expect(JSON.parse(cap[0]!.init.body as string)).toMatchObject({
+      max_tokens: 64, reasoning: { enabled: false }, store: false,
+      providerOptions: { gateway: { zeroDataRetention: true, disallowPromptTraining: true } },
+    });
+  });
+
   it('probeVision maps provider rejection and text-only replies to vision:false without throwing', async () => {
     const rejected = await probeVision(
       new OpenAICompatibleAdapter({ connection: openai, fetchFn: mockFetch([() => json({ error: { message: 'image input is not supported' } }, 400)]), ...noSleep }),
