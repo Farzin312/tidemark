@@ -47,10 +47,10 @@
     "check:secrets": "node scripts/check-bundle-secrets.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.12.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@node-rs/argon2": "^2.0.2",
-    "drizzle-orm": "^0.44.0",
-    "jose": "^6.0.10",
+    "drizzle-orm": "^0.45.4",
+    "jose": "^6.3.1",
     "lucide-react": "^0.511.0",
     "next": "^15.3.3",
     "pg": "^8.15.6",
@@ -63,7 +63,7 @@
     "@tailwindcss/postcss": "^4.1.7",
     "@types/node": "^22.15.18",
     "@types/pg": "^8.15.2",
-    "@types/react": "^19.1.4",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.1.4",
     "@types/uuid": "^10.0.0",
     "ajv": "^8.17.1",
@@ -71,7 +71,7 @@
     "eslint": "^9.26.0",
     "eslint-config-next": "^15.3.3",
     "tailwindcss": "^4.1.7",
-    "tsx": "^4.19.4",
+    "tsx": "^4.23.16",
     "typescript": "^5.8.3",
     "vitest": "^3.1.3"
   },
