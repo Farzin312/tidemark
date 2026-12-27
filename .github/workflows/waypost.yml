@@ -32,7 +32,7 @@ jobs:
         id: waypost
         run: |
           WP="$RUNNER_TEMP/waypost-bin"
-          GOBIN="$WP" CGO_ENABLED=0 GOENV=off GOWORK=off GOTOOLCHAIN=auto go install github.com/Farzin312/waypost/cmd/waypost@0eae3a992f6be519f518ab4d33276fb09db0a068 # v0.18.0
+          GOBIN="$WP" CGO_ENABLED=0 GOENV=off GOWORK=off GOTOOLCHAIN=auto go install github.com/Farzin312/waypost/cmd/waypost@103c779e0682d314d936a185003136a12feecb34 # v0.19.0
           echo "$WP" >> "$GITHUB_PATH"
           echo "sha=$(sha256sum "$WP/waypost" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
           "$WP/waypost" sync --check --offline --ref HEAD
