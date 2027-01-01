@@ -12,6 +12,7 @@ import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyG
 import { hashPassword, pkceChallengeS256, verifyGoogleIdToken } from '@cadence/crypto';
 import { createPool, DEMO_EMAIL, identityRepo, resolveDatabaseUrl, runMigrations, seedDatabase, type Pool } from '@cadence/db';
 import { OpenFoodFactsClient } from '@cadence/food-sources';
+import { REFRESH_TOKEN_TTL_MS } from '@cadence/mcp';
 import { provisionOwner } from '../cli/provision-owner';
 import { normalizeUserInput, provisionUser } from '../cli/provision-user';
 import { modelEgressProfile } from '../services/models';
@@ -919,14 +920,25 @@ describe('audit regressions', () => {
     expect(replayViaAgent).toMatchObject({ ok: false, error: { code: 'POLICY_DENIED' } });
   });
 
-  it('revoking an MCP client writes a revoked consent record so subsequent authorization prompts again (M-1)', async () => {
-    const reg = await container.oauthRoutes.register(
+  /**
+   * The connected-apps list compares token expiry with PostgreSQL's `now()`, so its grants cannot use the fixed NOW:
+   * they would expire for good 30 days after that date. This app's clock is the database's, moved back by `ageMs`.
+   */
+  async function appOnDatabaseClock(ageMs = 0): Promise<AppContainer> {
+    const { rows } = await pool.query<{ now: Date }>('SELECT now() AS now');
+    const issuedAt = new Date(rows[0]!.now.getTime() - ageMs);
+    return createAppContainer({ pool, now: () => issuedAt, config: { ...container.config } });
+  }
+
+  /** Register a client, approve it as `userId` and exchange the code for access + refresh tokens. */
+  async function authorizeMcpClient(app: AppContainer, ipKey: string) {
+    const reg = await app.oauthRoutes.register(
       new Request('http://localhost:3000/oauth/register', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ client_name: 'Consent Revoke App', redirect_uris: ['http://127.0.0.1:8767/callback'], scope: 'nutrition:read' }),
       }),
-      { ipKey: 'reg-m1' },
+      { ipKey },
     );
     const { client_id } = (await reg.json()) as { client_id: string };
     const verifier = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
@@ -941,13 +953,13 @@ describe('audit regressions', () => {
       code_challenge_method: 'S256',
       state: 's1',
     };
-    const v1 = await container.oauth.validateAuthorizationRequest(authParams, { userId });
+    const v1 = await app.oauth.validateAuthorizationRequest(authParams, { userId });
     expect(v1.ok).toBe(true);
     if (!v1.ok) throw new Error('expected valid request');
     expect(v1.autoApprove).toBe(false);
-    const decided = await container.oauth.decideAuthorization({ request: v1.request, userId, decision: 'approve', grantedScopes: ['nutrition:read'] });
+    const decided = await app.oauth.decideAuthorization({ request: v1.request, userId, decision: 'approve', grantedScopes: ['nutrition:read'] });
     const code = new URL(decided.redirectTo).searchParams.get('code')!;
-    const tokRes = await container.oauthRoutes.token(
+    const tokRes = await app.oauthRoutes.token(
       new Request('http://localhost:3000/oauth/token', {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -962,19 +974,51 @@ describe('audit regressions', () => {
       }),
     );
     expect(tokRes.status).toBe(200);
+    return authParams;
+  }
 
-    const v2 = await container.oauth.validateAuthorizationRequest(authParams, { userId });
-    expect(v2.ok && v2.autoApprove).toBe(true);
+  it('revoking an MCP client writes a revoked consent record so subsequent authorization prompts again (M-1)', async () => {
+    const app = await appOnDatabaseClock();
+    try {
+      const appApi = new CadenceApi(app);
+      const authParams = await authorizeMcpClient(app, 'reg-m1');
 
-    const clients = await api.mcpClients(userId);
-    const target = clients.find((c) => c.client_id === client_id);
-    expect(target).toBeDefined();
-    await api.revokeMcpClient(userId, target!.id);
+      const v2 = await app.oauth.validateAuthorizationRequest(authParams, { userId });
+      expect(v2.ok && v2.autoApprove).toBe(true);
 
-    const v3 = await container.oauth.validateAuthorizationRequest(authParams, { userId });
-    expect(v3.ok).toBe(true);
-    if (!v3.ok) throw new Error('expected valid request after revoke');
-    expect(v3.autoApprove).toBe(false);
+      const clients = await appApi.mcpClients(userId);
+      const target = clients.find((c) => c.client_id === authParams.client_id);
+      expect(target).toBeDefined();
+      await appApi.revokeMcpClient(userId, target!.id);
+
+      const v3 = await app.oauth.validateAuthorizationRequest(authParams, { userId });
+      expect(v3.ok).toBe(true);
+      if (!v3.ok) throw new Error('expected valid request after revoke');
+      expect(v3.autoApprove).toBe(false);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it.each([
+    ['lists an authorized MCP client an hour before its refresh token expires', REFRESH_TOKEN_TTL_MS - 3600_000, true],
+    ['drops an authorized MCP client an hour after its refresh token expires, without a revocation', REFRESH_TOKEN_TTL_MS + 3600_000, false],
+  ] as const)('%s', async (_title, ageMs, listed) => {
+    const app = await appOnDatabaseClock(ageMs);
+    try {
+      const { client_id } = await authorizeMcpClient(app, `reg-expiry-${listed}`);
+      const clients = await new CadenceApi(app).mcpClients(userId);
+      expect(clients.some((c) => c.client_id === client_id)).toBe(listed);
+      // The refresh token is still unrevoked either way, so only its age can hide the client.
+      const { rows } = await pool.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM mcp_tokens t JOIN mcp_oauth_clients c ON c.id = t.client_id
+          WHERE c.client_id = $1 AND t.token_type = 'refresh' AND t.revoked_at IS NULL`,
+        [client_id],
+      );
+      expect(rows[0]!.n).toBe(1);
+    } finally {
+      await app.close();
+    }
   });
 
   it('trusts platform client-IP headers only on their platform; spoofed headers cannot rotate the rate-limit identity (MED-3)', () => {
